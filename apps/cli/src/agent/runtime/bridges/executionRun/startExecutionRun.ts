@@ -203,6 +203,9 @@ function admitExecutionRunMachinePolicy(params: StartExecutionRunArgs['params'])
 export { deriveExecutionRunIdFromActionRequestId };
 
 export function projectExistingExecutionRunStartResult(run: ExecutionRunState): ExecutionRunStartResult {
+  if (run.intent === 'voice_agent' && run.status === 'failed' && run.error) {
+    throw new VoiceAgentError(run.error.code, run.error.message ?? run.error.code, run.error.uxDiagnostic, run.error.details);
+  }
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: run.launch?.teamCredentialModel?.modelId
       ?? run.launch?.modelSelection?.modelId
@@ -505,10 +508,13 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
           () => startAdmittedExecutionRun(args, runId, requestBoundRunId, reviewChoicesReceipt, admittedAuthorization), admittedAuthorization)
         : startAdmittedExecutionRun(args, runId, requestBoundRunId, reviewChoicesReceipt));
     } catch (error) {
-      // Start acknowledges creation, not successful execution or initial-input
-      // delivery. Keep a known Run observable even when its initialization fails.
       const created = args.runs.get(runId);
-      if (created) return projectExistingExecutionRunStartResult(created);
+      if (created) {
+        // Voice Start opens an interactive runtime. If opening it failed, the
+        // published Run still records the failure and the caller gets its cause.
+        if (created.intent === 'voice_agent' && created.status !== 'failed') throw error;
+        return projectExistingExecutionRunStartResult(created);
+      }
       try {
         await args.params.projectLaunchContext?.disposeNativeOperation?.();
       } catch {

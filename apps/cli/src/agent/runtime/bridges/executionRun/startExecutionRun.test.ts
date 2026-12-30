@@ -1,4 +1,5 @@
 import { bindHeldWorkflowRun } from '@/persistence';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
@@ -461,7 +462,7 @@ describe('startExecutionRun', () => {
   ] as const)('admits Voice without requiring native function delivery ($backendTarget.kind)', async options => {
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
-    const createRuntime = vi.fn(() => { throw new Error('Provider boundary unavailable'); });
+    const createRuntime = () => createProvisioningRuntime();
     const voiceAgentManager = new VoiceAgentManager({ createRuntime });
     try {
       const started = await startExecutionRun({
@@ -473,9 +474,8 @@ describe('startExecutionRun', () => {
         enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
         executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
       });
-      expect(started).toMatchObject({ runId: expect.any(String) });
-      expect(runs.size).toBe(1);
-      expect(createRuntime).toHaveBeenCalled();
+      expect(started.voiceReady).toBeDefined();
+      expect(runs.get(started.runId)?.status).toBe('running');
     } finally { await voiceAgentManager.dispose(); }
   });
 
@@ -1677,54 +1677,47 @@ describe('startExecutionRun', () => {
   it('preserves canonical Voice lifecycle fields when Voice supplies its runtime-specific start override', async () => {
     const runtime = createProvisioningRuntime();
     const createRuntime = vi.fn(() => runtime);
-    const voiceAgentManager = {
-      async start(params: { voiceAgentId: string }, options: { createRuntime: (input: Record<string, unknown>) => unknown }) {
-        options.createRuntime({
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime });
+
+    try {
+      const started = await startExecutionRun({
+        params: {
+          sessionId: 'session_voice',
+          intent: 'voice_agent',
           backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-          backendId: 'codex',
-          modelId: 'default',
-          permissionIntent: 'default',
-          start: { intent: 'voice_agent' },
-        });
-        return { voiceAgentId: params.voiceAgentId };
-      },
-      getResumeHandle() { return null; },
-    } as unknown as VoiceAgentManager;
+          permissionMode: 'default',
+          retentionPolicy: 'resumable',
+          runClass: 'long_lived',
+          ioMode: 'streaming',
+        },
+        parentProvider: TEST_BACKEND_ID,
+        sendAcp: async () => {},
+        streamedTranscriptSession: null,
+        createRuntime,
+        getNowMs: () => 1_700_000_000_000,
+        budgetRegistry: null,
+        runs: new Map(),
+        controllers: new Map(),
+        enqueueMarkerWrite: async () => {},
+        writeActivityMarker: async () => {},
+        finishRun: async () => {},
+        executeBoundedRun: async () => {},
+        send: async () => ({ ok: true }),
+        voiceAgentManager,
+      });
 
-    await startExecutionRun({
-      params: {
-        sessionId: 'session_voice',
-        intent: 'voice_agent',
-        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-        permissionMode: 'default',
-        retentionPolicy: 'resumable',
-        runClass: 'long_lived',
-        ioMode: 'streaming',
-      },
-      parentProvider: TEST_BACKEND_ID,
-      sendAcp: async () => {},
-      streamedTranscriptSession: null,
-      createRuntime,
-      getNowMs: () => 1_700_000_000_000,
-      budgetRegistry: null,
-      runs: new Map(),
-      controllers: new Map(),
-      enqueueMarkerWrite: async () => {},
-      writeActivityMarker: async () => {},
-      finishRun: async () => {},
-      executeBoundedRun: async () => {},
-      send: async () => ({ ok: true }),
-      voiceAgentManager,
-    });
-
-    expect(createRuntime).toHaveBeenCalledWith(expect.objectContaining({
-      start: expect.objectContaining({
-        intent: 'voice_agent',
-        retentionPolicy: 'resumable',
-        runClass: 'long_lived',
-        ioMode: 'streaming',
-      }),
-    }));
+      expect(started.voiceReady).toBeDefined();
+      expect(createRuntime).toHaveBeenCalledWith(expect.objectContaining({
+        start: expect.objectContaining({
+          intent: 'voice_agent',
+          retentionPolicy: 'resumable',
+          runClass: 'long_lived',
+          ioMode: 'streaming',
+        }),
+      }));
+    } finally {
+      await voiceAgentManager.dispose();
+    }
   });
 
   it('rejects unsupported review SCM scope before materializing a SubAgentRun tool call', async () => {
@@ -2988,6 +2981,54 @@ describe('startExecutionRun', () => {
       expect(executeBoundedRun).not.toHaveBeenCalled();
       expect(dispose).toHaveBeenCalled();
       expect(runs.get(started.runId)?.status).toBe('cancelled');
+    } finally {
+      await voiceAgentManager.dispose();
+    }
+  });
+
+  it('returns the Voice preparation refusal even after the Run was published', async () => {
+    const runs = new Map<string, ExecutionRunState>();
+    const controllers = new Map<string, ExecutionRunController>();
+    const runtime = createTestExecutionRunHostRuntime({
+      runtimeId: 'voice-provisioning',
+      onProvisionRuntime: async () => {
+        throw new PluginError({ code: 'skill_rules_changed', message: 'Run skill preparation was refused' });
+      },
+    });
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => runtime });
+    try {
+      const args = {
+        params: {
+          sessionId: 'session_1',
+          intent: 'voice_agent',
+          actionRequestId: 'voice-provisioning-failure',
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          permissionMode: 'read_only',
+          retentionPolicy: 'resumable',
+          runClass: 'long_lived',
+          ioMode: 'streaming',
+        },
+        parentProvider: TEST_BACKEND_ID,
+        sendAcp: async () => {},
+        streamedTranscriptSession: null,
+        createRuntime: () => runtime,
+        getNowMs: () => 1_700_000_000_000,
+        budgetRegistry: null,
+        runs,
+        controllers,
+        enqueueMarkerWrite: async () => {},
+        writeActivityMarker: async () => {},
+        finishRun: async (runId, next) => {
+          const run = runs.get(runId);
+          if (run) runs.set(runId, { ...run, ...next });
+        },
+        executeBoundedRun: async () => {},
+        send: async () => ({ ok: true }),
+        voiceAgentManager,
+      } satisfies Parameters<typeof startExecutionRun>[0];
+      await expect(startExecutionRun(args)).rejects.toMatchObject({ code: 'skill_rules_changed' });
+      await expect(startExecutionRun(args)).rejects.toMatchObject({ code: 'skill_rules_changed' });
+      expect([...runs.values()]).toMatchObject([{ status: 'failed', error: { code: 'skill_rules_changed' } }]);
     } finally {
       await voiceAgentManager.dispose();
     }

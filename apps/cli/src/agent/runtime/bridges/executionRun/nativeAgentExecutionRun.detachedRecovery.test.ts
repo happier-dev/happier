@@ -708,12 +708,13 @@ it.each([
         SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: [removedPluginSkillId] } }), 'content_unreadable', 0, false, false, 'plugin'],
     ['keeps a non-explicit unavailable rule as an ordinary best-effort skill fallback', undefined, undefined, 1, false, false, undefined],
     ['keeps a deleted Skill selected by a rule as best effort', undefined, undefined, 1, false, false, 'artifact'],
-    ['refuses before native open when its admitted Project Skill rules change', undefined, 'skill_rules_changed', 0, true, false, undefined],
+    ['refuses before native open when its admitted Project Skill rules change', undefined, 'skill_rules_changed', 0, 'changed', false, undefined],
+    ['opens a detached Run when its unchanged Project Skill rules catalog reloads during preparation', undefined, undefined, 1, 'reloading', false, undefined],
     ['refuses when native delivery rejects an explicitly selected skill',
         SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'launch_path_unsupported', 1, false, true, undefined],
     ['reports refused native delivery of an automatic skill and starts',
         undefined, undefined, 1, false, true, undefined],
-] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens, withdrawRules, nativeRefusal, missingContent) => {
+] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens, rulesTransition, nativeRefusal, missingContent) => {
     if (nativeRefusal) {
         const directory = await createTempDir('happier-detached-skill-native-');
         const store = createSkillStore({ happyHomeDir: directory });
@@ -749,7 +750,7 @@ it.each([
         mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, servers: [], bindings: [] } },
         promptLibraryCatalog: { status: 'ready', diagnostics: [], rows: [{ revision: 1,
             record: { key: 'skill-rules', value: { v: 1, rules: [{ id: 'library-on', skillId: missingContent === 'plugin' ? removedPluginSkillId : 'library',
-                target: withdrawRules ? { t: 'project', projectKey: projectRef.projectKey } : { t: 'allMachines' },
+                target: rulesTransition ? { t: 'project', projectKey: projectRef.projectKey } : { t: 'allMachines' },
                 enabled: true, createdAt: 1, updatedAt: 1 }] } } }], tombstones: [] } };
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot,
         serverHttpBaseUrl: 'https://detached-run-requester.test', isCurrent: async () => true });
@@ -781,7 +782,9 @@ it.each([
         if (isPluginRead) return { status: 200, data: PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({
             availabilityCursor: 1, inventoryComplete: true, releases: [], snapshots: [],
         }) };
-        if (withdrawRules) {
+        if (rulesTransition === 'reloading') {
+            await operationContext.commitPromptLibraryCatalog({ expectedSettingsVersion: 1, catalog: { status: 'loading' } });
+        } else if (rulesTransition === 'changed') {
             await operationContext.commitPromptLibraryCatalog({ expectedSettingsVersion: 1, catalog: {
                 status: 'ready', diagnostics: [], tombstones: [],
                 rows: [{ revision: 2, record: { key: 'skill-rules', value: { v: 1, rules: [] } } }],
@@ -842,7 +845,7 @@ it.each([
                 permissionMode: 'yolo', controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
                 directory: detachedMcpProjectCwd, machineId: 'machine', accountSettings: settings, resolveAccountSettingsSnapshot,
                 ...(capabilitySelection ? { capabilitySelection } : {}),
-                ...(withdrawRules ? { projectContext: { projectRef } } : {}), agent,
+                ...(rulesTransition ? { projectContext: { projectRef } } : {}), agent,
             }),
         });
     };
@@ -855,7 +858,7 @@ it.each([
         else await expect(provision).resolves.toMatchObject({ runtimeId: runId });
         expect(opens).toHaveLength(expectedOpens);
         expect(skillReads).toBe(1);
-        if (!withdrawRules) expect.soft(mcpDemandsWhenReadingSkill, 'MCP demand starts before the selected Skill read settles').toEqual([1]);
+        if (!rulesTransition) expect.soft(mcpDemandsWhenReadingSkill, 'MCP demand starts before the selected Skill read settles').toEqual([1]);
         if (nativeRefusal) {
             expect(opens[0]?.skills?.items).toContainEqual(expect.objectContaining({ skillId: 'library' }));
             if (!expectedCode) expect(warn).toHaveBeenCalledWith('[EXECUTION RUN] provider failure',
@@ -882,7 +885,7 @@ it.each([
             await expect(attemptOpen(false, 'native-library-run')).rejects.toMatchObject({ code: expectedCode });
             expect(opens).toHaveLength(0);
         }
-        if (!expectedCode || withdrawRules || missingContent) return;
+        if (!expectedCode || rulesTransition || missingContent) return;
         // The same choice starts once the skill can be read.
         await expect(attemptOpen(true)).resolves.toMatchObject({ runtimeId: runId });
         expect(opens.map(request => request.kind)).toEqual(['create']);

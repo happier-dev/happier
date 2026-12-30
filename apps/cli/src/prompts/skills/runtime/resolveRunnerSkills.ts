@@ -302,10 +302,17 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     await checkAccount();
     if (!input.operationContext || !selectedCatalog) return;
     const snapshot = input.operationContext.readSnapshot();
-    const latest = snapshot?.promptLibraryCatalog && readPromptLibraryCatalogRecordV1({
-      catalog: snapshot.promptLibraryCatalog, key: 'skill-rules',
-      rawSettings: snapshot.source === 'none' ? undefined : snapshot.rawSettings,
-    });
+    // A catalog refresh is still resolving the rules, so read that key before
+    // deciding whether the rules that this Run selected have changed.
+    const latest = snapshot?.scopeKey && snapshot.promptLibraryCatalog?.status === 'loading'
+      ? await prepareActivePromptLibraryRecord({
+        credentials, key: 'skill-rules', scopeKey: snapshot.scopeKey, lifetimeToken: lifetime,
+        operationContext: input.operationContext,
+      })
+      : snapshot?.promptLibraryCatalog && readPromptLibraryCatalogRecordV1({
+        catalog: snapshot.promptLibraryCatalog, key: 'skill-rules',
+        rawSettings: snapshot.source === 'none' ? undefined : snapshot.rawSettings,
+      });
     if (latest?.status !== 'ready' || latest.revision !== selectedCatalog.revision || latest.authority !== selectedCatalog.authority) {
       throw new Error('skill_rules_changed');
     }

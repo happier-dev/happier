@@ -194,6 +194,9 @@ export function readExecutionRunStartRunCreation(details: unknown): ExecutionRun
   return parsed.success ? parsed.data.runCreation : 'outcomeUnknown';
 }
 
+/** A Voice runtime's settled startup refusal, even if its failed Run was retained. */
+export const VOICE_RUNTIME_START_REFUSAL_PHASE = 'voice.runtime_start_refusal';
+
 export function withExecutionRunStartFailureDetails(
   details: unknown,
   runCreation: ExecutionRunStartRunCreation,
