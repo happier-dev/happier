@@ -3340,7 +3340,7 @@ async function prepareOriginalAccountAction(
           const { data: startInput } = sessionInput;
           const directory = sessionSpawnAdmission.directory;
           crewStarts = await prepareRetainedCrewRunStartsV1(input.invocation.admittedSessionRolesV1,
-            restrictedStart.startValues.roles, startInput.agentTarget, async ({ presetId, roleId, selectTarget }) => {
+            restrictedStart.startValues?.roles, startInput.agentTarget, async ({ presetId, roleId, selectTarget }) => {
             const launch = await reads.prepareRunStartEnvironment({ launchProfileId: presetId }, undefined, { roleId });
             if (!launch || !launch.ok) return launch;
             const { launchProfile } = launch.environment;
