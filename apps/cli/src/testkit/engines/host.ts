@@ -442,6 +442,7 @@ export async function openSession(
     onPausedRunnerInput?: () => void;
     onRunnerInputQueue?(queue: ReturnType<typeof createPermissionModeQueueState>['messageQueue']): void;
     onAgentState?(state: AgentState): void;
+    onTurnMutation?(mutation: SessionTurnMutationV1): void;
     beforeInputMetadataRefresh?(): Promise<void>;
     managedSession?: boolean;
     nativePendingPresentOwner?: true;
@@ -498,6 +499,7 @@ export async function openSession(
   // Home's boundary: how a turn ended is read from the turn record and message the Session writes for the person.
   const writeTurn = async (mutation: SessionTurnMutationV1) => {
     written.push(mutation);
+    engine.onTurnMutation?.(mutation);
     // Home keeps how a finished turn ended when a Stop arrives after it.
     if (mutation.action === 'cancel' && mutation.reason === 'explicit_stop' && !turnOpen) return;
     const status = mutation.action === 'complete' ? 'completed' : mutation.action === 'cancel' ? 'cancelled' : mutation.action === 'fail' ? 'failed' : null;

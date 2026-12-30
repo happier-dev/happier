@@ -311,7 +311,7 @@ export class UsageLimitRecoveryScheduler {
     });
   }
 
-  async wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'check_now' }>): Promise<Readonly<{ status: string }>> {
+  async wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'check_now' | 'explicit_retry' }>): Promise<Readonly<{ status: string; errorCode?: string }>> {
     return await this.scheduler.wake(input);
   }
 
@@ -421,10 +421,11 @@ export class UsageLimitRecoveryScheduler {
     }
 
     if (recovery.status === 'superseded') {
+      const errorCode = context.reason === 'explicit_retry' ? recovery.lastProbeError : null;
       return {
         status: 'terminal' as const,
-        intent: checking,
-        lastError: recovery.lastProbeError ?? null,
+        intent: errorCode ? { ...checking, lastProbeError: errorCode } : checking,
+        ...(errorCode ? { wakeResult: { status: 'terminal', errorCode } } : {}),
       };
     }
 
