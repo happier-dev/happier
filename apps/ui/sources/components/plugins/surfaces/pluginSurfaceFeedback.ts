@@ -380,7 +380,7 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
     fromAnotherPerson?: boolean;
 }>): (
     request: PluginActionCurrentIntentRequest<PluginProjectedActionV2>,
-    options?: Readonly<{ heldWithUndo: true }>,
+    options?: Readonly<{ heldWithUndo?: true }>,
 ) => Promise<PluginActionCurrentIntentResult> {
     const interactions = createAppShellTransientInteractions({
         requester: input.requester,
