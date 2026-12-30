@@ -7,7 +7,8 @@ import { installationKeysAnswerFixture, installationRecipientAnswerFixture, inst
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema,
+    type PromptLibraryCatalogKeyV1, type PromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { projectAdmittedSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveSessionComposerSendDestination } from '@/sync/domains/session/input/resolveSessionComposerSendDestination';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -136,6 +137,21 @@ const { executeOriginalAccountActionTransport, executeOriginalAccountMachineActi
 const { machinePluginUiResourceRead, machinePluginStructuredMessageActionExecute } = await import('@/sync/ops/machineContributionRegistryProjection');
 let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null = null;
 let serverId: string;
+
+function answerPromptLibraryRows(rows: readonly Readonly<{
+    key: PromptLibraryCatalogKeyV1; revision: number; content: PromptLibraryContentV1 | null;
+}>[]) {
+    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows } });
+    for (const key of PromptLibraryCatalogKeyV1Schema.options) {
+        const row = rows.find(row => row.key === key);
+        homes.answer(serverId, `GET ${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${key}`, { body: row === undefined
+            ? { status: 'absent' }
+            : row.content === null
+                ? { status: 'deleted', revision: row.revision }
+                : { status: 'present', revision: row.revision, content: row.content },
+        });
+    }
+}
 
 it('projects a selected Machine to the receiving Home identity before sealing the Action', () => {
     const account = { serverId: 'local-home-profile', serverIdentityId: 'srv_home' };
@@ -322,6 +338,19 @@ async function captureEncryptedActionHome(secret: Uint8Array, accountScopedWrite
     account = await captureLazyActionAccountContext(serverId);
     return account;
 }
+
+it.each(['plain', 'e2ee'] as const)('reads no Role changes for a new %s Account with no overrides row', async mode => {
+    const { readUiAccountRoleOverrides } = await import('@/sync/ops/roles/roleSources');
+    const captured = mode === 'e2ee' ? await captureEncryptedActionHome(new Uint8Array(32).fill(46), 1) : account;
+    if (!captured) throw new Error('Expected captured Account');
+    homes.answer(serverId, '/v2/account/settings', { body: { version: 0, content: null } });
+    answerPromptLibraryRows([]);
+
+    await expect(readUiAccountRoleOverrides(captured)).resolves.toEqual({ status: 'ready', overrides: {} });
+    expect(homes.requestsFor(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`)).toEqual([
+        expect.objectContaining({ method: 'GET' }),
+    ]);
+});
 
 it.each(['plain', 'e2ee'] as const)('uses only the Send request for a direct Home on a %s Account', async mode => {
     const { executeAccountHomeCloudAction } = await import('./externalActionAccountTransport');
@@ -1376,11 +1405,11 @@ async function answerChangedReviewer(secret?: Uint8Array, overrides: Record<stri
     const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
     const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
     const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
-    const { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
-    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+    const { sealPromptLibraryContentV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+    answerPromptLibraryRows(PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
         content: sealPromptLibraryContentV1({ mode: secret ? 'e2ee' : 'plain', material: secret ? { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) } : null,
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), record: key === 'role-overrides'
-                ? { key, value: { v: 1, overrides } } : emptyPromptLibraryRecordV1(key) }) })) } });
+                ? { key, value: { v: 1, overrides } } : emptyPromptLibraryRecordV1(key) }) })));
 }
 const projectSecretId = '7ca9503c-838a-4a46-9228-000000000001';
 /** This person's Project in one folder of a computer: its secrets by variable, each their own, with its value. */
@@ -3871,20 +3900,20 @@ describe('captured Account Action response decoding', () => {
         withReviewRole = false,
     ) {
         const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
-        const { PROMPT_LIBRARY_ROWS_ROUTE_V1: promptRowsPath, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { sealPromptLibraryContentV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
         const { MCP_SERVER_CATALOG_ROWS_ROUTE_V1: toolRowsPath, sealMcpServerCatalogContentV1 } = await import('@happier-dev/protocol/mcp/servers/serverRowsV1');
         const reach = { target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1 };
-        const promptRows = { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+        const promptRows = PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
             content: sealPromptLibraryContentV1({ mode: 'e2ee', ...sealing, record: omitted && key === 'skill-rules'
                 ? { key, value: { v: 1, rules: [{ ...reach, id: 'guest-skill-rule', skillId: 'private-guest-skill' }] } }
                 : omitted && key === 'coding' ? { key, value: { v: 1, scope: { kind: 'coding' }, entries: [{ id: 'guest-prompt', ref: { kind: 'doc', artifactId: 'private-guest-prompt' }, enabled: true, placement: 'system_append' }] } }
                 : withReviewRole && key === 'role-overrides' ? { key, value: { v: 1, overrides: { reviewer: changedReviewer } } }
-                : emptyPromptLibraryRecordV1(key) }) })) };
+                : emptyPromptLibraryRecordV1(key) }) }));
         const tool = { id: 'private-guest-tool', name: 'guest-tool', transport: 'stdio' as const,
             stdio: { command: 'private-guest-command', args: [] }, env: {}, createdAt: 1, updatedAt: 1 };
         const toolRow = { status: 'present', revision: 1, content: sealMcpServerCatalogContentV1({ mode: 'e2ee', ...sealing,
             catalog: { v: 1, servers: omitted ? [tool] : [], bindings: omitted ? [{ ...reach, id: 'guest-tool-rule', serverId: tool.id }] : [] } }) };
-        homes.answer(serverId, promptRowsPath, { body: promptRows });
+        answerPromptLibraryRows(promptRows);
         homes.answer(serverId, toolRowsPath, { body: toolRow });
     }
 
@@ -5264,7 +5293,7 @@ describe('captured Account Action response decoding', () => {
                 dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact', dataKey: promptKey,
                     contentRoot, randomBytes: getRandomBytes })) });
         }
-        homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: records } });
+        answerPromptLibraryRows(records);
         homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete', rows: [] } });
         homes.answer(serverId, 'POST /v1/artifacts/read', { select: async body => ({
             body: await (await artifacts.handle('/v1/artifacts/read', { method: 'POST', body: JSON.stringify(body) }))!.json(),
@@ -6054,8 +6083,8 @@ describe('captured Account Action response decoding', () => {
               ...[{ skillId: 'rule-skill', target: { t: 'allMachines' as const } }, { skillId: 'project-skill', target: { t: 'project' as const, projectKey: 'other-project' } }]
                 .map(rule => ({ ...rule, id: `on:${rule.skillId}`, enabled: true, createdAt: 1, updatedAt: 1 }))] };
         homes.answer(serverId, '/v2/account/settings', { body: { version: 0, content: { t: 'plain', v: {} } } });
-        homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [{ key: 'skill-rules', revision: 1,
-            content: { t: 'plain', v: { key: 'skill-rules', value: skillRules } } }] } });
+        answerPromptLibraryRows([{ key: 'skill-rules', revision: 1,
+            content: { t: 'plain', v: { key: 'skill-rules', value: skillRules } } }]);
         homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         if (recipient === 'shared') for (const id of ['own-skill', 'rule-skill']) {
             const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
@@ -7495,7 +7524,7 @@ it.each([
         material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) } };
     homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({ ...sealing, kind: 'account_settings', payload: {} }) } } });
-    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [] } });
+    answerPromptLibraryRows([]);
     homes.answer(serverId, MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
         content: sealMcpServerCatalogContentV1({ ...sealing, catalog: { v: 1, servers: [], bindings: [] } }) } });
     homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
@@ -7842,7 +7871,7 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
         c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
             material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) }, payload: {} }) } } });
-    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [] } });
+    answerPromptLibraryRows([]);
     const homeId = binding.serverIdentityId;
     const ownerCurrentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId: captured.accountId });
     homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body: ownerCurrentness });
@@ -7965,7 +7994,7 @@ it('checks the starter owns the Workflow computer returned by managed acquisitio
         c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
             material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) }, payload: {} }) } } });
-    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [] } });
+    answerPromptLibraryRows([]);
     homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, {
         body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId }),
     });

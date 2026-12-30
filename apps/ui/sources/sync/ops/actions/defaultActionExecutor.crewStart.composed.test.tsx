@@ -62,6 +62,7 @@ it.each(['e2ee', 'plain'] as const)('starts placed and plain Crew rows from a %s
     const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
     homes.answer(serverId, '/v1/features', { body: features });
     homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    homes.answer(serverId, `GET ${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`, { body: { status: 'absent' } });
     if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', {
         body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: serverIdentityId, accountId }),
     });
