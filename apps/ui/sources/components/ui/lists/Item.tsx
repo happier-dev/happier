@@ -1100,7 +1100,8 @@ function ItemRow(props: ItemProps & Readonly<{
     const fieldCardRows = React.useContext(FieldCardRowsContext);
     // A flow sheet's body has one edge, its gutter (the footer's): a field row laid flat on it stands on that edge.
     const flowBodyEdge = useContainedPageGutterPx() !== null;
-    const showDivider = fieldCardRows ? false : showDividerProp ?? !menuSectionRow;
+    // A row that a section draws itself gets no divider prop from its sheet: it takes the sheet's answer from its place.
+    const showDivider = fieldCardRows ? false : showDividerProp ?? (!menuSectionRow && rowPosition?.ruled !== false);
     // Leading media is a sized identity mark: it takes the media box in every row style, and the
     // row's leading column (titles, dividers, stacked controls) follows the box's width.
     const leadingMediaBox = leadingMedia != null ? PAGE_LIST_METRICS.rowLeadingMediaPx : null;

@@ -596,6 +596,19 @@ describe('Item on a page sheet follows the whole sheet policy', () => {
         expect(rowDividers(screen, ['row-a', 'row-b'])).toEqual(['SHEET_ROW_DIVIDER', null]);
     });
 
+    it('takes the sheet answer for a row that a section draws itself: no line on a flat sheet in a pane', async () => {
+        const { ItemGroup, Item, ListPresentationProvider } = await loadModules();
+        const { SidePaneBodyProvider } = await import('./listPresentation');
+        const { SidePaneInspectorSections } = await import('./SidePaneInspectorSections');
+        // Role and Approval profile are sections that draw their own row, so the sheet can't hand the row a prop.
+        const OwnRow = () => <Item testID="row-own" title="Role" />;
+        const setup = <ItemGroup title="Setup"><OwnRow /><Item testID="row-b" title="Notes" /></ItemGroup>;
+        const pane = await renderScreen(<SidePaneBodyProvider><SidePaneInspectorSections>{setup}</SidePaneInspectorSections></SidePaneBodyProvider>);
+        expect(rowDividers(pane, ['row-own', 'row-b'])).toEqual([null, null]);
+        const page = await renderScreen(<ListPresentationProvider value="page">{setup}</ListPresentationProvider>);
+        expect(rowDividers(page, ['row-own', 'row-b'])).toEqual([expect.any(String), null]);
+    });
+
     it('leaves the sheet behind in a floating surface or picker opened from a sheet row', async () => {
         const { Item, ListPresentationProvider, presentation } = await loadModules();
         const { HappierPageSheet, useHappierPageSection } = presentation;
