@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { copyFile, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { ExecutionRunCancelTurnResponseSchema, ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol';
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { applyReducedMessages } from '@happier-dev/session-core';
@@ -34,7 +34,7 @@ import { createRunParentSession, openSession, startRun, withLostSecondSendRespon
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { splitDurableSessionToolOutput } from '@/api/session/client/transport/outboundSessionMessagePayload';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
-import { findCompiledActionCliCommand } from '@/cli/actions/compiledCommands';
+import type { CompiledActionCliCommand } from '@/cli/actions/compiledCommands';
 import { EXECUTION_RUN_GET_PRESENTATION } from '@/cli/commands/session/run/executionRunPresentation';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 
@@ -369,47 +369,56 @@ it.each(['Session', 'attached Run'] as const)('shows a Codex guardian warning on
   } finally { await conversation.dispose(); }
 }));
 
-it.each([
-  ['guardian warning', { method: 'guardianWarning', params: { threadId: '$conversation', message: 'Automatic review is off: too many denials' } }],
-  ['configuration warning', { method: 'configWarning', params: { summary: "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.", details: null } }],
-  ['prompt-hook notice', { method: 'hook/completed', params: { threadId: '$conversation', run: {
-    eventName: 'userPromptSubmit', status: 'blocked', entries: [{ kind: 'feedback', text: 'Use the review workspace.' }],
-  } } }],
-] as const)('keeps a Codex %s out of every detached Run result', (_description, frame) => withCodexEngine(async engine => {
-  const run = await startRun(engine, 'First message', { workflowRunId: 'workflow-run-notice' });
-  const answer = 'Ready.';
-  try {
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
-    await engine.vendor.say(answer);
-    await engine.vendor.replay!([frame]);
-    await engine.vendor.finishTurn();
-    expect(await run.outcome()).toMatchObject({ status: 'completed' });
-    const response = ExecutionRunGetResponseSchema.parse(await run.readAppRun());
-    const turn = response.run.inputTurns?.last;
-    expect.soft(turn?.result, 'Run answer').toEqual({ kind: 'text', value: answer });
-    expect.soft(response.latestToolResult, 'Run Get result').toBe(answer);
-    expect.soft(await observeWorkflowDetachedExecutionRunInput({
-      runId: response.run.runId, localInputId: 'input-1', get: () => run.readAppRun(),
-    }), 'Workflow step output').toEqual({ kind: 'completed', result: answer });
+describe('Detached Run results', () => {
+  let runGetCommand: CompiledActionCliCommand;
 
-    const command = findCompiledActionCliCommand(['session', 'run', 'get']);
+  beforeAll(async () => {
+    const { findCompiledActionCliCommandAsync } = await import('@/cli/actions/compiledCommands');
+    const command = await findCompiledActionCliCommandAsync(['session', 'run', 'get']);
     if (!command) throw new Error('Missing Run Get command');
-    const chunks: string[] = [];
-    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk, callback) => {
-      chunks.push(String(chunk));
-      if (typeof callback === 'function') callback(null);
-      return true;
-    }) as typeof process.stdout.write);
+    runGetCommand = command;
+  });
+
+  it.each([
+    ['guardian warning', { method: 'guardianWarning', params: { threadId: '$conversation', message: 'Automatic review is off: too many denials' } }],
+    ['configuration warning', { method: 'configWarning', params: { summary: "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.", details: null } }],
+    ['prompt-hook notice', { method: 'hook/completed', params: { threadId: '$conversation', run: {
+      eventName: 'userPromptSubmit', status: 'blocked', entries: [{ kind: 'feedback', text: 'Use the review workspace.' }],
+    } } }],
+  ] as const)('keeps a Codex %s out of every detached Run result', (_description, frame) => withCodexEngine(async engine => {
+    const run = await startRun(engine, 'First message', { workflowRunId: 'workflow-run-notice' });
+    const answer = 'Ready.';
     try {
-      await EXECUTION_RUN_GET_PRESENTATION.presentSuccess!(response, {
-        command, json: true, input: { sessionId: null, runId: response.run.runId }, callerInput: {},
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.say(answer);
+      await engine.vendor.replay!([frame]);
+      await engine.vendor.finishTurn();
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      const response = ExecutionRunGetResponseSchema.parse(await run.readAppRun());
+      const turn = response.run.inputTurns?.last;
+      expect.soft(turn?.result, 'Run answer').toEqual({ kind: 'text', value: answer });
+      expect.soft(response.latestToolResult, 'Run Get result').toBe(answer);
+      expect.soft(await observeWorkflowDetachedExecutionRunInput({
+        runId: response.run.runId, localInputId: 'input-1', get: () => run.readAppRun(),
+      }), 'Workflow step output').toEqual({ kind: 'completed', result: answer });
+
+      const chunks: string[] = [];
+      const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk, callback) => {
+        chunks.push(String(chunk));
+        if (typeof callback === 'function') callback(null);
+        return true;
+      }) as typeof process.stdout.write);
+      try {
+        await EXECUTION_RUN_GET_PRESENTATION.presentSuccess!(response, {
+          command: runGetCommand, json: true, input: { sessionId: null, runId: response.run.runId }, callerInput: {},
+        });
+      } finally { stdout.mockRestore(); }
+      expect.soft(JSON.parse(chunks.join('')).data, 'terminal Run Get').toMatchObject({
+        run: { inputTurns: { last: { result: { kind: 'text', value: answer } } } }, latestToolResult: answer,
       });
-    } finally { stdout.mockRestore(); }
-    expect.soft(JSON.parse(chunks.join('')).data, 'terminal Run Get').toMatchObject({
-      run: { inputTurns: { last: { result: { kind: 'text', value: answer } } } }, latestToolResult: answer,
-    });
-  } finally { await run.dispose(); }
-}));
+    } finally { await run.dispose(); }
+  }));
+});
 
 it.each(['Session', 'Run'] as const)('shows failed Codex tool rows and settled changes in a %s', surface => withCodexEngine(async engine => {
   const isSession = surface === 'Session';
