@@ -4024,6 +4024,7 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
             expect(screen.getTextContent()).toContain(linkedLabel);
             expect(screen.findByTestId('discussion-details-result-other-result')).not.toBeNull();
             expect(screen.getTextContent(screen.findHostByTestId(row)!)).toContain(privateTitle);
+            expect(screen.getTextContent()).not.toContain('workStatus.');
             expect(screen.findHostByTestId(row)?.props.onPress).toBeUndefined();
         } else {
             expect(screen.getTextContent()).not.toContain(resultsLabel);

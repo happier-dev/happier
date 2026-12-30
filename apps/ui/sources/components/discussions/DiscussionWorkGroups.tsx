@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { resolvePieceGroup } from '@happier-dev/plugin-ui/presentation';
 import { firstMarkdownProse } from '@happier-dev/protocol/messages/markdownPlainText';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -9,6 +10,7 @@ import { useRouter, type Href } from '@/components/appShell/workspace/destinatio
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
 import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -17,16 +19,6 @@ import type { useDiscussionWork } from './useDiscussionWork';
 import type { DiscussionTaskSource } from './useDiscussionTaskSources';
 
 type Work = ReturnType<typeof useDiscussionWork>;
-
-function describeTaskState(state: Work['tasks'][number]['state']): string {
-    switch (state) {
-        case 'started': return t('workStatus.task.working');
-        case 'ready_for_review': return t('workStatus.task.ready_for_review');
-        case 'completed': return t('workStatus.task.done');
-        case 'canceled': return t('workStatus.task.canceled');
-        default: return t('workStatus.task.can_start');
-    }
-}
 
 /** What agents brought back here, and the work linked to this Discussion that this viewer may open. Empty groups aren't drawn. */
 export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(props: Readonly<{
@@ -56,8 +48,9 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
         {linked > 0 || work.status === 'unavailable' ? <ItemGroup title={t('session.collaboration.discussion.work.linked')}>
             {work.tasks.map(task => {
                 const canOpen = Boolean(props.resolveTaskSource(task.entry)?.href);
+                const group = resolvePieceGroup(task);
                 return <Item key={task.entry.entryId} testID={`discussion-details-task-${task.entry.entryId}`} title={task.title} titleLines={2}
-                    subtitle={describeTaskState(task.state)} icon={mark('check-square')}
+                    subtitle={group === null ? undefined : describePieceGroup(group)} icon={mark('check-square')}
                     onPress={canOpen ? () => props.onOpenTaskSource(task.entry) : undefined} showChevron={canOpen} />;
             })}
             {work.workflowRuns.map(run => <Item key={run.id} testID={`discussion-details-run-${run.id}`}

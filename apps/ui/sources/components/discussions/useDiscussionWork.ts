@@ -25,6 +25,7 @@ type LinkedTask = Readonly<{
     entry: TriageEntryRefV1;
     title: string;
     state: Task['state'];
+    readiness: Task['readiness'];
     mine: boolean;
     createdAt: number;
     sessionIds: readonly string[];
@@ -62,6 +63,7 @@ function projectLinkedTasks(inventory: TaskInventory, discussionId: string, serv
             entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.id, owner === accountId ? undefined : owner) },
             title: task.title,
             state: task.state,
+            readiness: task.readiness,
             mine: (task.createdBy ?? owner) === accountId,
             createdAt: task.createdAt,
             sessionIds: linkedSessionIds(task, owner, inventory.scope),

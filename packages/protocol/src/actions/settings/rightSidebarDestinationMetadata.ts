@@ -9,7 +9,7 @@ export const RIGHT_SIDEBAR_DESTINATION_METADATA = [
     { id: 'info', titleKey: 'common.info', title: 'Info' },
     { id: 'discussionParticipants', titleKey: 'session.collaboration.discussion.participants.title', title: 'Participants' },
     { id: 'discussionAgents', titleKey: 'session.collaboration.discussion.participants.agentsGroup', title: 'Agents' },
-    { id: 'discussionDetails', titleKey: 'common.details', title: 'Details' },
+    { id: 'discussionDetails', titleKey: 'sessionBoard.companion.title', title: 'Overview' },
     { id: 'git', titleKey: 'session.rightPanel.tabs.git', title: 'Git' },
     { id: 'files', titleKey: 'common.files', title: 'Files' },
     { id: 'problems', titleKey: 'files.pane.intelligence.problemsTitle', title: 'Problems' },
