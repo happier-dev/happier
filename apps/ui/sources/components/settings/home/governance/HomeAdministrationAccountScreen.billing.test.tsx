@@ -701,10 +701,10 @@ describe('the billing sheets', () => {
     ]);
   });
 
-  it('shows a Home grant a Polar plan outranks, and ends only the grant (J08)', async () => {
+  it.each(['grant-plus', undefined])('shows and ends the Home grant a Polar plan outranks (J08, ID %s)', async (grantId) => {
     const GRANT_ENDS = Date.UTC(2027, 0, 4);
     const home = await addHome({
-      person: { ...polarPerson(), manualGrant: { planId: 'plus', endsAt: GRANT_ENDS } },
+      person: { ...polarPerson(), manualGrant: { grantId, planId: 'plus', endsAt: GRANT_ENDS } },
     });
     harness.answer(home, CANCEL_PATH, {
       body: { kind: 'grant', revoked: 1, providerRecoveryNeeded: false },
@@ -730,7 +730,7 @@ describe('the billing sheets', () => {
     );
     expect(
       cancelRequests().map((request) => request.input),
-    ).toEqual([{ accountId: 'ada', target: 'grant', timing: 'now' }]);
+    ).toEqual([{ accountId: 'ada', target: 'grant', timing: 'now', ...(grantId && { grantId }) }]);
   });
 
   it.each(['polar', 'app_store'])('shows the remaining %s plan before ending a grant (J08)', async (source) => {

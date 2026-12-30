@@ -1221,9 +1221,12 @@ requests when the target can receive a grant. Older strict Homes reject the new
 payer field. Upgrade the Home and its Apps or Action clients together.
 
 Home Billing reset preview and apply accept the People `nearLimit` filter.
-Cancellation accepts an explicit `grant` or `polar` target. When a caller omits
-the target, the server selects a billable Polar subscription before considering
-a Home grant. The 0.3 Team Seats response supplies active counts and pending
+Cancellation accepts an explicit `grant` or `polar` target. The App sends the
+grant's ID from the People read when available. An expired or replaced grant
+returns `409 home_billing_plan_changed`. Older callers can still cancel a grant
+without the ID. When a caller supplies neither a target nor a grant ID, the server
+selects a billable Polar subscription before considering a Home grant.
+The 0.3 Team Seats response supplies active counts and pending
 request profiles. Clients read the roster through the Team Members route.
 The optional `nextBillSeatCount` carries Polar’s pending or current quantity
 when one subscription represents the Team’s bill. With multiple live

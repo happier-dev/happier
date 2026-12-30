@@ -110,6 +110,8 @@ export function isBillingRef(ref: string): boolean {
 export type DerivedPlanFacts = Readonly<{
     planId: string; source: AccountPlanSource; endsAt: Date | null; renews: boolean; voiceBillingBlocked: boolean;
     interval?: PlanIntervalV1;
+    /** The active grant these facts were read from. */
+    grantId?: string;
     /** The Polar subscription these facts were read from. */
     subscriptionId?: string;
 }> & PolarAccountPlanRenewalFacts;
@@ -277,10 +279,10 @@ export function activePlanGrantWhere(accountId: string, now: Date) {
 export async function readActivePlanGrantInTx(tx: Tx, accountId: string, planOrder: readonly string[], now: Date): Promise<DerivedPlanFacts | null> {
     const grants = await tx.planGrant.findMany({
         where: activePlanGrantWhere(accountId, now),
-        select: { planId: true, endsAt: true },
+        select: { id: true, planId: true, endsAt: true },
     });
     return pickBillingPlan(grants.filter(grant => planOrder.includes(grant.planId)).map(grant => ({
-        planId: grant.planId, source: "manual" as const, endsAt: grant.endsAt, renews: false, voiceBillingBlocked: false,
+        grantId: grant.id, planId: grant.planId, source: "manual" as const, endsAt: grant.endsAt, renews: false, voiceBillingBlocked: false,
     })), planOrder);
 }
 

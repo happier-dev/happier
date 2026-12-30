@@ -4,7 +4,7 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1, HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
-import { HomeBillingBulkApplyResultV1Schema, HomeBillingBulkPreviewResultV1Schema, HomeBillingPeopleListResultV1Schema, HomeBillingPersonGetResultV1Schema, HomeBillingQueueListResultV1Schema } from "@happier-dev/protocol/home/governance";
+import { HomeBillingBulkApplyResultV1Schema, HomeBillingBulkPreviewResultV1Schema, HomeBillingPeopleListResultV1Schema, HomeBillingPersonGetResultV1Schema, HomeBillingPlanCancelResultV1Schema, HomeBillingQueueListResultV1Schema } from "@happier-dev/protocol/home/governance";
 
 import { auth } from "@/app/auth/auth";
 import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
@@ -1332,6 +1332,74 @@ describe("Home billing mutations", () => {
             await app.close();
             if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
             else process.env.HAPPIER_PLANS__CONFIG = saved;
+        }
+    });
+
+    it("keeps a replacement Home grant when an owner ends the grant they previously reviewed", async () => {
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1));
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: { publicKey: "billing-grant-review-owner", homeRole: "owner", encryptionMode: "plain" } });
+            const target = await db.account.create({ data: { publicKey: "billing-grant-review-target", encryptionMode: "plain" } });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const post = (path: string, input: object = {}) => app.inject({
+                method: "POST", url: `/v1/home/billing/${path}`, headers: { authorization: `Bearer ${token}` },
+                payload: { accountId: target.id, ...input },
+            });
+            const set = async (planId: "plus" | "pro") => {
+                const response = await post("plan/set", { planId });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ kind: "grant" });
+                return response.json().grantId;
+            };
+            const read = async () => {
+                const response = await post("people/get");
+                expect(response.statusCode, response.body).toBe(200);
+                return HomeBillingPersonGetResultV1Schema.parse(response.json());
+            };
+            const end = (grantId?: string) => post("plan/cancel", { target: "grant", grantId, reason: "End reviewed grant" });
+            const audit = () => db.homeAdministrationEvent.findMany({
+                where: { action: "billing.plan.cancel", targetKind: "account", targetId: target.id },
+                select: { summary: true },
+            });
+
+            // An earlier App did not send the grant ID and can still end a grant.
+            await set("plus");
+            const legacy = await end();
+            expect(legacy.statusCode, legacy.body).toBe(200);
+            expect(HomeBillingPlanCancelResultV1Schema.parse(legacy.json())).toMatchObject({ kind: "grant", revoked: 1 });
+            expect((await read()).manualGrant).toBeNull();
+
+            const plusId = await set("plus");
+            const reviewed = (await read()).manualGrant;
+            expect(reviewed).toMatchObject({ planId: "plus" });
+            const proId = await set("pro");
+            expect(proId).not.toBe(plusId);
+            const refused = await end(reviewed?.grantId);
+            expect.soft(refused.statusCode, refused.body).toBe(409);
+            expect.soft(refused.json()).toEqual({ error: "home_billing_plan_changed" });
+            const replacement = await read();
+            expect.soft(replacement.effective).toMatchObject({ planId: "pro", source: "manual", endsAt: null });
+            expect.soft(await audit()).toEqual([{ summary: { reason: "End reviewed grant", revoked: 1 } }]);
+            expect(reviewed?.grantId).toBe(plusId);
+            expect(replacement.manualGrant).toMatchObject({ grantId: proId, planId: "pro" });
+
+            const ended = await end(replacement.manualGrant?.grantId);
+            expect(ended.statusCode, ended.body).toBe(200);
+            expect(HomeBillingPlanCancelResultV1Schema.parse(ended.json())).toMatchObject({ kind: "grant", revoked: 1 });
+            expect((await read()).manualGrant).toBeNull();
+            expect(await audit()).toHaveLength(2);
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
         }
     });
 

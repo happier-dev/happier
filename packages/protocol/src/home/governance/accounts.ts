@@ -220,6 +220,7 @@ export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictOb
     endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
   }),
   manualGrant: z.optional(z.nullable(z.strictObject({
+    grantId: z.optional(z.string().check(z.minLength(1))),
     planId: z.string(),
     endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
   }))),
@@ -266,6 +267,8 @@ export type HomeBillingQueueListInputV1 = z.infer<typeof HomeBillingQueueListInp
 export const HomeBillingPlanCancelInputV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.minLength(1)),
   target: z.optional(z.enum(['grant', 'polar'])),
+  /** The reviewed Home grant to end, when its ID was available on the read. */
+  grantId: z.optional(z.string().check(z.minLength(1))),
   /** Required to cancel a Polar subscription. Another one is never canceled in its place. */
   subscriptionId: z.optional(z.string().check(z.minLength(1))),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),

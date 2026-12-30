@@ -159,6 +159,7 @@ export function HomeBillingCancelSheet(
         accountId: subject.accountId,
         target,
         timing,
+        ...(target === 'grant' && grant?.grantId ? { grantId: grant.grantId } : {}),
         ...(target === 'polar' && !retryRefundForSubscriptionId && person.polarSubscriptionId
           ? { subscriptionId: person.polarSubscriptionId } : {}),
         ...(refunds ? { refundLastOrder: true } : {}),
@@ -176,6 +177,7 @@ export function HomeBillingCancelSheet(
       });
     }
   }, [
+    grant?.grantId,
     locale,
     note,
     person.polarSubscriptionId,

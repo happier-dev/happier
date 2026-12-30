@@ -382,7 +382,9 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
         ...(retrySubscriptionId ? { polarRefundRetrySubscriptionId: retrySubscriptionId } : {}),
         effective: { planId: account.effectivePlanId, source: account.effectivePlanSource,
             endsAt: account.effectivePlanEndsAt?.getTime() ?? null },
-        manualGrant: manualGrant ? { planId: manualGrant.planId, endsAt: manualGrant.endsAt?.getTime() ?? null } : null,
+        manualGrant: manualGrant ? {
+            grantId: manualGrant.grantId, planId: manualGrant.planId, endsAt: manualGrant.endsAt?.getTime() ?? null,
+        } : null,
         ...(providerAfterGrant ? { providerPlanAfterGrantEnds: providerAfterGrant.planId } : {}),
         ...(polarCancellationPlans ? { polarCancellationPlans } : {}),
         providerFactsVerified: provider.verified,
@@ -642,6 +644,11 @@ export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: Home
     }
     const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true, planSource: true } });
     if (!target) return { status: "rejected", code: "home_account_not_found" };
+    const grantId = input.grantId;
+    if (grantId !== undefined && (input.target === "polar" || input.subscriptionId !== undefined
+        || input.retryRefundForSubscriptionId !== undefined)) {
+        return { status: "rejected", code: "home_billing_operation_unsupported" };
+    }
     if (input.retryRefundForSubscriptionId !== undefined) {
         if (input.target !== 'polar' || !input.refundLastOrder || input.timing === 'period_end') {
             return { status: "rejected", code: "home_billing_operation_unsupported" };
@@ -654,19 +661,27 @@ export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: Home
     }
     // A named subscription is Polar's, so it never ends a Home grant in its place.
     if (input.target === 'polar') return { status: 'ok', result: { kind: 'polar', accountId: target.id } };
-    if (input.target === undefined
+    if (input.target === undefined && grantId === undefined
         && (input.subscriptionId !== undefined || target.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, target.id, input.now))) {
         return { status: 'ok', result: { kind: 'polar', accountId: target.id } };
     }
-    const active = await tx.planGrant.count({ where: activePlanGrantWhere(target.id, input.now) });
-    if (active === 0 && target.planSource !== "manual") {
+    const activeGrants = activePlanGrantWhere(target.id, input.now);
+    if (grantId === undefined && target.planSource !== "manual"
+        && await tx.planGrant.count({ where: activeGrants }) === 0) {
         return { status: "rejected", code: "home_billing_provider_managed" };
     }
     if (input.refundLastOrder || input.timing === "period_end") {
         return { status: "rejected", code: "home_billing_operation_unsupported" };
     }
-    const revoked = await tx.planGrant.updateMany({ where: { accountId: target.id, revokedAt: null },
-        data: { revokedAt: input.now } });
+    const revoked = await tx.planGrant.updateMany({
+        where: grantId === undefined
+            ? { accountId: target.id, revokedAt: null }
+            : { ...activeGrants, id: grantId },
+        data: { revokedAt: input.now },
+    });
+    if (grantId !== undefined && revoked.count === 0) {
+        return { status: "rejected", code: "home_billing_plan_changed" };
+    }
     const reconciled = await reconcileLocalBillingInTx(tx, target.id, { env: input.env, now: input.now });
     await recordHomeAdministrationEventInTx(tx, {
         actor: { kind: "account", accountId: input.actorAccountId },
