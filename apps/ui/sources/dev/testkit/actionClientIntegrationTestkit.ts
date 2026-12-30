@@ -1071,10 +1071,11 @@ export async function connectFreshVercelThroughDeploymentUi(params: Readonly<{
             const selected = screen.findAllByType(ConnectedAccountPurposeTargetChooser).map(node => node.props.value)
                 .find(value => value?.kind === 'account');
             expect(selected, screen.getTextContent()).toBeDefined();
+            // The modal commits the footer after the editor publishes the selected account.
+            expect(screen.findHostByTestId('project-deployments.platform.check'), screen.getTextContent()).not.toBeNull();
             connected = QualifiedConnectedAccountRefSchema.parse(selected.account);
         });
         expect(screen.findHostByTestId('project-deployments.platform.connect')).toBeNull();
-        expect(screen.findHostByTestId('project-deployments.platform.check')).not.toBeNull();
         if (!connected) throw new Error('Platform editor did not retain the connected credential');
         return connected;
     } finally {

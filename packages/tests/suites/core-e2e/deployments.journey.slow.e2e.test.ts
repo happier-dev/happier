@@ -15,6 +15,10 @@ import { prepareOwnServerDeploymentJourney, runOwnServerDeploymentJourney, runOw
 import { runFreshDeploymentSourceSmoke } from '../../src/scenarios/deployments.scenario';
 
 const run = createRunDirs({ runLabel: 'deployment-journey' });
+const providerJourneys = (['vercel', 'cloudflare'] as const).map(provider => ({
+  provider,
+  name: `${provider} Connect to deployment settlement, Domain Add/Verify and teardown proof`,
+}));
 const brokeredVercelJourney = 'Team Vercel broker serves a different requester from deployment to Delete with Domain';
 
 describe('deployment journeys through CLI Actions, PostgreSQL Home and native daemon', () => {
@@ -34,15 +38,19 @@ describe('deployment journeys through CLI Actions, PostgreSQL Home and native da
     return fixture;
   }
   beforeEach(async context => {
-    if (context.task.name !== brokeredVercelJourney) await startFixture(run.testDir(context.task.name));
+    if (context.task.name !== brokeredVercelJourney && !providerJourneys.some(({ name }) => name === context.task.name)) {
+      await startFixture(run.testDir(context.task.name));
+    }
   });
   afterEach(async () => { try { await fixture?.stop(); } finally { await postgres?.stop(); fixture = undefined; postgres = undefined; } });
-  it.each(['vercel', 'cloudflare'] as const)('%s Connect to deployment settlement, Domain Add/Verify and teardown proof', async provider => {
-    if (!fixture) throw new Error('Deployment journey fixture did not start');
-    const boundary = await startDeploymentProvidersHttp();
-    try { await runDeploymentProviderJourney(fixture, provider, boundary); }
-    finally { await boundary.stop(); }
-  });
+  for (const { provider, name } of providerJourneys) {
+    it(name, async context => {
+      const providerFixture = await startFixture(run.testDir(context.task.name));
+      const boundary = await startDeploymentProvidersHttp();
+      try { await runDeploymentProviderJourney(providerFixture, provider, boundary); }
+      finally { await boundary.stop(); }
+    });
+  }
   it(brokeredVercelJourney, async context => {
     const testDir = run.testDir(context.task.name);
     const { addonPath } = await ensureProductionIrohNodeAddon({ testDir });

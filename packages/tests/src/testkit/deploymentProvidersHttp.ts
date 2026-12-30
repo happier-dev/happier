@@ -20,7 +20,9 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
 } = {}) {
   const vercel = { teamId: 'team_journey', projectId: 'prj_journey', deploymentId: 'dpl_journey', name: 'journey-vercel' };
   const cloudflare = { accountId: 'a'.repeat(32), tokenId: 'b'.repeat(32), projectId: 'c'.repeat(32), deploymentId: 'journey-build', name: 'journey-worker',
-    triggerUuid: 'journey-trigger', versionId: 'journey-version', zoneId: 'e'.repeat(32) };
+    triggerUuid: 'journey-trigger', versionId: 'journey-version', zoneId: 'e'.repeat(32),
+    buildTokenUuid: '42c231bf-fa21-41e4-94e8-5de1b555ba20', gitConnectionUuid: '9af1436c-bc09-428c-9dfa-ac29d927431e',
+    gitNamespaceId: '101', gitRepositoryId: '123' };
   const neon = { organizationId: 'org-journey', projectId: 'journey-neon', branchId: 'br-journey', endpointId: 'ep-journey' };
   const managedBranches = [
     { name: 'preview', neonId: 'br-preview', supabaseRef: 'journey-preview', marker: 'selected-preview' },
@@ -30,7 +32,8 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
   const supabase = { organizationSlug: 'journey-organization', projectRef: 'journey-supabase' };
   let rejectNextManagedQuery = false;
   let vercelDeleted = false;
-  let cloudflareDeleted = false;
+  let cloudflareWorkerExists = false;
+  let cloudflareTriggerExists = false;
   let vercelDomainAttached = false;
   let vercelDomainVerified = false;
   const vercelDeployments = new Map<string, 'BUILDING' | 'READY' | 'CANCELED'>();
@@ -54,8 +57,14 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
           link: { type: 'github', org: 'journey', repo: 'app', repoId: '123', productionBranch: 'main' } };
         if (method === 'POST' && path === '/v11/projects') { vercelDeleted = false; return ok(project); }
         if (method === 'DELETE' && path === `/v9/projects/${vercel.projectId}`) { vercelDeleted = true; return ok(null, 204); }
-        if (method === 'GET' && path === `/v9/projects/${vercel.projectId}`) return vercelDeleted
-          ? ok({ error: { code: 'not_found' } }, 404) : ok(project);
+        if (method === 'GET' && path === `/v9/projects/${vercel.projectId}`) {
+          if (vercelDeleted) return ok({ error: { code: 'not_found' } }, 404);
+          const serving = [...vercelDeployments].findLast(([, state]) => state === 'READY');
+          if (!serving) return ok(project);
+          return ok({ ...project, targets: { production: {
+            id: serving[0], aliasAssigned: true, alias: [`${vercel.name}.vercel.app`],
+          } } });
+        }
         if (method === 'GET' && path === '/v1/integrations/search-repo') return ok({ repos: [{ id: '123', provider: 'github', namespace: 'journey', slug: 'app' }] });
         if (method === 'POST' && path === '/v13/deployments') {
           if (rejectNextVercelDeployment) {
@@ -101,11 +110,47 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
         const base = `/client/v4/accounts/${cloudflare.accountId}`;
         if (method === 'GET' && path === base) return cf({ id: cloudflare.accountId, name: 'Journey account' });
         if (method === 'GET' && path === `${base}/subscriptions`) return cf([]);
-        if (method === 'GET' && path === `${base}/workers/scripts`) return cf([{ id: cloudflare.name, tag: cloudflare.projectId }]);
-        if (method === 'GET' && path === `${base}/workers/workers/${cloudflare.name}/previews`) return cf([]);
-        if (method === 'GET' && path === `${base}/builds/workers/${cloudflare.projectId}/triggers`) return cf([{ trigger_uuid: cloudflare.triggerUuid,
-          external_script_id: cloudflare.projectId, repo_connection: { provider_type: 'github', provider_account_name: 'journey', repo_name: 'app', repo_id: '123' } }]);
-        if (method === 'POST' && path === `${base}/builds/triggers/${cloudflare.triggerUuid}/builds`) {
+        const workers = `${base}/workers/workers`;
+        const worker = { id: cloudflare.projectId, name: cloudflare.name };
+        const notFound = () => ok({ success: false, errors: [{ code: 10007, message: 'Script not found' }] }, 404);
+        if (method === 'POST' && path === workers) { cloudflareWorkerExists = true; return cf(worker); }
+        if (path === `${workers}/${worker.id}` || path === `${workers}/${worker.name}`) {
+          if (method === 'GET') return cloudflareWorkerExists ? cf(worker) : notFound();
+          if (method === 'DELETE') {
+            if (!cloudflareWorkerExists) return notFound();
+            cloudflareWorkerExists = false;
+            return cf(null);
+          }
+        }
+        if (method === 'GET' && path === `${base}/workers/scripts`) {
+          return cf(cloudflareWorkerExists ? [{ id: worker.name, tag: worker.id }] : []);
+        }
+        if (method === 'GET' && path === `${workers}/${worker.name}/previews`) return cf([]);
+        const gitRepository = `${base}/builds/repos/github/${cloudflare.gitNamespaceId}/${cloudflare.gitRepositoryId}`;
+        if (method === 'GET' && path === `${gitRepository}/config_autofill` && url.searchParams.get('branch') === 'main') return cf({});
+        if (method === 'GET' && path === `${base}/builds/tokens` && url.searchParams.get('page') === '1') {
+          return ok({ success: true, errors: [], messages: [],
+            result: [{ build_token_uuid: cloudflare.buildTokenUuid, build_token_name: 'Production' }],
+            result_info: { page: 1, total_pages: 1 } });
+        }
+        const repoConnection = { repo_connection_uuid: cloudflare.gitConnectionUuid, provider_type: 'github',
+          provider_account_id: cloudflare.gitNamespaceId, provider_account_name: 'journey', repo_name: 'app', repo_id: cloudflare.gitRepositoryId };
+        if (method === 'PUT' && path === `${base}/builds/repos/connections`) return cf(repoConnection);
+        const trigger = { trigger_uuid: cloudflare.triggerUuid, external_script_id: worker.id, repo_connection: repoConnection };
+        if (method === 'POST' && path === `${base}/builds/triggers` && cloudflareWorkerExists) {
+          cloudflareTriggerExists = true;
+          return cf(trigger);
+        }
+        const triggerPath = `${base}/builds/triggers/${cloudflare.triggerUuid}`;
+        if (method === 'DELETE' && path === triggerPath) {
+          if (!cloudflareTriggerExists) return ok({ success: false, errors: [{ code: 12000 }], messages: [] }, 404);
+          cloudflareTriggerExists = false;
+          return cf(null);
+        }
+        if (method === 'GET' && path === `${base}/builds/workers/${worker.id}/triggers`) {
+          return cf(cloudflareTriggerExists ? [trigger] : []);
+        }
+        if (method === 'POST' && path === `${triggerPath}/builds` && cloudflareTriggerExists) {
           if (rejectNextCloudflareDeployment) {
             rejectNextCloudflareDeployment = false;
             return ok({ success: false, errors: [{ code: 10000, message: 'Fixture deployment refused' }], messages: [] }, 403);
@@ -122,10 +167,6 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
         if (method === 'GET' && path === `${base}/workers/domains`) return cf(cloudflareDomainAttached ? [domain] : []);
         if (method === 'PUT' && path === `${base}/workers/domains`) { cloudflareDomainAttached = true; return cf(domain); }
         if (method === 'DELETE' && path === `${base}/workers/domains/journey-domain`) { cloudflareDomainAttached = false; return cf(null); }
-        if (method === 'DELETE' && path === `${base}/workers/workers/${cloudflare.projectId}`) { cloudflareDeleted = true; return cf(null); }
-        if (method === 'GET' && path === `${base}/workers/workers/${cloudflare.projectId}`) return cloudflareDeleted
-          ? ok({ success: false, errors: [{ code: 10007, message: 'Script not found' }] }, 404)
-          : cf({ id: cloudflare.projectId, name: cloudflare.name });
       }
       if (url.hostname === 'console.neon.tech') {
         const project = { id: neon.projectId, org_id: neon.organizationId, name: 'Journey Neon project', region_id: 'aws-eu-central-1', pg_version: 17 };
@@ -210,7 +251,8 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
       HAPPIER_E2E_DEPLOYMENT_PROVIDER_HOSTS: JSON.stringify([...providerHosts]),
       HTTPS_PROXY: proxy.url, https_proxy: proxy.url, HTTP_PROXY: proxy.url,
       NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost', NODE_EXTRA_CA_CERTS: proxy.caCertPath },
-    isAbsent(provider: 'vercel' | 'cloudflare') { return provider === 'vercel' ? vercelDeleted : cloudflareDeleted; },
+    isAbsent(provider: 'vercel' | 'cloudflare') { return provider === 'vercel' ? vercelDeleted : !cloudflareWorkerExists; },
+    isCloudflareTriggerAbsent() { return !cloudflareTriggerExists; },
     isDomainAbsent(provider: 'vercel' | 'cloudflare') { return !(provider === 'vercel' ? vercelDomainAttached : cloudflareDomainAttached); },
     completeVercelDomainVerification() { vercelDomainVerified = true; },
     vercelDeploymentStates() { return [...vercelDeployments.values()]; },
