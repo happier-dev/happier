@@ -6,7 +6,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
-import { createSessionFixture, makeToolCall, makeToolViewProps, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionAccessFixture, createSessionFixture, makeToolCall, makeToolViewProps, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
@@ -46,13 +46,26 @@ function readText(node: ReactTestInstance | string | null): string {
 }
 
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
+/** What the Home keeps in the Session's queue, for a reader that asks it. */
+let homeKeeps: readonly Record<string, unknown>[] = [];
+let homeVersion = 2;
+let queueReads = 0;
 
 describe('an answer the Home keeps until the computer is back', () => {
     beforeEach(async () => {
+        homeKeeps = [];
+        homeVersion = 2;
+        queueReads = 0;
         home = await serveSessionActionHome({
             homes: [{ key: 'a', serverUrl: 'https://home-a.example.test', accountId: 'alice', profile: { name: 'Alice' } }],
-            route: ({ path }) => path === '/v1/machines' ? Response.json([createPlainMachineRowFixture({ id: 'cloud', accountId: 'alice',
-                machine: createAnsweredMachineFixture({ id: 'cloud', active: false, activeAt: 1 }) })]) : undefined,
+            route: ({ path }) => {
+                if (path === `/v2/sessions/${SESSION_ID}/pending`) {
+                    queueReads += 1;
+                    return Response.json({ pendingVersion: homeVersion, pending: homeKeeps });
+                }
+                return path === '/v1/machines' ? Response.json([createPlainMachineRowFixture({ id: 'cloud', accountId: 'alice',
+                machine: createAnsweredMachineFixture({ id: 'cloud', active: false, activeAt: 1 }) })]) : undefined;
+            },
         });
         const { storage } = await import('@/sync/domains/state/storageStore');
         storage.getState().applySessions([createSessionFixture({ id: SESSION_ID, serverId: home.homes.a!.id, active: true, encryptionMode: 'e2ee',
@@ -74,7 +87,7 @@ describe('an answer the Home keeps until the computer is back', () => {
             })) }),
         });
     }
-    async function render(card: 'permission' | 'question') {
+    async function render(card: 'permission' | 'question', input: Record<string, unknown> = QUESTION_INPUT) {
         const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
         const { PermissionFooter } = await import('./PermissionFooter');
         const { AskUserQuestionView } = await import('@/components/tools/renderers/workflow/AskUserQuestionView');
@@ -83,7 +96,7 @@ describe('an answer the Home keeps until the computer is back', () => {
             {card === 'permission'
                 ? <PermissionFooter sessionId={SESSION_ID} serverId={serverId} toolName="Read" toolInput={PERMISSION.arguments}
                     permission={{ id: 'permission', status: 'pending', turnId: 'turn-1', requestCreatedAt: 1, nativeChoices: PERMISSION.nativeChoices }} />
-                : <AskUserQuestionView {...makeToolViewProps(makeToolCall({ name: 'AskUserQuestion', state: 'running', input: QUESTION_INPUT,
+                : <AskUserQuestionView {...makeToolViewProps(makeToolCall({ name: 'AskUserQuestion', state: 'running', input,
                     permission: { id: 'question', status: 'pending', turnId: 'turn-1' } }), { sessionId: SESSION_ID, serverId })} />}
         </AppSessionTranscriptSourceProvider></AppPaneProvider>);
     }
@@ -272,8 +285,10 @@ describe('an answer the Home keeps until the computer is back', () => {
             storage.getState().applySessions([createSessionFixture({ id: SESSION_ID, serverId: home.homes.a!.id, active: false, encryptionMode: 'e2ee',
                 metadata: { machineId: 'cloud', path: '/work', host: 'cloud', homeDir: '/home/happier' },
                 agentState: AgentStateSchema.parse({ requests: REQUESTS }) })]);
-            await publish(KEPT.map(([id, , answer], index) => ({ localId: String(index).repeat(32),
-                content: { t: 'plain', v: { id, turnId: 'turn-1', ...answer } } })));
+            homeKeeps = KEPT.map(([id, , answer], index) => ({ localId: String(index).repeat(32), position: index, createdAt: 2, updatedAt: 2,
+                messageRole: 'user', authorAccountId: 'alice', requestedAction: { v: 3, kind: 'respond_to_agent' }, status: 'queued',
+                content: { t: 'plain', v: { id, turnId: 'turn-1', ...answer } } }));
+            await publish(homeKeeps);
         });
 
         it.each(KEPT)('still shows the kept answer to the %s on its call, in the transcript and opened', async (id, answer) => {
@@ -386,6 +401,199 @@ describe('an answer the Home keeps until the computer is back', () => {
                 if (card === 'question') expect(screen.getTextContent()).toContain(reason());
                 expect(screen.getTextContent(), card).not.toContain(notGranted());
                 expect(screen.getTextContent(), card).not.toContain(waits());
+                await screen.unmount();
+            }
+        });
+
+        const LOST = { latestTurnId: 'turn-1', latestTurnStatus: 'failed', lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed',
+            code: 'session_host_lost', source: 'stream_error', occurredAt: 2 } } as const satisfies SessionInput;
+        const STOP = { metadata: { machineId: 'cloud', path: '/work', host: 'cloud', homeDir: '/home/happier',
+            sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 2 } } } as unknown as SessionInput;
+        const resumes = () => t('session.pendingMessages.answerWaitsForResume');
+        const VIEWER = { latestFailureSeq: null, readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null },
+            relevance: { relevant: true, reasons: ['owned_by_me'] }, follow: { follows: false, notificationLevel: null },
+            notification: { level: 'important', source: 'owner' }, attention: { needsAttention: true,
+                reasons: ['permission_required', 'user_action_required'], primary: 'permission_required', presentation: 'full' } } as SessionInput['viewer'];
+
+        it.each([
+            // The answer starts it then, so the card promises no wait.
+            { why: 'its process was lost and its computer is reachable', session: LOST, online: true, answered: ['question'] },
+            { why: 'its process was lost and this person may not start it', session: { ...LOST, access: createSessionAccessFixture('edit'),
+                viewer: { ...VIEWER!, follow: { follows: true, notificationLevel: null } } },
+                online: true, answered: ['question'], says: resumes },
+            { why: 'its process was lost and its computer is away', session: LOST, online: false, answered: ['question'], says: resumes },
+            { why: 'only its computer is away', session: {}, online: false, answered: ['permission', 'question'], says: waits },
+            { why: 'its turn failed for another reason', online: true, answered: [],
+                session: { ...LOST, lastRuntimeIssue: { ...LOST.lastRuntimeIssue, code: 'provider_error' } } },
+            { why: 'its turn was cancelled', session: { ...LOST, latestTurnStatus: 'cancelled' }, online: true, answered: [] },
+            { why: 'it was stopped after its process was lost', session: { ...LOST, ...STOP }, online: true, answered: [] },
+            { why: 'it was archived after its process was lost', session: { ...LOST, archivedAt: 5 }, online: false, answered: [] },
+        ] as readonly { why: string; session: SessionInput; online: boolean; answered: readonly string[]; says?: () => string }[],
+        )('agrees between list, card, Inbox and notification when $why', async ({ session, online, answered, says }) => {
+            await goInactive({ viewer: VIEWER, ...session }, online);
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const { listPendingSessionRequests, withRequestsHeldByAwayMachine } = await import('@/sync/domains/session/pending/listPendingSessionRequests');
+            const { applyInboxPendingRequestRead } = await import('@/activity/presentation/buildInboxSessionPresentation');
+            const { planPendingNavigationRoute } = await import('@/activity/source/navigateToPendingRequest');
+            const stored = storage.getState().sessions[SESSION_ID]!;
+            const machineReachability = online ? 'reachable' as const : 'unreachable' as const;
+            const requests = listPendingSessionRequests(withRequestsHeldByAwayMachine(stored, !online && stored.archivedAt == null), []);
+            const details = { kind: 'available' as const, session: stored, machineReachability, messages: [], requests };
+            const inbox = applyInboxPendingRequestRead({ candidate: { personalAttention: VIEWER!.attention } } as unknown as
+                Parameters<typeof applyInboxPendingRequestRead>[0], details);
+            const inboxIds = [...inbox.pendingPermissions, ...inbox.pendingUserActions].map(request => request.id);
+            const page = await renderPage();
+            await settle();
+            const composer = readText(page.findByTestId('page-composer'));
+            expect(composer.includes('Internal track'), 'composer').toBe(answered.includes('question'));
+            await page.unmount();
+            for (const card of ['permission', 'question'] as const) {
+                const request = { permission: PERMISSION, question: QUESTION }[card];
+                const listed = requests.some(({ id }) => id === card);
+                const route = planPendingNavigationRoute({ details, nowMs: 20, target: { address: { serverId: home.homes.a!.id, sessionId: SESSION_ID },
+                    requestId: card, requestKind: request.kind, requestClass: 'other', createdAt: 1 } });
+                const screen = await render(card);
+                await choose(screen);
+                const open = answered.includes(card);
+                expect(choices(screen).length > 0, `${card} card`).toBe(open);
+                expect(inboxIds.includes(card), `${card} Inbox`).toBe(open);
+                expect(route.kind === 'route' && route.state === 'pending', `${card} notification`).toBe(open);
+                if (open) expect(listed, `${card} list`).toBe(true);
+                if (card === 'permission') expect(listed, 'permission list').toBe(open);
+                for (const text of [resumes(), waits()]) expect(screen.getTextContent().includes(text), `${card}: ${text}`).toBe(open && says?.() === text);
+                await screen.unmount();
+            }
+        });
+
+        const questions = { question: QUESTION, second: { ...QUESTION, arguments: { questions: [{ ...QUESTION_INPUT.questions[0]!, question: 'Which store?' }] } } };
+        const kept = (id: string, position: number, answer: Record<string, unknown>) => ({ localId: String(position).repeat(32), position,
+            createdAt: 2, updatedAt: 2, messageRole: 'user', authorAccountId: 'alice', status: 'queued',
+            requestedAction: { v: 3, kind: 'respond_to_agent' }, content: { t: 'plain', v: { id, turnId: 'turn-1', requestCreatedAt: 1, ...answer } } });
+
+        it.each([
+            ['computer is away', {}, false, 1],
+            ['process was lost', LOST, true, 1],
+            ['agent runs', { active: true }, true, 0],
+        ] as const)('asks on a card only for what no other device answered, read once while the %s', async (_when, session, online, reads) => {
+            const { WorkNeedsYouCard } = await import('@/components/sessions/work/WorkNeedsYouCard');
+            homeKeeps = [kept('question', 1, { approved: true, answers: { 'Which build?': ['Sideload'] } })];
+            await goInactive({ ...session, encryptionMode: 'plain', viewer: VIEWER, pendingVersion: 2 }, online, questions);
+            const item = { key: 'worker', title: 'Builder', agentId: null, status: { word: 'Question' } } as unknown as React.ComponentProps<typeof WorkNeedsYouCard>['item'];
+            const card = await renderScreen(<AppPaneProvider><WorkNeedsYouCard item={item} onOpen={() => {}} sessionId={SESSION_ID} serverId={home.homes.a!.id} /></AppPaneProvider>);
+            await vi.waitFor(async () => {
+                await settle();
+                const asked = card.findAll(node => typeof node.type === 'string' && node.props.testID === 'ask-user-question.option:0:0'
+                    && node.props.disabled !== true && typeof node.props.onPress === 'function');
+                expect(asked).toHaveLength(reads === 0 ? 2 : 1);
+            });
+            expect(card.getTextContent()).toContain('Which store?');
+            expect(queueReads).toBe(reads);
+            await card.unmount();
+        });
+
+        it('does not offer a quick answer in the Inbox to what another device answered', async () => {
+            homeKeeps = [kept('question', 1, { approved: true, answers: { 'Which build?': ['Sideload'] } })];
+            // One tap answers only a question whose choices say what they do.
+            const quick = Object.fromEntries(Object.entries(questions).map(([id, request]) => [id, { ...request, arguments: {
+                questions: request.arguments.questions.map(question => ({ ...question, options: question.options.map(option => ({ ...option, description: 'Ship it there' })) })) } }]));
+            await goInactive({ encryptionMode: 'plain', viewer: VIEWER, pendingVersion: 2 }, false, quick);
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const { listPendingSessionRequests, withRequestsHeldByAwayMachine } = await import('@/sync/domains/session/pending/listPendingSessionRequests');
+            const { useQuickQuestionAnswer } = await import('@/hooks/inbox/useQuickQuestionAnswer');
+            const requests = listPendingSessionRequests(withRequestsHeldByAwayMachine(storage.getState().sessions[SESSION_ID]!, true), []);
+            expect(requests).toHaveLength(2);
+            const phases: Record<string, string> = {};
+            function Quick({ id }: Readonly<{ id: string }>) {
+                phases[id] = useQuickQuestionAnswer({ serverId: home.homes.a!.id, sessionId: SESSION_ID, request: requests.find(request => request.id === id)! }).phase;
+                return null;
+            }
+            await renderScreen(<><Quick id="question" /><Quick id="second" /></>);
+            await vi.waitFor(async () => {
+                await settle();
+                expect(phases).toEqual({ question: 'waiting_for_computer', second: 'idle' });
+            });
+            expect(queueReads).toBe(1);
+        });
+
+        describe('in Needs you after its process was lost', () => {
+            const RESUME = 'inbox.session_attention.resume';
+            async function renderRow(requests: Record<string, unknown>) {
+                await goInactive({ ...LOST, encryptionMode: 'plain', viewer: VIEWER, pendingVersion: homeVersion, pendingUserActionRequestCount: Object.keys(requests).length }, true, requests);
+                const { storage } = await import('@/sync/domains/state/storageStore');
+                const { listPendingSessionRequests } = await import('@/sync/domains/session/pending/listPendingSessionRequests');
+                const { applyInboxPendingRequestRead } = await import('@/activity/presentation/buildInboxSessionPresentation');
+                const { InboxSessionAttentionGroupCard } = await import('@/components/inbox/sessionAttention/InboxSessionAttentionGroupCard');
+                const session = storage.getState().sessions[SESSION_ID]!;
+                const entry = applyInboxPendingRequestRead({ candidate: { personalAttention: VIEWER!.attention } } as unknown as
+                    Parameters<typeof applyInboxPendingRequestRead>[0], { kind: 'available', session, machineReachability: 'reachable', messages: [],
+                    requests: listPendingSessionRequests(session, []) });
+                const screen = await renderScreen(<AppPaneProvider><InboxSessionAttentionGroupCard session={session} requestSession={entry.requestSession}
+                    serverId={home.homes.a!.id} identityDisplay="none" connected={false} permissionRequests={entry.pendingPermissions}
+                    userActionRequests={entry.pendingUserActions} /></AppPaneProvider>);
+                await settle();
+                return screen;
+            }
+
+            it('says that the Session has to be resumed when nothing it asked can be answered', async () => {
+                const row = await renderRow({ plan: PLAN });
+                expect(row.getTextContent()).toContain(t('errors.sessionNotRunning'));
+                expect(row.findByTestId(RESUME)).not.toBeNull();
+            });
+
+            it('keeps a request closed that also asks for a secret, whose answer is never kept', async () => {
+                const input = { questions: [...QUESTION_INPUT.questions, { id: 'token', question: 'Which token?', options: [], isSecret: true }] };
+                const row = await renderRow({ question: { ...QUESTION, arguments: input } });
+                expect(row.getTextContent()).toContain(t('errors.sessionNotRunning'));
+                expect(row.findByTestId(RESUME)).not.toBeNull();
+                expect(choices(row)).toEqual([]);
+                await row.unmount();
+                const card = await render('question', input);
+                await choose(card);
+                expect(choices(card)).toEqual([]);
+                expect(card.getTextContent()).toContain(t('errors.sessionNotRunning'));
+                expect(card.getTextContent()).not.toContain(resumes());
+            });
+
+            it('offers no resume when only a Session of the same ID in another Account was answered', async () => {
+                const row = await renderRow({ question: QUESTION });
+                const { storage } = await import('@/sync/domains/state/storageStore');
+                await act(async () => storage.getState().upsertPendingMessage(SESSION_ID, { id: 'other', localId: 'other', createdAt: 2, updatedAt: 2,
+                    source: 'server_pending', pendingOutboxScope: { serverId: home.homes.a!.id, accountId: 'somebody-else' },
+                    pendingRequestedAction: { v: 3, kind: 'respond_to_agent' }, text: '', rawRecord: null,
+                    pendingNativeAnswer: { id: 'question', turnId: 'turn-1', requestCreatedAt: 1, approved: true, answers: { 'Which build?': ['Sideload'] } } }));
+                await settle();
+                expect(row.findByTestId(RESUME)).toBeNull();
+            });
+
+            it('asks until every question is answered or dismissed, also when the answers came from another device', async () => {
+                const first = kept('question', 1, { approved: true, answers: { 'Which build?': ['Sideload'] } });
+                homeKeeps = [first];
+                const asking = await renderRow(questions);
+                await vi.waitFor(() => expect(asking.getTextContent()).toContain(resumes()));
+                expect(asking.getTextContent()).toContain('Internal track');
+                expect(asking.getTextContent()).not.toContain(t('errors.sessionNotRunning'));
+                expect(asking.findByTestId(RESUME)).toBeNull();
+                await asking.unmount();
+                homeKeeps = [first, kept('second', 2, { approved: false })];
+                homeVersion = 3;
+                const done = await renderRow(questions);
+                await vi.waitFor(() => expect(done.getTextContent()).toContain(t('errors.sessionNotRunning')));
+                expect(done.findByTestId(RESUME)).not.toBeNull();
+                expect(choices(done)).toEqual([]);
+            });
+        });
+
+        it('says for an answer given before the process was lost what still happens to it', async () => {
+            await goInactive(LOST, true);
+            for (const [card, params, text] of [
+                ['question', { approved: true, requestCreatedAt: 1, answers: { 'Which build?': ['Internal track'] } }, resumes()],
+                ['permission', { nativeChoice: { requirementId: 'permission', choiceId: 'once' } }, t('workflows.triggers.row.skippedStale')],
+            ] as const) {
+                await act(() => publish({ content: { t: 'plain', v: { id: card, turnId: 'turn-1', ...params } } }));
+                const screen = await render(card);
+                expect(screen.getTextContent()).toContain(text);
+                expect(screen.getTextContent()).not.toContain(waits());
+                expect(buttons(screen)).toEqual([]);
                 await screen.unmount();
             }
         });

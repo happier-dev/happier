@@ -6,7 +6,7 @@ import {
     isSessionAccessOwner,
 } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 
-import { readSessionStopHoldAdmission } from './sessionStopHold';
+import { isSessionProcessLost, readSessionStopHoldAdmission } from './sessionStopHold';
 
 type SessionStartAccessFacts = Partial<
     Pick<Session, 'access' | 'accessLevel' | 'historicalContentReadOnly' | 'runtimePlacement'>
@@ -34,4 +34,13 @@ export function nextMessageStartsSession(session: SessionStartAccessFacts & Para
     const personMessageAt = isSessionAccessOwner(session.access, session.accessLevel) ? Date.now() : undefined;
     return policy !== 'manual' && canStart && readSessionStopHoldAdmission(session, personMessageAt) === 'eligible'
         && !(computer?.state === 'asleep' && computer.wakeState === null);
+}
+
+/**
+ * Whether this person's answer to a question also starts the Session: only once its process is lost, where their
+ * message would start it and its computer is there to do so. Everywhere else the kept answer waits.
+ */
+export function answerStartsSession(session: Parameters<typeof nextMessageStartsSession>[0] & Parameters<typeof isSessionProcessLost>[0],
+    policy: SessionInactiveResumePolicy, machineReachable: boolean): boolean {
+    return machineReachable && isSessionProcessLost(session) && nextMessageStartsSession(session, policy);
 }

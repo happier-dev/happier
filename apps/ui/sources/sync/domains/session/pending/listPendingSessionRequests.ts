@@ -4,6 +4,7 @@ import type { AgentState } from '@happier-dev/session-core/state';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { readSessionFullPublicationUpdatedAt } from '../sessionRuntimeObservation';
@@ -142,10 +143,10 @@ export function listPendingPermissionRequestsFromSession(session: Session, messa
 
 /**
  * The Session these lists read while its computer is away. It reads as inactive then, which drops its requests, though
- * nothing ended them and they can still be answered (`deriveTranscriptInteractionFromSession`).
+ * nothing ended them and they can still be answered (`deriveTranscriptInteractionFromSession`). A lost process did end them.
  */
-export function withRequestsHeldByAwayMachine<T extends Readonly<{ active?: boolean | null }> | null>(session: T, machineAway: boolean): T {
-    return machineAway && session?.active === false ? { ...session, active: true } : session;
+export function withRequestsHeldByAwayMachine<T extends Parameters<typeof isSessionProcessLost>[0] | null>(session: T, machineAway: boolean): T {
+    return machineAway && session?.active === false && !isSessionProcessLost(session) ? { ...session, active: true } : session;
 }
 
 export function listPendingUserActionRequestsFromSession(session: Session, messages?: ReadonlyArray<Message>): SessionPendingRequest[] {

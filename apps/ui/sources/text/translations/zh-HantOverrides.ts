@@ -9480,6 +9480,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               queueSupportUnknown: 'Happier 無法確認此工作階段的訊息佇列。你的訊息仍在輸入框中。',
                 title: '待傳送訊息',
                 answerWaitsForComputer: '代理的電腦開機後就會收到',
+                answerWaitsForResume: '繼續工作階段後代理就會收到',
                 answerComputerAsleep: '代理的電腦正在休眠。',
                 answerWakesComputer: '你回答後它會被喚醒。',
                 answerWaitsForSleepingComputer: '你的回答會等到它開機。',

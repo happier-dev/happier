@@ -99,6 +99,8 @@ export type SessionTranscriptSource = Readonly<{
     useWaitingAnswer?(request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null): PendingNativeAnswerContent | null;
     /** The same fact for a list of waiting requests: the ids the Home keeps an answer for, by a stable reference. */
     useWaitingAnswerIds?(requests: readonly Readonly<{ id: string; turnId?: string }>[]): readonly string[];
+    /** Reads the kept answers once while a shown card's request waits for its computer: another device may have answered it. */
+    useWaitingAnswersRead?(enabled: boolean): void;
     /** The Session's computer while it sleeps, for a request that waits for an answer; null when it doesn't or `enabled` is false. */
     useSleepingComputer?(enabled: boolean): SleepingComputer | null;
     useConnectionState(): 'live' | 'connecting' | 'offline' | 'static';

@@ -64,7 +64,7 @@ export function classifyPendingNavigationCandidates(source: ActivityAttentionSou
             && source.sessionListRowsByServerId[address.serverId]?.[address.sessionId]?.hasPendingPermissionRequests === true;
         const permission = attention.reasons.includes('permission_required') && ((waitsForMachine && transcript.canApprovePermissions)
             || isPendingNavigationRequestAnswerable(interaction, { kind: 'permission', ...(inactiveAction ? { source: 'happier_action' } : {}) }));
-        const input = attention.reasons.includes('user_action_required') && (waitsForMachine ? transcript.canSendMessages
+        const input = attention.reasons.includes('user_action_required') && (waitsForMachine || transcript.processLost ? transcript.canSendMessages
             : isPendingNavigationRequestAnswerable(interaction, { kind: 'user_action' }));
         if (!permission && !input) continue;
         let nextAttentionBoundaryMs: number | null = null;

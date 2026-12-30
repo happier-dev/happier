@@ -29,7 +29,7 @@ import type { Metadata } from '@happier-dev/session-core/state';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { OpenApprovalAttentionArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
-import { isPendingRequestAnswerableHere, requestWaitsForMachine, shouldShowSessionRuntimePrompts, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isPendingRequestAnswerableHere, isQuestionAnsweredAfterResume, requestWaitsForMachine, shouldShowSessionRuntimePrompts, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { isLeftBehindWithoutCall } from '@/components/approvals/approvalLeftBehind';
@@ -170,7 +170,11 @@ type AgentInputPermissionRequestsBodyProps = AgentInputPermissionRequestsProps &
 export const AgentInputPermissionRequests = React.memo(function AgentInputPermissionRequests(props: AgentInputPermissionRequestsProps) {
     const showRuntimePrompts = shouldShowSessionRuntimePrompts(props.disabledReason);
     const permissionRequests = showRuntimePrompts ? props.permissionRequests : NO_PENDING_REQUESTS;
-    const questionRequests = showRuntimePrompts ? (props.questionRequests ?? NO_PENDING_REQUESTS) : NO_PENDING_REQUESTS;
+    const { processLost } = useSessionTranscriptSource().useInteraction();
+    const questionRequests = React.useMemo(() => {
+        const requests = props.questionRequests ?? NO_PENDING_REQUESTS;
+        return showRuntimePrompts ? requests : requests.filter(request => isQuestionAnsweredAfterResume({ processLost }, request));
+    }, [processLost, showRuntimePrompts, props.questionRequests]);
     const approvalRequests = props.approvalRequests ?? NO_APPROVAL_REQUESTS;
     if (permissionRequests.length === 0 && questionRequests.length === 0 && approvalRequests.length === 0) {
         return null;

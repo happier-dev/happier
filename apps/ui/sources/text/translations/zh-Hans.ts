@@ -10832,6 +10832,7 @@ export const zhHans: TranslationStructure = {
           count > 0 ? `待发送 (+${count})` : "待发送",
         updatesWaiting: ({ count }: { count: number }) => `${count} 条更新等待下一轮`,
         answerWaitsForComputer: '智能体的电脑开机后就会收到',
+        answerWaitsForResume: '会话恢复后智能体就会收到',
         answerComputerAsleep: '智能体的电脑正在休眠。',
         answerWakesComputer: '你回答后它会被唤醒。',
         answerWaitsForSleepingComputer: '你的回答会等到它开机。',

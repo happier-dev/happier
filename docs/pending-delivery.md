@@ -140,8 +140,27 @@ runner names it in `waitingLocalIds` and Home hands out the next one. Answers to
 the same request keep their order. An older Home refuses that field, and its later
 answers wait behind the first.
 
-An explicit Session Stop ends answers from that
-runner and withdraws their wake. The Pending status carries the answer's author
+An explicit Session Stop or Archive ends the kept answers and withdraws their
+wake, also when the runner is already gone (`retireAnswersOfStoppedSession`). This
+differs from a message on purpose: an answer belongs to one question, which Stop
+ends, while a message stands by itself and stays in Pending. A
+lost process doesn't: its answer stays queued until the Session is resumed. In
+the app the answer itself resumes it, once it is kept, where the person's message
+would start the Session and the computer is reachable (`answerStartsSession`); a
+failed start leaves the answer queued. A dismissal starts nothing, and neither does
+an answer from a phone notice in the background or from an agent: it stays queued.
+The restarted Agent closes its old question, so a kept answer to it goes to the
+Session once, as a message that names the question, also when the Agent
+asks the same again; that new question stays open. A kept permission ends with
+`permission_request_not_found` and acts on nothing.
+
+While no runner holds the Session, Home accepts a new answer unless the Session
+is archived or its last turn was cancelled, and starts nothing for it. Once the
+turn failed with `session_host_lost`, Home refuses a new permission answer at once
+with `permission_request_not_found`. A computer that only sleeps still keeps
+permission answers.
+
+The Pending status carries the answer's author
 on shared Sessions. A connected publisher still gets the direct RPC. An older
 Home or daemon uses the existing direct answer flow.
 
@@ -157,7 +176,16 @@ nobody stopped or archived it (`deriveTranscriptInteractionFromSession`). It
 offers no answer without the request's turn and creation time, and none for a
 plan form, a history import or a project setup review, which need the running
 agent. When the computer is reachable, an inactive Session has really ended and
-its requests are closed.
+its requests are closed, with one exception: after a lost process
+(`isSessionProcessLost`), reachable or not, the App still offers the agent's
+questions, not its permissions or plans (`isQuestionAnsweredAfterResume`). It says
+there that the agent gets the answer once the Session is resumed.
+
+Home counts these requests in Needs you until they are answered or the Session is
+resumed or archived (`attachNativeRequestAttentionFactsInTx`). It stores only
+their kind, so an open plan or import counts too, and with several open requests
+it can't tell which ones the kept answers belong to. When nothing is left to
+answer, the Inbox row says that the Session isn't running and offers Resume.
 
 While a kept answer waits, the App shows it on the request itself, with the
 choice given and that the agent gets it once its computer is on, and offers no

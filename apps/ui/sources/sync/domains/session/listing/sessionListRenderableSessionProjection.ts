@@ -358,16 +358,21 @@ export function readSessionListPresentationPendingObservedAt(source: SessionList
     return deriveLatestPendingRequestObservedAt(source.pending, messages ?? []);
 }
 
+/** The pending facts don't carry the row's last failure, which `withRequestsHeldByAwayMachine` reads. */
+function readPendingHeldByAwayMachine(source: SessionListPresentationSource, machineAway: boolean): SessionListPresentationSource['pending'] {
+    return withRequestsHeldByAwayMachine({ ...source.pending, metadata: null, lastRuntimeIssue: source.row.lastRuntimeIssue }, machineAway);
+}
+
 export function listSessionListPresentationPendingRequests(source: SessionListPresentationSource, messages = source.messages, machineAway = false) {
-    return listPendingRequests(withRequestsHeldByAwayMachine(source.pending, machineAway), messages ?? []);
+    return listPendingRequests(readPendingHeldByAwayMachine(source, machineAway), messages ?? []);
 }
 
 export function listSessionListPresentationPermissionRequests(source: SessionListPresentationSource, messages = source.messages, machineAway = false) {
-    return listCorePermissionRequests(withRequestsHeldByAwayMachine(source.pending, machineAway), messages ?? []);
+    return listCorePermissionRequests(readPendingHeldByAwayMachine(source, machineAway), messages ?? []);
 }
 
 export function listSessionListPresentationUserActionRequests(source: SessionListPresentationSource, messages = source.messages, machineAway = false) {
-    return listCoreUserActionRequests(withRequestsHeldByAwayMachine(source.pending, machineAway), messages ?? []);
+    return listCoreUserActionRequests(readPendingHeldByAwayMachine(source, machineAway), messages ?? []);
 }
 
 /** Display fields only: no reconstructed Session and no ambient Home lookup. */

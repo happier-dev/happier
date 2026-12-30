@@ -38,7 +38,7 @@ import {
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { PromptResponseOrigin } from './executionRunPromptResponseTarget';
-import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isAnswerKeptForRequest, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 
 const PROMPT_CARD_ICON_SIZE = 18;
 
@@ -164,6 +164,8 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
     const chrome = props.chrome ?? 'card';
     const answerWaits = Boolean(transcriptSource.useWaitingAnswer?.(props.executionRun === undefined && footerPermission
         ? { id: footerPermission.id, turnId: footerPermission.turnId } : null));
+    const sourceInteraction = transcriptSource.useInteraction();
+    transcriptSource.useWaitingAnswersRead?.(props.executionRun === undefined && isAnswerKeptForRequest(sourceInteraction, props.request));
 
     if (props.disabledReason === 'inactive' && !answerWaits) {
         return null;

@@ -3114,6 +3114,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 const stop = await settleExplicitMachineStop({ presence: params.sessionPublisherPresence,
                     captured: explicitMachineStopCapture, sessionId: explicitMachineStopRequest.sessionId,
                     acknowledgement: forwarded.ok ? forwarded.transportAcknowledgement : undefined,
+                    computerAnswered: forwarded.ok,
                     ...(notDelivered ? { delivery: "not_delivered" } : {}),
                 });
                 if (stop === "could_not_finalize") {

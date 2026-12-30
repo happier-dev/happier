@@ -571,6 +571,8 @@ type MachinePublisherClose = Readonly<{
     authority: PublisherCloseAuthority;
     requireCurrentRunner?: true;
     settleLatestTurn?: boolean;
+    /** A person's Stop also ends the answers kept for this Session; a runner that is only gone leaves them waiting. */
+    personStopped?: true;
     deletedPlacement?: SessionInputMachineTargetV1;
     installedMachineCustody?: InstalledMachineTerminalCustody;
 }>;
@@ -581,6 +583,7 @@ type HomePublisherClose = Readonly<{
     authority: Extract<PublisherCloseAuthority, { kind: "generation" }>;
     settleLatestTurn: boolean;
     requireCurrentRunner?: never;
+    personStopped?: never;
     deletedPlacement?: never;
     installedMachineCustody?: never;
 }>;
@@ -683,10 +686,12 @@ async function closeSessionPublisherBindingInTx(
                 data: { publisherGenerationLastActiveAt: null },
             });
             if (terminalized.count !== 1) return { status: "superseded" };
-            await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: params.binding.sessionId, accountId: session.accountId });
             recipientCursors = await markSessionProjectionRecipientsChanged({
                 tx, sessionId: params.binding.sessionId, usageAccountingChanged: false, memoryInputsChanged: false,
             });
+        }
+        if (params.personStopped) {
+            await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: params.binding.sessionId, accountId: session.accountId });
         }
         if (machineBinding && runnerBindingState === "current") {
             await revokeMaterializedEphemeralRunnerBindingInTx(tx, machineBinding);
@@ -726,7 +731,9 @@ async function closeSessionPublisherBindingInTx(
         },
     });
     if (updated.count !== 1) return { status: "superseded" };
-    await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: params.binding.sessionId, accountId: session.accountId });
+    if (params.personStopped) {
+        await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: params.binding.sessionId, accountId: session.accountId });
+    }
     await publishSessionProviderBrokerConsumersChangedInTx(tx, params.binding.sessionId);
     if (machineBinding && runnerBindingState === "current") {
         await revokeMaterializedEphemeralRunnerBindingInTx(tx, machineBinding);
@@ -1441,6 +1448,7 @@ export function createSessionPublisherPresence(options: Readonly<{
     }>): Promise<CloseSessionPublisherResult> => await closeBinding({
         binding: params.target.binding,
         authority: params.target.authority,
+        personStopped: true,
         ...(params.delivery === "not_delivered" ? { requireCurrentRunner: true, publisherDisconnected: true } : {}),
         mutationId: params.target.authority.kind === "generation"
             ? `explicit-machine-stop:generation:${params.target.authority.publisherGeneration}`

@@ -37,6 +37,7 @@ import { readSavedSecretCatalog } from '@/sync/api/account/apiSavedSecretCatalog
 import type { SessionMessagesTailBoundary } from '@/sync/runtime/sessionMessagesTailDiscontinuity';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
+import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
 import { countNextTurnHostInputs } from '@/sync/domains/session/input/hostAuthoredInput';
 import {
   readPendingRequestSummaryFromSession,
@@ -930,6 +931,7 @@ export function useSessionDirectoryKind(sessionId: string, serverId?: string | n
 export type SessionInteractionSource = Readonly<{
   access: Session['access'];
   active: Session['active'];
+  processLost: boolean;
 }>;
 
 /**
@@ -959,6 +961,7 @@ export function useSessionInteractionSource(
       return {
         access: session.access,
         active: session.active,
+        processLost: isSessionProcessLost(session),
       };
     },
     shallow,

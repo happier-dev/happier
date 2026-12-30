@@ -37,6 +37,7 @@ import { eventRouter } from '@/app/events/eventRouter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readStoredSessionMachineBinding, writeSessionRuntimeMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import { retirePendingNativeAnswersForPublisherInTx } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { moveWaitingInputsToMachineInTx } from '@/app/session/pending/retainedPendingContext';
 import { wakePendingActivationAfterSignInRenewal } from '@/app/session/pending/publishPendingMutation';
 import { validateExistingSessionTeamCredentialResourceInTx, validateSessionDirectTeamCredentialGrantInTx, writeSessionTeamCredentialBindingsInTx } from '@/app/teams/credentials/sessionBinding';
@@ -337,6 +338,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 { runtimeMachineTarget: jsonPathEquals(['installationId'], signedMove.fromInstallationId) },
             ] }, placement)) return failure('machine_unavailable');
             await moveWaitingInputsToMachineInTx(tx, placement);
+            // An answer kept for the computer it left ends, as in every other move.
+            await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: session.id, accountId: actorAccountId });
             await deleteLeftMachineSessionSecretGrantsInTx(tx, target);
         }
 

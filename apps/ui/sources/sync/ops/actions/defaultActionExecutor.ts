@@ -468,12 +468,14 @@ import {
     sessionRespondToUserAction,
     isRetainedSessionAnswerUnsupported,
     readHomeSupportsRetainedSessionAnswers,
+    readRetainedSessionAnswer,
     sessionAbort,
     sessionSwitch,
     resumeSession,
 } from '@/sync/ops/sessions';
 import { canDeliverHeldInputByResume, readDirectPendingDeliveryAction } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
+import { answerStartsSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { readSessionAutoResumeRefusalV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { buildResumeSessionBaseOptionsFromSession } from '@/sync/domains/session/resume/resumeSessionBase';
 import { resolveConfiguredAcpBackendId } from '@/agents/runtime/resumeCapabilities';
@@ -1897,6 +1899,26 @@ function deferActionPort<T>(create: () => T): () => T {
     account.assertCurrent();
     throwIfAborted(signal);
     return result;
+  };
+
+  /** The answer is kept already: a Session whose process was lost starts for it as for the same person's message. */
+  const startSessionForAnswer = async (account: LazyActionAccountContext, sessionId: string, context: ActionExecutorContext, signal?: AbortSignal): Promise<void> => {
+    try {
+      const { session, target } = await readAccountSessionControlTarget(account, sessionId, signal);
+      const machine = target && resolveServerScopedMachine(storage.getState(), account.serverId, target.machineId);
+      if (!answerStartsSession(session, readAccountSettingsSnapshot().sessionInactiveResumePolicy,
+          Boolean(machine && isMachineReachable(account.accountLifetime.scope, machine)))
+        || resolveSessionResumeControlIntent({ rawSession: session, actionContext: context,
+          metadata: readSessionOwnerMetadataView(session) }) !== 'person') return;
+      const { startSessionForKeptAnswer } = await import('./startSessionForKeptAnswer');
+      startSessionForKeptAnswer({ sessionId, serverId: account.serverId, accountId: account.accountId }, async () => {
+        // Asked again from the start: the Session may have been stopped or archived since.
+        const current = await captureLazyActionAccountContext(account.serverId, undefined, undefined, account.accountLifetime.scope);
+        try { await startSessionForAnswer(current, sessionId, context); } finally { current.dispose(); }
+      });
+    } catch {
+      // Without the Session's own facts nothing starts. The answer waits, and its card says until when.
+    }
   };
 
   const readOwnedSessionForCrewEdit = async (account: LazyActionAccountContext, sessionId: string, context: ActionExecutorContext) => {
@@ -6348,7 +6370,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       const approved = decision ? decision === 'approve' : true;
       try {
-        return projectSessionInteractionRpcResult(await withAccountLifetime(signal, ownedSignal => sessionRespondToUserAction(sessionId, disposition === 'pass_up' ? {
+        const answered = await withAccountLifetime(signal, ownedSignal => sessionRespondToUserAction(sessionId, disposition === 'pass_up' ? {
           id: reqId, disposition,
           ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),
         } : {
@@ -6363,7 +6385,11 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),
         }, { serverId: serverId ?? undefined, signal: ownedSignal,
           ...((context as NativeAnswerDeliveryContext)[nativeAnswerDelivery] === 'retained' ? { retainNativeAnswer: true } : {}),
-        })));
+        }));
+        if (accountContext && approved && disposition !== 'pass_up' && readRetainedSessionAnswer(answered)) {
+          await startSessionForAnswer(accountContext, sessionId, context, signal);
+        }
+        return projectSessionInteractionRpcResult(answered);
       } catch (error) {
         return projectSessionInteractionRpcFailure(error);
       }

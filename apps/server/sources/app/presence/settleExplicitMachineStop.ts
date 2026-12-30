@@ -1,5 +1,6 @@
 import type { SocketRpcTransportAcknowledgementV1 } from '@happier-dev/protocol/socketRpc';
 
+import { retireAnswersOfStoppedSession } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
 import { warn } from '@/utils/logging/log';
 import { publishSessionPublisherClose } from './publishSessionPublisherClose';
@@ -12,10 +13,16 @@ export async function settleExplicitMachineStop(input: Readonly<{
     sessionId: string;
     acknowledgement: SocketRpcTransportAcknowledgementV1 | undefined;
     delivery?: 'not_delivered';
+    /** The computer answered, also when it found no process to stop. */
+    computerAnswered?: boolean;
 }>): Promise<'unchanged' | 'could_not_finalize' | 'runner_access_revoked'> {
     const { captured, acknowledgement, delivery } = input;
-    if (captured.status !== 'captured') return 'unchanged';
     const processStopped = acknowledgement?.kind === 'session.stop' && acknowledgement.status === 'stopped';
+    if (captured.status !== 'captured') {
+        // Its runner was already gone, so there is no publisher to close, only the answers it left waiting.
+        if (captured.status === 'already_inactive' && (processStopped || input.computerAnswered)) await retireAnswersOfStoppedSession(input.sessionId);
+        return 'unchanged';
+    }
     if (!processStopped && (delivery !== 'not_delivered' || captured.runnerAccessCurrent !== true)) return 'unchanged';
     const closed = await input.presence.finalizeExplicitMachineStop({
         target: captured.target, ...(delivery ? { delivery } : {}),

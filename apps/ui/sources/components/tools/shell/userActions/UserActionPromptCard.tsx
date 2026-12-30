@@ -22,7 +22,7 @@ import {
     SessionActionConfirmationPromptCard,
 } from './SessionActionConfirmationPromptCard';
 import { isSessionActionConfirmationRequest } from '@/sync/domains/session/pending/listPendingSessionRequests';
-import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isAnswerKeptForRequest, isQuestionAnsweredAfterResume, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 
 type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     request: PendingPermissionRequest;
@@ -48,6 +48,7 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
     // Answered, and kept by the Home for the computer: the card no longer asks.
     const answerWaits = Boolean(transcriptSource.useWaitingAnswer?.(props.executionRun === undefined
         ? { id: props.request.id, turnId: props.request.turnId } : null));
+    transcriptSource.useWaitingAnswersRead?.(props.executionRun === undefined && isAnswerKeptForRequest(sourceInteraction, props.request));
 
     const model = React.useMemo(() => {
         return buildPermissionPromptModel({ request: props.request, metadata: props.metadata, nowMs: Date.now() });
@@ -69,7 +70,8 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
     // Hooks are declared unconditionally above this point: a card that renders
     // inactive and later activates is the same instance, so its hook count must
     // not depend on this branch.
-    if (props.canApprovePermissions === false && props.disabledReason === 'inactive' && !answerWaits) {
+    if (props.canApprovePermissions === false && props.disabledReason === 'inactive' && !answerWaits
+        && !isQuestionAnsweredAfterResume(sourceInteraction, props.request)) {
         return null;
     }
 

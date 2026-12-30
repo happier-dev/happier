@@ -13,7 +13,7 @@ import { useSessionTranscriptSource } from '@/components/sessions/transcript/sou
 import { t } from '@/text';
 import { resolveActionTitle } from '@/text/actionTitles';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
-import { requestWaitsForMachine, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isAnswerKeptForRequest, requestWaitsForMachine, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
 import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissions/PermissionAnswerWaitingNotice';
 import { markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
@@ -79,6 +79,7 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
         [props.request, source.sessionId],
     );
     const waitingAnswer = source.useWaitingAnswer?.({ id: props.request.id, turnId: presentation?.turnId ?? props.request.turnId }) ?? null;
+    source.useWaitingAnswersRead?.(isAnswerKeptForRequest(interaction, { ...props.request, turnId: presentation?.turnId ?? props.request.turnId }));
     const sleepingComputer = source.useSleepingComputer?.(interaction.machineOffline === true && !waitingAnswer) ?? null;
     const [isDeciding, setIsDeciding] = React.useState(false);
     const decisionInFlightRef = React.useRef(false);

@@ -17,7 +17,8 @@ import { readDisplayMachineIdForSession } from '@/sync/ops/sessionMachineTarget'
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
-import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
+import { deriveTranscriptInteractionFromSession, isQuestionAnsweredAfterResume } from '@/utils/sessions/deriveTranscriptInteraction';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { isInboxSessionStatusOnly, readInboxSessionTitle } from './inboxSessionPrivacy';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
@@ -34,7 +35,11 @@ import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { SessionListIdentityDisplay } from '@/components/sessions/shell/SessionListIdentity';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
+import { useSessionWaitingAnswerIds, withoutAnswered } from '@/components/sessions/transcript/source/waitingAnswers';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+
+const NO_REQUESTS: readonly PendingPermissionRequest[] = [];
 
 function selectMachineDisplayName(machine: Machine | null): string | null {
     return getMachineDisplayName(machine);
@@ -94,23 +99,35 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     );
     const sessionServerId = props.serverId ?? props.presentationSource?.serverId;
     const { machineAway } = useSessionMachineAway(session.id, sessionServerId);
+    const processLost = isSessionProcessLost(session);
     const transcriptInteraction = React.useMemo(() => {
         return deriveTranscriptInteractionFromSession({
             access: session.access,
             active: session.active,
             presence: session.presence,
+            processLost,
         }, machineAway ? 'unreachable' : undefined);
-    }, [machineAway, session.access, session.active, session.presence]);
+    }, [machineAway, processLost, session.access, session.active, session.presence]);
     const openSession = React.useCallback(() => {
         props.onBeforeNavigate?.();
         router.push(createActivitySurfaceSessionRoute(session.id, sessionServerId));
     }, [props.onBeforeNavigate, sessionServerId, session.id, router]);
-    const stoppedWithPendingRequests = !statusOnly && transcriptInteraction.permissionDisabledReason === 'inactive'
+    const inactive = !statusOnly && transcriptInteraction.permissionDisabledReason === 'inactive';
+    const questions = inactive ? props.userActionRequests.filter(request => isQuestionAnsweredAfterResume(transcriptInteraction, request)) : NO_REQUESTS;
+    // Another Home may hold a Session of the same ID: only this row's own Home and Account say what it keeps.
+    const { binding } = useServerCredentialAccountScopeBinding(questions.length > 0 ? sessionServerId : null);
+    const answeredIds = useSessionWaitingAnswerIds(session.id, questions, sessionServerId ? binding?.scope ?? null : undefined);
+    const openRequests = (session.pendingPermissionRequestCount ?? 0) + (session.pendingUserActionRequestCount ?? 0);
+    const stoppedWithPendingRequests = inactive && questions.length === 0
         && (props.permissionRequests.length > 0 || props.userActionRequests.length > 0);
-    const activeServerId = useActiveServerSnapshot(stoppedWithPendingRequests && !sessionServerId).serverId;
+    // Its requests are read and none can be answered (a plan), or all are answered: only a resume goes on from here.
+    const onlyResumeGoesOn = inactive && !stoppedWithPendingRequests && session.agentState != null && openRequests > 0
+        && withoutAnswered(questions, answeredIds).length === 0;
+    const offersResume = stoppedWithPendingRequests || onlyResumeGoesOn;
+    const activeServerId = useActiveServerSnapshot(offersResume && !sessionServerId).serverId;
     const resumeServerId = sessionServerId ?? activeServerId;
     React.useEffect(() => () => resumeAbort.current?.abort(), [resumeServerId, session.id]);
-    const { execute } = useMountedActionExecution(stoppedWithPendingRequests ? resumeServerId : null);
+    const { execute } = useMountedActionExecution(offersResume ? resumeServerId : null);
     const [resumeFailureMessage, setResumeFailureMessage] = React.useState<string | null>(null);
     // Returned to `RoundButton`'s `action`, whose shared pending lifecycle marks the
     // control busy and refuses a second press until this settles.
@@ -157,11 +174,11 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
             />
 
             {/* A card whose requests cannot be shown yet is its header row alone, with no empty band under it. */}
-            {stoppedWithPendingRequests || (!statusOnly && (props.permissionRequests.length > 0 || props.userActionRequests.length > 0)) ? (
+            {offersResume || (!statusOnly && (props.permissionRequests.length > 0 || props.userActionRequests.length > 0)) ? (
             <View testID="inbox.session_attention.requests" style={[styles.items, pageSection ? styles.pageSheetItems : props.placeInHeader ? styles.paneRowItems : null, selecting ? styles.resting : null]}>
-                {stoppedWithPendingRequests ? (
+                {offersResume ? (
                     <View testID="inbox.session_attention.stopped" style={styles.stoppedRow}>
-                        <Text style={styles.stoppedText}>{t('inbox.stoppedResumeToAnswer')}</Text>
+                        <Text style={styles.stoppedText}>{t(onlyResumeGoesOn ? 'errors.sessionNotRunning' : 'inbox.stoppedResumeToAnswer')}</Text>
                         <RoundButton
                             testID="inbox.session_attention.resume"
                             size="small"

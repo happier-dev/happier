@@ -12,7 +12,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { readWaitingSessionAnswer } from '@/sync/engine/pending/readWaitingSessionAnswer';
-import { useSessionViewerSourceAccountScope } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
+import { useSessionViewerSourceAccountLifetime, useSessionViewerSourceAccountScope } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { EMPTY_TRANSCRIPT_EVENT_EMPHASIS } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import { areSessionValuesDeepEqual } from '@/sync/store/domains/areStoredSessionsEqual';
 import { readForkedTranscriptLineage } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
@@ -42,7 +42,9 @@ import { useSessionMessageAuthorshipScope } from '../useSessionMessageAuthorship
 import { useSessionMessageViewerScope } from '../useSessionMessageViewerScope';
 import { deriveReadOnlyTranscriptInteraction } from '../forkContext/deriveReadOnlyTranscriptInteraction';
 import { SessionTranscriptSourceProvider, TranscriptVisualContextProvider, useSessionTranscriptSource } from './SessionTranscriptSourceContext';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSessionWaitingAnswerIds } from './waitingAnswers';
+import { useSessionPendingMessagesRead } from './useSessionPendingMessagesRead';
 export { useTranscriptVisualContext } from './SessionTranscriptSourceContext';
 import type { SessionTranscriptSource, TranscriptHistoryState } from './types';
 import type { PendingAnswerSurface } from '@/activity/source/pendingNavigationRuntime';
@@ -477,6 +479,12 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 { sessionPending: request ? [normalizedSessionId] : EMPTY_IDS });
         },
         useWaitingAnswerIds: (requests) => useSessionWaitingAnswerIds(sessionId, requests),
+        useWaitingAnswersRead: (enabled) => {
+            const viewer = useSessionViewerSourceAccountLifetime();
+            const { serverId: activeServerId } = useActiveServerSnapshot(enabled && !viewer && !serverId);
+            const { binding } = useServerCredentialAccountScopeBinding(enabled && !viewer ? serverId || activeServerId : null);
+            useSessionPendingMessagesRead(sessionId, viewer ?? binding, enabled);
+        },
         useSleepingComputer: (enabled) => useSessionMachineReachability(enabled ? sessionId : '', serverId).sleepingComputer,
         useSessionRestart: () => useSessionField(readSessionRestart),
         useAwareness: () => useSessionAwareness(sessionId, serverId).awareness,
@@ -487,7 +495,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useReviewFollowUps' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useInitialUserMessage' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
         | 'useArchivedAt' | 'useSessionTurns'
-        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useWaitingAnswer' | 'useWaitingAnswerIds' | 'useSleepingComputer' | 'useAwareness' | 'useRuntimeLastObservedAt' | 'useSessionRestart'>;
+        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useWaitingAnswer' | 'useWaitingAnswerIds' | 'useWaitingAnswersRead' | 'useSleepingComputer' | 'useAwareness' | 'useRuntimeLastObservedAt' | 'useSessionRestart'>;
 }
 
 type AppSourceProviderProps = Readonly<{

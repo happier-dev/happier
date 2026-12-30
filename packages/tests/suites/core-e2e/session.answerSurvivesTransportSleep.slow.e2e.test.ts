@@ -93,7 +93,7 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
     await mkdir(bin, { recursive: true });
     await writeOpenCodeResponsesBoundary(bin, {
       echo: true,
-      asks: { words: 'open question', question: 'Which colour?', options: ['Blue', 'Green'], callId: 'call_answer_survives' },
+      asks: { words: 'open question', question: 'Which colour?', options: ['Blue', 'Green'] },
       stopOpenRequest: true,
     });
     removeFirstUseBoundary = installPersonFirstUseAnswerBoundary();
@@ -249,14 +249,15 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
     return createdAt;
   }
 
-  async function answerJourney(answer: AnswerCase, delivery: 'awake' | 'recover' | 'inactive' | 'stop' | 'restart' | 'before-vendor' | 'after-vendor') {
+  async function answerJourney(answer: AnswerCase, delivery: 'awake' | 'recover' | 'inactive' | 'stop' | 'restart' | 'lost' | 'before-vendor' | 'after-vendor') {
     const fixture = home!;
     const { sessionId, prompt } = await startOpenRequest(answer).catch((cause: unknown) => {
       throw new Error('Could not start the fixture Session', { cause });
     });
     const cut = delivery === 'before-vendor' || delivery === 'after-vendor';
     const sleepDaemon = delivery !== 'awake' && !cut;
-    const residue = `answer-survives-${answer.kind}-${randomUUID()}`;
+    // Read as a message after a restart, these words make the native provider ask its question again.
+    const residue = `${delivery === 'restart' ? 'open question again: ' : ''}answer-survives-${answer.kind}-${randomUUID()}`;
     const queuedPrompt = delivery === 'recover' ? `ordinary compose waits for native answer ${randomUUID()}` : undefined;
     const ui = await connectOwnerApp().catch((cause: unknown) => {
       throw new Error('Could not connect the answering App', { cause });
@@ -424,7 +425,7 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
           console.error('Daemon replacement failed after the receipt assertion', error);
         }
         if (receiptFailure) throw receiptFailure.cause;
-      } else {
+      } else if (delivery !== 'lost') {
         await verifyHomeReceipt();
       }
       stage = 'reconnecting after the Home receipt';
@@ -439,7 +440,7 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
         });
         expect(stopped).toMatchObject({ status: 200, data: { status: 'stopped' } });
       }
-      if (delivery === 'restart') {
+      if (delivery === 'restart' || delivery === 'lost') {
         const runnerPid = await readTrackedRunnerPid({ daemon: machine.daemon.state, sessionId });
         await machine.restart(async () => {
           process.kill(runnerPid, 'SIGKILL');
@@ -451,7 +452,7 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
         released = true;
       }
 
-      if (delivery === 'stop' || delivery === 'restart') {
+      if (delivery === 'stop' || delivery === 'restart' || delivery === 'lost') {
         const reopened = await connectOwnerApp();
         let reopenFailed = false;
         try {
@@ -459,13 +460,21 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
             timeoutMs: 60_000, intervalMs: 250,
             context: 'the App account is ready and Home sees the computer after Stop or restart',
           });
-          await waitFor(async () => (await readRetainedAnswer(sessionId)).some(row => row.status === 'discarded'), {
-            timeoutMs: 60_000,
-            context: 'the ended answer is settled automatically',
-          });
-          expect(await readRetainedAnswer(sessionId)).toEqual([
-            { status: 'discarded', discardedReason: 'permission_request_not_found', deliveryState: null, envelope },
-          ]);
+          const kept = { status: 'queued', deliveryState: null, discardedReason: null, envelope };
+          const ended = { ...kept, status: 'discarded', discardedReason: 'permission_request_not_found' };
+          if (delivery === 'stop') {
+            await waitFor(async () => (await readRetainedAnswer(sessionId)).some(row => row.status === 'discarded'), {
+              timeoutMs: 60_000,
+              context: 'the ended answer is settled automatically',
+            });
+            expect(await readRetainedAnswer(sessionId)).toEqual([ended]);
+          } else {
+            await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId)).latestTurnStatus === 'failed', {
+              timeoutMs: 60_000, intervalMs: 250,
+              context: 'Home learns that the Session lost its process',
+            });
+            expect(await readRetainedAnswer(sessionId)).toEqual(delivery === 'restart' ? [kept] : []);
+          }
           expect(await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId)).toMatchObject({ active: false });
           const { httpPort, controlToken } = machine.daemon.state;
           const listed = await daemonControlPostJson<{ children: Array<{ happySessionId: string }> }>({
@@ -474,36 +483,65 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
           expect(listed.status).toBe(200);
           expect(listed.data?.children.some(child => child.happySessionId === sessionId)).toBe(false);
           expect((await nativeHistory()).filter(entry => entry.event === 'request response' && entry.sessionId === native.sessionId)).toEqual([]);
+          if (delivery === 'lost') {
+            // The question is still open in the App, takes an answer, and only Archive ends it.
+            const lost = await reopened.openSession(sessionId);
+            try {
+              await waitFor(async () => (await lost.questions()).some(question => question.id === request.requestId), {
+                timeoutMs: 60_000, context: 'the App still offers the question of the lost process',
+              });
+            } finally { lost.close(); }
+            const given = await reopened.executeConfirmed(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
+              sessionId, requestId: request.requestId, turnId: request.turnId, requestCreatedAt,
+              answers: [{ question: questionArguments.parse(request.arguments).questions[0].id, values: [], freeText: residue }],
+            }, { ...actionContext, serverId: reopened.serverId, actionRequestId: randomUUID() });
+            expect(given, JSON.stringify(given)).toMatchObject({ ok: true, result: { pendingAnswerLocalId: expect.any(String) } });
+            expect(await readRetainedAnswer(sessionId)).toEqual([kept]);
+            const archived = await owner.executeAsPerson('session.archive', { sessionId });
+            expect(archived, JSON.stringify(archived)).toMatchObject({ ok: true });
+            expect(await readRetainedAnswer(sessionId)).toEqual([ended]);
+            expect((await nativeHistory()).some(entry => entry.event === 'prompt' && entry.text?.includes(residue))).toBe(false);
+          }
           if (delivery === 'restart') {
             const resumed = await reopened.executeConfirmed(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, {
               ...actionContext, serverId: reopened.serverId, actionRequestId: randomUUID(),
             });
             expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true });
-            const nextPrompt = `${answer.prompt} after restart ${randomUUID()}`;
-            expect(await reopened.submitSessionMessage(sessionId, nextPrompt)).toMatchObject({ type: 'success', persistence: 'pending' });
-            await waitFor(async () => (await requests(reopened)).some(item => item.kind === requestKind && item.turnId !== request.turnId), {
+            const arrived = async () => (await nativeHistory()).filter(entry => entry.event === 'prompt' && entry.text?.includes(residue));
+            await waitFor(async () => (await arrived()).length > 0, {
               timeoutMs: 60_000,
-              context: 'the restarted Session presents a new turn with its own native question',
+              context: 'the resumed Agent gets the kept words as a message',
             });
-            const nextRequest = (await requests(reopened)).find(item => item.kind === requestKind && item.turnId !== request.turnId);
-            const restartedNative = (await nativeHistory()).find(entry => entry.event === 'prompt' && entry.text?.includes(nextPrompt));
-            expect(restartedNative?.port).toBeDefined();
-            expect(restartedNative?.port).not.toBe(native.port);
-            expect(nextRequest?.requestId).toBe(request.requestId);
-            expect((await nativeHistory()).filter(entry => entry.event === 'request response' && entry.port === restartedNative?.port)).toEqual([]);
+            const [message] = await arrived();
+            expect(message.port).not.toBe(native.port);
+            expect(message.text).toContain('Which colour?');
+            await waitFor(async () => (await requests(reopened)).some(item => item.kind === requestKind), {
+              timeoutMs: 60_000,
+              context: 'the resumed Agent asks the same question again',
+            });
+            const open = (await requests(reopened)).filter(item => item.kind === requestKind);
+            expect(open).toHaveLength(1);
+            expect(open[0]!.requestId).not.toBe(request.requestId);
+            expect(await readRetainedAnswer(sessionId)).toEqual([{ ...ended, discardedReason: 'native_answer_applied' }]);
+            // The kept words answered the old question only; the new one waits for its own answer.
+            const repliesAfterRestart = async () => (await nativeHistory()).filter(entry =>
+              entry.event === 'request response' && entry.port === message.port);
+            expect(await repliesAfterRestart()).toEqual([]);
+            // The App learns a request's creation time from the Session a person has open.
+            const asked = await reopened.openSession(sessionId);
+            const newCreatedAt = await readDisplayedCreationTime(reopened, sessionId, open[0]!).finally(() => asked.close());
             const currentChoice = await reopened.executeConfirmed(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
-              sessionId, requestId: nextRequest!.requestId, turnId: nextRequest!.turnId,
-              requestCreatedAt: await readDisplayedCreationTime(reopened, sessionId, nextRequest!),
-              answers: [{ question: questionArguments.parse(nextRequest!.arguments).questions[0].id, values: [], freeText: `new-choice-${randomUUID()}` }],
+              sessionId, requestId: open[0]!.requestId, turnId: open[0]!.turnId,
+              requestCreatedAt: newCreatedAt,
+              answers: [{ question: questionArguments.parse(open[0]!.arguments).questions[0].id, values: [], freeText: `new-choice-${randomUUID()}` }],
             }, { ...actionContext, serverId: reopened.serverId, actionRequestId: randomUUID() });
             expect(currentChoice, JSON.stringify(currentChoice)).toMatchObject({ ok: true });
-            const repliesAfterRestart = async () => (await nativeHistory()).filter(entry =>
-              entry.event === 'request response' && entry.port === restartedNative?.port);
             await waitFor(async () => (await repliesAfterRestart()).length > 0, {
               timeoutMs: 60_000,
               context: 'the new native provider receives the answer for its own request after restart',
             });
             expect(await repliesAfterRestart()).toHaveLength(1);
+            expect(await arrived()).toHaveLength(1);
           }
         } catch (error) {
           reopenFailed = true;
@@ -792,6 +830,14 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
     );
   }
 
+  it('gives an answer kept before the process was lost to the resumed Agent once, as a message, and leaves the question it asks again open', async () => {
+    await answerJourney(answers[2], 'restart');
+  }, 300_000 + daemonReplacementPhaseTimeoutMs);
+
+  it('keeps an answer given after the process was lost until the Session is archived', async () => {
+    await answerJourney(answers[2], 'lost');
+  }, 300_000 + daemonReplacementPhaseTimeoutMs);
+
   if (accountMode === 'plain') {
     it('retains a native question answer in the plain envelope', async () => {
       await answerJourney(answers[2], 'recover');
@@ -810,10 +856,6 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
   it('keeps the Session stopped after a previously accepted answer and reconnect', async () => {
     await answerJourney(answers[0], 'stop');
   }, 180_000);
-
-  it('retires the answer from the previous turn and leaves a reused native request ID open after Session restart', async () => {
-    await answerJourney(answers[2], 'restart');
-  }, 240_000 + daemonReplacementPhaseTimeoutMs);
 
   it('applies only the first Home-committed answer from independent App devices after recovery', async () => {
     await conflictingAppAnswersJourney();

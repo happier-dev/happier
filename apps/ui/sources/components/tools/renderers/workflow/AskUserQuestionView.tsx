@@ -48,7 +48,7 @@ import { PermissionDecisionButton } from '@/components/tools/shell/permissions/P
 import { PermissionAnswerUnconfirmedNotice } from '@/components/tools/shell/permissions/PermissionAnswerUnconfirmedNotice';
 import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissions/PermissionAnswerWaitingNotice';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { requestWaitsForMachine } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isQuestionAnsweredAfterResume, requestWaitsForMachine } from '@/utils/sessions/deriveTranscriptInteraction';
 import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
 import {
     clearPermissionAnswerUnconfirmed,
@@ -598,13 +598,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     );
     const questions = input?.questions ?? EMPTY_QUESTIONS;
 
-    // Agent questions are conversational Send authority; Execution Runs keep
-    // their own responder contract rather than borrowing Session actions.
-    const canApprovePermissions = executionRun !== undefined
-        ? executionRun.respond !== undefined && interaction?.canApprovePermissions !== false
-        : actions !== null && sourceInteraction.canSendMessages && interaction?.canSendMessages !== false
-            && sourceInteraction.permissionDisabledReason !== 'inactive'
-            && interaction?.permissionDisabledReason !== 'inactive';
     const presentedQuestion = React.useContext(PresentedQuestionRequest);
     const presentation = presentedQuestion?.presentation ?? 'transcript';
     const transcriptTurnId = tool.permission?.turnId;
@@ -613,6 +606,14 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             : transcriptTurnId === undefined || pendingUserActionRequest.turnId === transcriptTurnId)
         ? pendingUserActionRequest
         : undefined;
+    const answeredAfterResume = request !== undefined && isQuestionAnsweredAfterResume(sourceInteraction, request);
+    // Agent questions are conversational Send authority; Execution Runs keep
+    // their own responder contract rather than borrowing Session actions.
+    const canApprovePermissions = executionRun !== undefined
+        ? executionRun.respond !== undefined && interaction?.canApprovePermissions !== false
+        : actions !== null && sourceInteraction.canSendMessages && interaction?.canSendMessages !== false
+            && (answeredAfterResume || (sourceInteraction.permissionDisabledReason !== 'inactive'
+                && interaction?.permissionDisabledReason !== 'inactive'));
     // This exact request's place in a set's one Send.
     const requestAccountId = accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope.accountId : undefined;
     const groupedQuestionId = request && sessionId ? pendingRequestOccurrenceKey({
@@ -683,7 +684,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         ? { id: toolCallId, turnId: request?.turnId ?? transcriptTurnId } : null) ?? null;
     const sleepingComputer = source.useSleepingComputer?.(!containsSecret && eligible && executionRun === undefined && !waitingAnswer) ?? null;
     const computerAway = sleepingComputer !== null
-        || (!containsSecret && eligible && executionRun === undefined && !waitingAnswer && sourceInteraction.machineOffline === true);
+        || (!containsSecret && eligible && executionRun === undefined && !waitingAnswer && (sourceInteraction.machineOffline === true || answeredAfterResume));
     const canInteract = eligible && !waitingAnswer && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId, pendingRequestOccurrenceFacts(request));
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
@@ -1032,7 +1033,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     {questions.map((q, qIndex) => (
                         <ToolFindText key={`${q.answerKey}:${qIndex}`} messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={q.question} style={styles.withdrawnQuestion} />
                     ))}
-                    {waitingAnswer ? <><WaitingQuestionEntry /><PermissionAnswerWaitingNotice testIDPrefix="ask-user-question" /></> : null}
+                    {waitingAnswer ? <><WaitingQuestionEntry /><PermissionAnswerWaitingNotice question testIDPrefix="ask-user-question" /></> : null}
                 </View>
             </ToolSectionView>
         );
@@ -1120,7 +1121,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         <Text style={styles.stateByline}>{answeredByLabel ?? t('tools.askUserQuestion.answered')}</Text>
                         {answeredElsewhere ? <Text style={styles.stateByline}>{` · ${t('tools.askUserQuestion.answeredElsewhere')}`}</Text> : null}
                     </View>
-                    {waitingAnswer ? <><WaitingQuestionEntry /><PermissionAnswerWaitingNotice testIDPrefix="ask-user-question" /></> : null}
+                    {waitingAnswer ? <><WaitingQuestionEntry /><PermissionAnswerWaitingNotice question testIDPrefix="ask-user-question" /></> : null}
                     {rememberSeed ? (
                         <View style={styles.footer}>
                             <Text style={styles.footerHint}>{t('tools.askUserQuestion.lasting')}</Text>

@@ -30,6 +30,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
     toolMessages: readonly ToolCallMessage[];
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
     machineOffline?: boolean;
+    processLost?: boolean;
     machinePowerWord?: string;
     showToolCalls?: boolean;
     /** The Session's approvals: a call whose Action approval the person declined is a refusal, never a success. */
@@ -51,6 +52,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
             tool: projectReviewToolMessage(message).tool,
             permissionDisabledReason: params.permissionDisabledReason,
             machineOffline: params.machineOffline,
+            processLost: params.processLost,
         });
         const declinedApproval = readDeclinedApprovalAtToolCall({
             requests: params.approvalRequests,

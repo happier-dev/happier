@@ -36,6 +36,7 @@ import { InlineQuestionSet, QuestionSendGroup, useInlineQuestionSendGroup } from
 import { PresentedQuestionRequest } from './useQuestionForm';
 import { isComposerTrayQuestion } from './askUserQuestionCardState';
 import { listPendingUserActionRequests } from '@/utils/sessions/sessionUtils';
+import { deriveTranscriptInteractionFromSession, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -47,6 +48,7 @@ type QuestionRpcFailure = Readonly<{ name: 'PluginError'; code: string; message:
     | Readonly<{ ok: false; errorCode: string; requestId: string }>;
 let questionRpcFailure: QuestionRpcFailure | null = null;
 let retainQuestionAnswer = false;
+let readTestInteraction: () => TranscriptInteraction = () => ({ canSendMessages: true, canApprovePermissions: true });
 const questionRpcRequests: unknown[] = [];
 const readRequestOutcome = vi.fn<(requestId: string) => Promise<'pending' | 'settled'>>();
 const pluginSettingsRecords = new Map<string, { revision: number; values: Record<string, unknown> }>();
@@ -111,7 +113,7 @@ async function renderScreen(element: React.ReactElement) {
     });
     const source = createTestSessionTranscriptSource({
         sessionId: 's1', serverId: props.serverId ?? read().serverId ?? null,
-        interaction: { canSendMessages: true, canApprovePermissions: true },
+        interaction: readTestInteraction(),
         actions: {
             answerUserAction: (params) => sessionAllowWithAnswers(params),
             respondToPermission: (params) => sessionDeny(params),
@@ -542,6 +544,7 @@ describe('AskUserQuestionView', () => {
         sessionAllowWithAnswers.mockReset();
         questionRpcFailure = null;
         retainQuestionAnswer = false;
+        readTestInteraction = () => ({ canSendMessages: true, canApprovePermissions: true });
         questionRpcRequests.length = 0;
         readRequestOutcome.mockReset();
         daemonSessionAttachSupported = true;
@@ -689,6 +692,24 @@ describe('AskUserQuestionView', () => {
             requestCreatedAt: 1, approved: true, answers: { 'Which file should I inspect?': ['Keep this draft'] } })]);
         expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('Keep this draft');
         expect(screen.findAllHostsByTestId('ask-user-question.answer-unconfirmed')).toHaveLength(0);
+    });
+
+    it('says that the answer was refused, not kept, when the Home closed the question with its lost process', async () => {
+        activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'lost-turn' };
+        askUserQuestionSessionState.current = { active: false, latestTurnId: 'lost-turn', latestTurnStatus: 'failed',
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'session_host_lost', source: 'stream_error', occurredAt: 2 } };
+        readTestInteraction = () => deriveTranscriptInteractionFromSession(readSessionFixture(), 'reachable');
+        questionRpcFailure = { ok: false, errorCode: 'permission_request_not_found', requestId: 'toolu_1' };
+        serveQuestionSession();
+        const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+        sessionAllowWithAnswers.mockImplementationOnce(createAppSessionTranscriptActions('s1', account.serverId).answerUserAction);
+        const screen = await renderView(makeFreeformTool());
+        await fillFreeformAndSubmit(screen, 'Keep this draft');
+
+        expect(questionRpcRequests).toHaveLength(1);
+        expect(screen.findAllByType(WebAlertModal)).toHaveLength(1);
+        expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('Keep this draft');
+        expect(screen.findAllHostsByTestId('ask-user-question.answer-waiting')).toHaveLength(0);
     });
 
     it.each(['sent', 'waitingForComputer', 'replaced', 'notConfirmed', 'failed'] as const)(

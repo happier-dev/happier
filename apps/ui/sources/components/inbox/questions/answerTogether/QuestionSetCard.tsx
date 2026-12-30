@@ -7,6 +7,7 @@ import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserA
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useSessionSelector } from '@/sync/store/hooks';
+import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 
 /** The head of the sheet names the asker: the question only says that the asker stands still. */
@@ -24,8 +25,9 @@ export function QuestionSetCard({ member }: Readonly<{ member: QuestionSetMember
 function BoundCard({ member, session }: Readonly<{ member: QuestionSetMember; session: Session }>) {
     const { request, address } = member;
     const group = useInlineQuestionSendGroup(true);
-    const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession({ access: session.access, active: session.active, presence: session.presence }),
-        [session.access, session.active, session.presence]);
+    const processLost = isSessionProcessLost(session);
+    const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession({ access: session.access, active: session.active, presence: session.presence, processLost }),
+        [processLost, session.access, session.active, session.presence]);
     const pendingPrompt = React.useMemo(() => ({ session, requests: { permissionRequests: [], userActionRequests: [request] } }), [request, session]);
     if (!group) return null;
     return (

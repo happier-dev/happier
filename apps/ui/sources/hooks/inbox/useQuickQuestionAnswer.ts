@@ -4,6 +4,8 @@ import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionError
 
 import { markSessionPendingAnswer } from '@/activity/source/pendingNavigationRuntime';
 import { isQuestionForPerson, readQuickQuestion } from '@/activity/presentation/questionSummary';
+import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
+import { useSessionPendingMessagesRead } from '@/components/sessions/transcript/source/useSessionPendingMessagesRead';
 import { createAppSessionTranscriptActions } from '@/components/sessions/transcript/source/appSessionTranscriptActions';
 import { buildQuestionFormAnswers } from '@/components/tools/renderers/workflow/questionAnswers';
 import { sendQuestionAnswer, sessionQuestionAnswerKey } from '@/components/tools/renderers/workflow/sendQuestionAnswer';
@@ -53,6 +55,8 @@ export function useQuickQuestionAnswer({ serverId, sessionId, request, completio
     const waiting = useStorage(store => request && scope
         ? readWaitingSessionAnswer(store.sessionPending[sessionId]?.messages, request, scope) !== null : false,
     { sessionPending: request && scope ? [sessionId] : EMPTY_IDS });
+    const { machineAway } = useSessionMachineAway(request ? sessionId : '', serverId);
+    useSessionPendingMessagesRead(sessionId, binding, eligible && machineAway);
     const retainedOutcome = useStorage(store => {
         if (!scope || !request || attempt?.phase !== 'waiting_for_computer') return null;
         let completed = completion;

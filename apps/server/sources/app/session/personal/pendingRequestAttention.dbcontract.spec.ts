@@ -56,4 +56,47 @@ describe('Native request Inbox attention across database providers', () => {
         expect(await count(accountId)).toBe(0);
         expect((await point())?.attention.reasons).not.toContain('user_action_required');
     });
+
+    it('asks for the open question of a Session whose process was lost, however long ago, until it is answered or archived', async () => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+        const longAgo = new Date(Date.now() - 60 * 86_400_000);
+        const issue = (code: string) => JSON.stringify({ v: 1, scope: 'primary_session', status: 'failed', code,
+            source: 'stream_error', occurredAt: longAgo.getTime() });
+        const lost = { accountId, metadata: 'ciphertext', active: false, lastActiveAt: longAgo, createdAt: longAgo, publisherGeneration: 1,
+            latestTurnId: 'turn', latestTurnStatus: 'failed', lastRuntimeIssue: issue('session_host_lost') };
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const count = () => inTx(tx => countSessionPersonalAttentionRowsInTx(tx, { accountId, authentication, where: {} }));
+        const reasons = async (sessionId: string) => (await loadSessionViewerProjection({ accountId, sessionId, authentication }))?.attention.reasons;
+        const keepAnswer = (sessionId: string, position: number) => db.sessionPendingMessage.create({ data: {
+            sessionId, position, localId: randomUUID(), authorAccountId: accountId,
+            requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION, content: { t: 'encrypted', c: 'answer' },
+        } });
+        // A permission ended with its process, and another failure or a stopped turn leaves nothing to answer.
+        for (const data of [
+            { pendingPermissionRequestCount: 1 },
+            { pendingUserActionRequestCount: 1, lastRuntimeIssue: issue('provider_error') },
+            { pendingUserActionRequestCount: 1, latestTurnStatus: 'cancelled' },
+        ]) {
+            const closed = await db.session.create({ data: { ...lost, tag: randomUUID(), ...data } });
+            expect(await reasons(closed.id)).toEqual([]);
+        }
+        expect(await count()).toBe(0);
+
+        const asking = await db.session.create({ data: { ...lost, tag: randomUUID(), pendingUserActionRequestCount: 1 } });
+        expect(await count()).toBe(1);
+        expect(await reasons(asking.id)).toEqual(['user_action_required']);
+        await keepAnswer(asking.id, 1);
+        expect(await count()).toBe(0);
+        expect(await reasons(asking.id)).toEqual([]);
+
+        // Which of several requests an encrypted answer belongs to is unknown, so the Session stays until it is archived.
+        const several = await db.session.create({ data: { ...lost, tag: randomUUID(), pendingUserActionRequestCount: 1, pendingPermissionRequestCount: 1 } });
+        await keepAnswer(several.id, 1);
+        await keepAnswer(several.id, 2);
+        expect(await count()).toBe(1);
+        expect(await reasons(several.id)).toEqual(['user_action_required']);
+        await db.session.update({ where: { id: several.id }, data: { archivedAt: new Date() } });
+        expect(await count()).toBe(0);
+        expect(await reasons(several.id)).toEqual([]);
+    });
 });

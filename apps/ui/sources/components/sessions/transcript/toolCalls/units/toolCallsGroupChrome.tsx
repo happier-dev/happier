@@ -44,12 +44,13 @@ export function toolCallsGroupChromeModeForVariant(
 
 export function resolveToolCallMessageForSession(
     message: ToolCallMessage,
-    interaction: Pick<TranscriptInteraction, 'permissionDisabledReason' | 'machineOffline'>,
+    interaction: Pick<TranscriptInteraction, 'permissionDisabledReason' | 'machineOffline' | 'processLost'>,
 ): ToolCallMessage {
     const nextTool = resolveInactiveSessionToolCallFailure({
         tool: message.tool,
         permissionDisabledReason: interaction.permissionDisabledReason,
         machineOffline: interaction.machineOffline,
+        processLost: interaction.processLost,
     });
     if (nextTool === message.tool) return message;
     return { ...message, tool: nextTool };

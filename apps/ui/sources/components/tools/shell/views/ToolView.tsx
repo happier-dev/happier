@@ -186,8 +186,9 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             tool,
             permissionDisabledReason: interaction.permissionDisabledReason,
             machineOffline: interaction.machineOffline,
+            processLost: interaction.processLost,
         });
-    }, [interaction.machineOffline, interaction.permissionDisabledReason, tool]);
+    }, [interaction.machineOffline, interaction.processLost, interaction.permissionDisabledReason, tool]);
     const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool });
 
     const contributedActionTitle = useContributedActionCallTitle(toolForSession.name, toolForSession.input);

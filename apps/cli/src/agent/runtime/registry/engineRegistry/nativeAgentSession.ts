@@ -45,6 +45,7 @@ import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTarget
 import { unwrapTerminalHostCreationError } from '@/integrations/terminal/host/errors';
 import { PluginExecClientError } from '@/plugins/runtime/exec/errors';
 import { probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
+import { AGENT_RUNTIME_REPLACED_REASON } from '@/agent/permissions/agentStateRequestStore';
 import { isToolAllowedForSession } from '@/agent/permissions/permissionToolIdentifier';
 import { projectToolListForAgent } from '@/agent/permissions/toolListActions';
 import { realpath } from 'node:fs/promises';
@@ -3860,7 +3861,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     await cancelStalePluginRequests.call(
                         hostRuntimeParams.permissionHandler,
                         identity.pluginId,
-                        'agent_runtime_replaced',
+                        AGENT_RUNTIME_REPLACED_REASON,
                     );
                 }
                 assertGenerationCurrent();

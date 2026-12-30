@@ -5,8 +5,8 @@ export function deriveReadOnlyTranscriptInteraction(
     readOnly: boolean,
 ): TranscriptInteraction {
     if (!readOnly) return interaction;
-    // Another Session's rows say nothing about this one's computer.
-    const { machineOffline: _machineOffline, machinePowerWord: _machinePowerWord, ...shown } = interaction;
+    // Another Session's rows say nothing about this one's computer or process.
+    const { machineOffline: _machineOffline, processLost: _processLost, machinePowerWord: _machinePowerWord, ...shown } = interaction;
     return {
         ...shown,
         canSendMessages: false,

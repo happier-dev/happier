@@ -3,6 +3,7 @@ import * as React from 'react';
 import { listWaitingSessionAnswerIds } from '@/sync/engine/pending/readWaitingSessionAnswer';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { useStorage } from '@/sync/domains/state/storage';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useSessionViewerSourceAccountScope } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import type { SessionTranscriptSource } from './types';
@@ -11,9 +12,11 @@ type WaitingRequest = Readonly<{ id: string; turnId?: string }>;
 const NO_IDS: readonly string[] = Object.freeze([]);
 
 /** One Session's waiting requests whose answer the Home already keeps, for a surface that has no transcript source. */
-export function useSessionWaitingAnswerIds(sessionId: string, requests: readonly WaitingRequest[]): readonly string[] {
+export function useSessionWaitingAnswerIds(sessionId: string, requests: readonly WaitingRequest[],
+    home?: ServerAccountScope | null): readonly string[] {
     const normalizedSessionId = normalizeSessionId(sessionId);
-    const scope = useSessionViewerSourceAccountScope();
+    const viewer = useSessionViewerSourceAccountScope();
+    const scope = home === undefined ? viewer : home;
     const key = useStorage(
         state => JSON.stringify(listWaitingSessionAnswerIds(state.sessionPending[normalizedSessionId]?.messages, requests, scope)),
         { sessionPending: requests.length > 0 ? [normalizedSessionId] : NO_IDS },

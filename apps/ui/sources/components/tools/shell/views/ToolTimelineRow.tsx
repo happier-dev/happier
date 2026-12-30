@@ -138,8 +138,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             tool: props.tool,
             permissionDisabledReason: interaction.permissionDisabledReason,
             machineOffline: interaction.machineOffline,
+            processLost: interaction.processLost,
         });
-    }, [interaction.machineOffline, interaction.permissionDisabledReason, props.tool]);
+    }, [interaction.machineOffline, interaction.processLost, interaction.permissionDisabledReason, props.tool]);
     const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool: props.tool });
 
     const contributedActionTitle = useContributedActionCallTitle(toolForSession.name, toolForSession.input);

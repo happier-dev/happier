@@ -123,6 +123,8 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
             throw new Error(`Released UI Stop could not clear Runtime Activity: ${activity.reason}`);
         }
 
+        // This is a Stop, also when the runner was already gone.
+        await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: params.sessionId, accountId: params.accountId });
         const retiresPublisher = session.publisherGenerationLastActiveAt?.getTime() === session.lastActiveAt.getTime();
         if (session.active || retiresPublisher) {
             await tx.session.update({
@@ -137,9 +139,6 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
                     ...(retiresPublisher ? { publisherGenerationLastActiveAt: null } : {}),
                 },
                 select: { id: true },
-            });
-            if (retiresPublisher) await retirePendingNativeAnswersForPublisherInTx(tx, {
-                sessionId: params.sessionId, accountId: params.accountId,
             });
             if (session.active) await publishSessionProviderBrokerConsumersChangedInTx(tx, params.sessionId);
         }

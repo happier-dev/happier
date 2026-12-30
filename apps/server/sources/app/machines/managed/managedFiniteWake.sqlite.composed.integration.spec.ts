@@ -96,7 +96,9 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions';
 import { enqueuePendingMessage, listPendingMessages, resolveAcceptedPendingDelivery, updatePendingRequestedAction } from '@/app/session/pending/pendingMessageService';
 import { materializeNextPendingMessage } from '@/app/session/pending/materializeNextPendingMessage';
-import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
+import { applySessionTurnMutation, applyUndeliveredSessionTurnStop } from '@/app/session/sessionWriteService';
+import { settleExplicitMachineStop } from '@/app/presence/settleExplicitMachineStop';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -289,7 +291,9 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { pendingActivationRequestId: true } }))
                 .toEqual({ pendingActivationRequestId: null });
             if (retirement === 'Stop') {
-                expect(await presence.closePublisher({ socket: publisher })).toMatchObject({ status: 'closed' });
+                const stop = await presence.captureExplicitMachineStop({ binding: { accountId, machineId, sessionId: session.id } });
+                if (stop.status !== 'captured') throw new Error('Expected to capture the Stop');
+                expect(await presence.finalizeExplicitMachineStop({ target: stop.target })).toMatchObject({ status: 'closed' });
             } else {
                 const replacement = { accountId, sessionId: session.id, machineId: test.controller.id };
                 expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
@@ -305,6 +309,78 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect((await census()).targets).toEqual([]);
             await expect(inTx(tx => assertManagedWakeOriginCurrentInTx(tx, { row: test.row, target })))
                 .rejects.toMatchObject({ code: 'admission_unavailable' });
+        } finally { restoreEnv(envBefore); }
+    });
+
+    it.each([
+        { answer: 'question', after: 'a crash', turn: 'failed', kept: true },
+        { answer: 'question', after: 'a crash and then a Stop', turn: 'failed', kept: true },
+        { answer: 'question', after: 'its runner closed itself in the middle of a turn', turn: 'cancelled', kept: false },
+        { answer: 'permission', after: 'a crash', turn: 'failed', kept: false },
+        { answer: 'permission', after: 'its computer fell asleep', turn: 'in_progress', kept: true },
+    ] as const)('decides a new $answer answer after $after, and only a sleeping computer is started for it', async ({ answer, after, turn, kept }) => {
+        const test = await setup();
+        const accountId = test.account.id;
+        const machineId = test.guest.id;
+        const session = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: machineId }, data: { active: true,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3, 4] } } } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId,
+            sessionId: session.id, machineId, data: 'fixture-session-key' }))).toMatchObject({ ok: true });
+        const presence = createSessionPublisherPresence();
+        const publisher = { data: {} };
+        const binding = { accountId, machineId, sessionId: session.id };
+        expect(await presence.registerPublisher({ socket: publisher, binding,
+            completeActivitySnapshot: { state: 'active', activeCount: 1 } })).toMatchObject({ status: 'registered' });
+        const turnId = randomUUID();
+        expect(await applySessionTurnMutation({ actorUserId: accountId, authentication: createPresentUserSessionAccessAuthentication(),
+            mutation: { v: 1, sessionId: session.id, turnId, action: 'begin', mutationId: randomUUID(), observedAt: Date.now() },
+        })).toMatchObject({ ok: true, didApply: true });
+        if (after === 'its runner closed itself in the middle of a turn') {
+            expect(await presence.closePublisher({ socket: publisher })).toMatchObject({ status: 'closed' });
+        } else if (after !== 'its computer fell asleep') {
+            // The computer reports the lost process and its unfinished turn; the runner itself says nothing.
+            const gone = await presence.captureMachineSessionTerminal({ binding });
+            if (gone.status !== 'captured') throw new Error('Expected the lost process to be captured');
+            expect(await presence.finalizeMachineSessionTerminal({ target: gone.target })).toMatchObject({ status: 'closed' });
+            const lostAt = Date.now();
+            expect(await applySessionTurnMutation({ actorUserId: accountId, authentication: createPresentUserSessionAccessAuthentication(),
+                mutation: { v: 1, sessionId: session.id, turnId, action: 'fail', mutationId: randomUUID(), observedAt: lostAt, issue: { v: 1,
+                    scope: 'primary_session', status: 'failed', code: SESSION_HOST_LOST_TURN_ISSUE_CODE, source: 'stream_error', occurredAt: lostAt } },
+            })).toMatchObject({ ok: true, didApply: true });
+        }
+        if (after === 'a crash and then a Stop') {
+            await settleExplicitMachineStop({ presence, sessionId: session.id,
+                captured: await presence.captureExplicitMachineStop({ binding }),
+                acknowledgement: { v: 1, kind: 'session.stop', status: 'stopped' } as never });
+            await applyUndeliveredSessionTurnStop({ sessionId: session.id, ownerAccountId: accountId,
+                mutationId: randomUUID(), observedAt: Date.now() });
+        }
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { latestTurnStatus: true } }))
+            .toEqual({ latestTurnStatus: turn });
+        await db.machine.update({ where: { id: machineId }, data: { active: false } });
+        const caller = createFakeSocket({ id: 'late-answer-caller', data: { clientType: 'user-scoped', authAuthority: 'present_user' } });
+        qualifyCurrentAccountStoredContentSocket(caller);
+        registerSocketRpcHandlers({ userId: accountId, socket: caller as unknown as Socket,
+            io: createSocketRoomDiscoveryHarness(async () => []), sessionPublisherPresence: presence });
+        const localId = randomUUID().replaceAll('-', '');
+        const envBefore = snapshotEnv();
+        applyEnvValues({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        try {
+            let response: unknown;
+            await getSocketHandler(caller, SOCKET_RPC_EVENTS.CALL)({
+                method: `${session.id}:${answer === 'question' ? RPC_METHODS.SESSION_USER_ACTION_ANSWER : RPC_METHODS.SESSION_PERMISSION_RESPOND}`,
+                pendingAnswerLocalId: localId,
+                params: { v: 1, requestId: 'native-request', turnId, decision: 'approved' },
+            }, (value: unknown) => { response = value; });
+            // Refused with the cause a stopped Session gives; the App says it no longer waits.
+            expect(response).toMatchObject(kept ? { ok: true, pendingAnswerLocalId: localId }
+                : { ok: false, errorCode: 'permission_request_not_found' });
+            const { targets } = await readManagedWakeTargets({ actorAccountId: accountId, managedIds: [test.row.id],
+                request: { homeId, controller: { machineId: test.controller.id, installationId: test.controller.installationId! } } });
+            expect(targets.map(target => target.enrolledMachineId)).toEqual(after === 'its computer fell asleep' ? [machineId] : []);
+            expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { active: true, pendingActivationRequestId: true } }))
+                .toEqual({ active: after === 'its computer fell asleep', pendingActivationRequestId: null });
         } finally { restoreEnv(envBefore); }
     });
 

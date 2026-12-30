@@ -1,6 +1,6 @@
 import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { PrimaryTurnStatusV1Schema, sanitizeSessionRuntimeIssueV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { SessionTurnFactsV1Schema, type SessionTurnFactsV1, SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnRollbackStateV1Schema, SessionTurnTranscriptAnchorsV1Schema, SessionTurnUsageWaitsV1Schema, type SessionTurnMutationReceiptV1, type SessionTurnTranscriptAnchorsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnFactsV1Schema, type SessionTurnFactsV1, SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnRollbackStateV1Schema, SessionTurnTranscriptAnchorsV1Schema, SessionTurnUsageWaitsV1Schema, type SessionTurnMutationReceiptV1, type SessionTurnTranscriptAnchorsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionTurnAuthorityInputV1Schema, type SessionTurnAuthorityInputV1, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { AutomationSessionLifecycleFactsSchema, type AutomationSessionLifecycleFacts } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
@@ -61,6 +61,12 @@ function parseJsonObject(value: string | null | undefined): unknown {
 
 export function parseStoredSessionRuntimeIssue(value: string | null | undefined): SessionRuntimeIssueV1 | null {
     return sanitizeSessionRuntimeIssueV1(parseJsonObject(value));
+}
+
+/** The Session's process is known to be lost: its latest turn failed because the process was gone. */
+export function isStoredSessionProcessLost(session: Readonly<{ latestTurnStatus?: string | null; lastRuntimeIssue?: string | null }>): boolean {
+    return session.latestTurnStatus === 'failed'
+        && parseStoredSessionRuntimeIssue(session.lastRuntimeIssue)?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE;
 }
 
 export function parseStoredSessionTurnUsageWaits(value: string) {

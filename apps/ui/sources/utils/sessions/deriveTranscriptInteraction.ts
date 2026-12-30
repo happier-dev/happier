@@ -1,7 +1,7 @@
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { normalizeToolNameForView } from '@happier-dev/session-core/tools';
-import { isSessionStoppedOrArchived } from '@/sync/domains/session/control/sessionStopHold';
+import { isSessionProcessLost, isSessionStoppedOrArchived } from '@/sync/domains/session/control/sessionStopHold';
 import { isPendingRequestAnswerableV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion, isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
@@ -30,6 +30,28 @@ export function requestWaitsForMachine(
         || hasSecretAgentRequestQuestion(buildAgentRequestSemanticSummary({ kind: request.kind, toolName, toolInput: request.arguments }).questions);
 }
 
+/**
+ * Whether this is a question whose answer the agent gets once the Session is resumed. The Session's process was lost, so
+ * a permission or a plan has nothing left to act on, but the answer that the Home would keep for a question still
+ * reaches the agent as a message.
+ */
+export function isQuestionAnsweredAfterResume(
+    interaction: Pick<TranscriptInteraction, 'processLost'>,
+    request: AnswerableRequest,
+): boolean {
+    return interaction.processLost === true && request.kind === 'user_action' && !isSessionActionConfirmationRequest(request)
+        && !requestWaitsForMachine({ machineOffline: true }, request);
+}
+
+/** Whether the Home keeps an answer to this open request until its computer is back or its Session is resumed. */
+export function isAnswerKeptForRequest(
+    interaction: Pick<TranscriptInteraction, 'machineOffline' | 'processLost' | 'canApprovePermissions'>,
+    request: AnswerableRequest,
+): boolean {
+    return isQuestionAnsweredAfterResume(interaction, request) || (interaction.machineOffline === true
+        && interaction.canApprovePermissions && !requestWaitsForMachine(interaction, request));
+}
+
 /** Native prompts need a live runtime, or a Home that keeps the answer for it; host Action decisions retain their approval grant. */
 export function isTranscriptPendingRequestAnswerable(
     session: Parameters<typeof deriveTranscriptInteractionFromSession>[0],
@@ -45,7 +67,8 @@ export function isPendingRequestAnswerableHere(
     request: AnswerableRequest & Readonly<{ kind: 'permission' | 'user_action' }>,
 ): boolean {
     if (isSessionActionConfirmationRequest(request)) return interaction.canApproveActions === true;
-    if (interaction.permissionDisabledReason === 'inactive' || requestWaitsForMachine(interaction, request)) return false;
+    if (interaction.permissionDisabledReason === 'inactive' ? !isQuestionAnsweredAfterResume(interaction, request)
+        : requestWaitsForMachine(interaction, request)) return false;
     return isPendingRequestAnswerableV1(request, {
         canSubmitAgentInput: interaction.canSendMessages,
         canApprovePermissions: interaction.canApprovePermissions,
@@ -88,6 +111,8 @@ export type TranscriptInteraction = Readonly<{
      * Its requests can still be answered, and the Home keeps the answer; whatever else needs a running agent can't be done.
      */
     machineOffline?: boolean;
+    /** The Session's process is known to be lost (`isSessionProcessLost`): only a question can still be answered (`isQuestionAnsweredAfterResume`). */
+    processLost?: boolean;
     /** Why that Machine is away when it is known ("Asleep"): its rows say this instead of "Machine offline". */
     machinePowerWord?: string;
 }>;
@@ -116,7 +141,9 @@ export function deriveTranscriptInteractionFromSession(
         active?: boolean | null | undefined;
         presence?: 'online' | number | null | undefined;
         historicalContentReadOnly?: Session['historicalContentReadOnly'];
-    }> & Parameters<typeof isSessionStoppedOrArchived>[0],
+        /** Already read with `isSessionProcessLost`, for a caller that passes only a few of the Session's facts. */
+        processLost?: boolean;
+    }> & Parameters<typeof isSessionProcessLost>[0],
     machineReachability?: SessionMachineReachability,
     machinePowerWord?: string | null,
 ): TranscriptInteraction {
@@ -124,12 +151,14 @@ export function deriveTranscriptInteractionFromSession(
     // and treat the session as inactive for interaction surfaces like permission approvals.
     const isSessionActive = session.active === true;
     const machineOffline = !isSessionActive && machineReachability === 'unreachable';
-    // Only its computer is away, so what the agent asked is still open, unless somebody ended the Session.
-    const acceptsAnswers = isSessionActive || (machineOffline && !isSessionStoppedOrArchived(session));
+    const processLost = !isSessionActive && (session.processLost ?? isSessionProcessLost(session));
+    // Only its computer is away, so what the agent asked is still open, unless its process was lost or somebody ended the Session.
+    const acceptsAnswers = isSessionActive || (machineOffline && !processLost && !isSessionStoppedOrArchived(session));
 
     const interaction: TranscriptInteraction = {
         ...deriveTranscriptInteraction({ kind: 'session', access: session.access, isSessionActive: acceptsAnswers }),
         ...(machineOffline && !session.historicalContentReadOnly ? { machineOffline: true, ...(machinePowerWord ? { machinePowerWord } : {}) } : {}),
+        ...(processLost && !session.historicalContentReadOnly ? { processLost: true } : {}),
     };
     if (!session.historicalContentReadOnly) return interaction;
     return {

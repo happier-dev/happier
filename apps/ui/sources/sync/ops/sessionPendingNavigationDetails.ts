@@ -1,3 +1,4 @@
+import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
 import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readPendingRequestMachineReachability } from '@/sync/domains/session/pending/readPendingRequestMachineReachability';
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
@@ -51,7 +52,8 @@ export async function readPendingNavigationDetailsForAuthority(
     const asking = withRequestsHeldByAwayMachine(session, machineReachability === 'unreachable');
     const stateRequests = listPendingSessionRequests(asking, []);
     const projectedCount = (session.pendingPermissionRequestCount ?? 0) + (session.pendingUserActionRequestCount ?? 0);
-    const stateComplete = (stateRequests.length > 0 && stateRequests.length >= projectedCount)
+    // A lost process ended its permissions, which stay in the count but not in the list: no older page would add them.
+    const stateComplete = isSessionProcessLost(session) || (stateRequests.length > 0 && stateRequests.length >= projectedCount)
         || (session.metadataLayoutVersion === 1 && projectedCount === 0);
     if (stateComplete) {
         return { kind: 'available', session, machineReachability, messages: [], requests: stateRequests };

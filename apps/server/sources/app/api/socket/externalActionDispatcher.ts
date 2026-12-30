@@ -1414,7 +1414,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
 
         if (apiTokenStop && capturedStop) {
             await settleExplicitMachineStop({ presence: apiTokenStop, captured: capturedStop, sessionId: apiTokenStop.params.sessionId,
-                acknowledgement: forwarded.value.transportAcknowledgement });
+                acknowledgement: forwarded.value.transportAcknowledgement, computerAnswered: true });
             return answerApiTokenStop(apiTokenStop.params, forwarded.value.result);
         }
         const result = parseDaemonResponse(forwarded.value.result, {

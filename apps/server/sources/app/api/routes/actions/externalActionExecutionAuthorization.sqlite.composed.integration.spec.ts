@@ -6076,6 +6076,32 @@ describe("external Action execution authorization", () => {
             } finally { await move.app.close(); }
         });
 
+        it.each(['accepted', 'refused'] as const)('ends an answer kept for the computer that a Session leaves only when its move is %s', async outcome => {
+            const { retainPendingNativeAnswer } = await import('@/app/session/pending/retainedPendingNativeAnswer');
+            const move = await movableSession();
+            const { requester, own, there } = move;
+            try {
+                await db.machine.updateMany({ where: { id: { in: [own.machineId, there.machineId] } },
+                    data: { operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
+                        sessionInputAdmission: { protocolVersions: [1, 2, 3, 4] } }, operationProtocolCapabilitiesRevision: 2 } });
+                const sessionId = await move.sessionOn(own);
+                const signed = await move.start(sessionId);
+                const localId = crypto.randomUUID().replaceAll('-', '');
+                expect(await retainPendingNativeAnswer({ localId, method: 'session.user_action.answer',
+                    authorization: { kind: 'session.permission.respond', sessionId,
+                        actor: { kind: 'accountUser', accountId: requester.accountId, relationship: 'owner' } },
+                    callParams: encodeBase64(randomBytes(64)), readAdmittedWakeInTx: async () => undefined })).toMatchObject({ ok: true });
+
+                const publication = await move.deliver(sessionId, signed, outcome === 'refused' ? crypto.randomUUID() : undefined);
+                if (outcome === 'refused') expect(publication.json(), publication.body).toMatchObject({ ok: false, error: 'grant_invalid' });
+                else expect(publication.statusCode, publication.body).toBe(200);
+                expect(await move.placement(sessionId)).toMatchObject(outcome === 'accepted' ? there : own);
+                expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } },
+                    select: { status: true, discardedReason: true } })).toEqual(outcome === 'accepted'
+                    ? { status: 'discarded', discardedReason: 'permission_request_not_found' } : { status: 'queued', discardedReason: null });
+            } finally { await move.app.close(); }
+        });
+
         it.each(['ready', 'held before dispatch'] as const)('delivers once after a committed move loses its response (%s)', async outcome => {
             const { materializeNextPendingMessageInTx } = await import('@/app/session/pending/materializeNextPendingMessage');
             const { resolveAcceptedPendingDelivery } = await import('@/app/session/pending/pendingMessageService');

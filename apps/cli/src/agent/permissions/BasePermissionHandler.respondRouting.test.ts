@@ -14,7 +14,7 @@ import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/p
 import type { PermissionResult } from './BasePermissionHandler';
 import { abortPendingAcpPermissionRequests } from '@/agent/acp/permissions/permissionFinalization';
 import { SessionActionConfirmationsV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
-import { listPendingPermissionRequests, readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
+import { listPendingPermissionRequests, listPendingRequests, readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import type { AgentState } from '@/api/types';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -268,6 +268,224 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
       if (!waits) expect(session.agentState.completedRequests.question).toMatchObject({ structuredAnswersV1: { color: ['Blue'] },
         answeredBy: { kind: 'person', accountId: 'session-owner' } });
     } finally { store.dispose(); }
+  });
+
+  it.each([
+    { stop: 'while its process ran', question: 'permission_request_not_found', words: 0 },
+    // Nobody was there to withdraw the question, and its turn stays failed.
+    { stop: 'after its process was lost', question: 'applied', words: 1 },
+  ] as const)('ends a permission answer that arrives after a Stop $stop, and shows what a question answer does', async ({ stop, question, words }) => {
+    const session = new FakeSession();
+    session.turns = [['asked', stop === 'while its process ran' ? 'cancelled' : 'failed']];
+    const ended = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Stopped Session]' });
+    const input = { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] }] };
+    const waiters = [ended.handleToolCall('question', 'AskUserQuestion', input, { turnId: 'asked' }),
+      ended.handleToolCall('permission', 'Bash', { command: 'echo harmless' }, { turnId: 'asked' })];
+    for (const waiter of waiters) void waiter.catch(() => {});
+    await vi.waitFor(() => expect(Object.keys(session.agentState.requests)).toEqual(['question', 'permission']));
+    const createdAt = { question: session.agentState.requests.question.createdAt, permission: session.agentState.requests.permission.createdAt };
+    const left = structuredClone(session.agentState);
+    if (stop === 'while its process ran') await ended.reset({ scope: 'foreground' });
+
+    const resumed = new FakeSession();
+    resumed.turns = session.turns;
+    resumed.agentState = stop === 'while its process ran' ? structuredClone(session.agentState) : left;
+    const handler = new ProviderEnforcedPermissionHandler(resumed as never, { logPrefix: '[Resumed after Stop]' });
+    const reply = vi.fn(async (_dispatch: Readonly<{ requestId: string }>) => true);
+    resumed.getAgentStateRequestStore()!.registerResponseTargetHandler('session_question_answer', reply);
+    try {
+      await expect(keptAnswer(resumed, RPC_METHODS.SESSION_PERMISSION_RESPOND, { id: 'permission', turnId: 'asked',
+        requestCreatedAt: createdAt.permission, approved: true, decision: 'approved' })).resolves.toBe('permission_request_not_found');
+      expect(resumed.agentState.completedRequests.permission?.status).not.toBe('approved');
+      await expect(keptAnswer(resumed, RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: 'question', turnId: 'asked',
+        requestCreatedAt: createdAt.question, approved: true, answers: { color: ['Blue'] } })).resolves.toBe(question);
+      expect(reply).toHaveBeenCalledTimes(words);
+    } finally {
+      await handler.reset();
+      await ended.reset();
+    }
+  });
+
+  it("still lists a Run's question when a Stop ended only the lead's turn and the process is lost later", async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Stopped lead, asking Run]' });
+    const store = session.getAgentStateRequestStore()!;
+    const input = { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] }] };
+    const lead = handler.handleToolCall('lead-question', 'AskUserQuestion', input, { turnId: 'lead-turn' });
+    void lead.catch(() => {});
+    const runQuestion = 'execution-run:run-1:controller-1:question';
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['lead-question']).toBeDefined());
+      await store.publishRequestAndWait({ requestId: runQuestion, turnId: 'worker-turn', createdAt: 1, toolName: 'AskUserQuestion',
+        toolInput: input, kind: 'user_action', source: 'execution_run', responseTarget: { kind: 'execution_run_host_bridge' } });
+      await handler.reset({ scope: 'foreground' });
+      expect(listPendingRequests({ sessionId: session.sessionId, active: false, archivedAt: null,
+        latestTurnId: 'lead-turn', latestTurnStatus: 'cancelled', agentState: AgentStateSchema.parse(session.agentState),
+        actionConfirmations: null, presentationCompletedRequests: null, projected: null }, []).map(request => request.id))
+        .toEqual([runQuestion]);
+    } finally { await handler.reset(); }
+  });
+
+  it.each([
+    { order: 'before the restarted Agent closes it', closed: false },
+    { order: 'after the restarted Agent closed it', closed: true },
+  ])('sends an answer kept over a crash once as a message $order, and leaves a question asked again open', async ({ closed }) => {
+    const asking = { owner: { kind: 'plugin' as const, pluginId: 'agent' }, origin: 'host_occurrence_question' as const, lifetime: 'occurrence' as const };
+    const lost = new FakeSession();
+    lost.turns = [['asked', 'in_progress']];
+    const ended = new ProviderEnforcedPermissionHandler(lost as never, { logPrefix: '[Lost process]' });
+    const input = { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }, { id: 'Green', label: 'Green' }] }] };
+    void ended.handleToolCall('first-id', 'AskUserQuestion', input, { ...asking, turnId: 'asked' }).catch(() => {});
+    await vi.waitFor(() => expect(lost.agentState.requests['first-id']).toBeDefined());
+    const resumed = new FakeSession();
+    resumed.turns = [['asked', 'failed'], ['resumed', 'in_progress']];
+    resumed.agentState = structuredClone(lost.agentState);
+    const handler = new ProviderEnforcedPermissionHandler(resumed as never, { logPrefix: '[Resumed after a crash]' });
+    const reply = vi.fn(async (_dispatch: Readonly<{ requestId: string; completedRequest: Readonly<Record<string, unknown>> }>) => true);
+    resumed.getAgentStateRequestStore()!.registerResponseTargetHandler('session_question_answer', reply);
+    if (closed) {
+      await handler.cancelByPlugin('agent', 'agent_runtime_replaced');
+      expect(resumed.agentState.completedRequests['first-id']).toMatchObject({ status: 'canceled', reason: 'agent_runtime_replaced' });
+    }
+    let settled = false;
+    // As real Agents do, it asks under a new ID, here even with the same words.
+    const again = handler.handleToolCall('second-id', 'AskUserQuestion', input, { ...asking, turnId: 'resumed' }).finally(() => { settled = true; });
+    void again.catch(() => {});
+    try {
+      await vi.waitFor(() => expect(resumed.agentState.requests['second-id']).toBeDefined());
+      await expect(keptAnswer(resumed, RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: 'first-id', turnId: 'asked',
+        requestCreatedAt: lost.agentState.requests['first-id'].createdAt, approved: true, answers: { color: ['Blue'] } })).resolves.toBe('applied');
+      // The Home may hand the same answer out again when its first confirmation was lost.
+      await expect(keptAnswer(resumed, RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: 'first-id', turnId: 'asked',
+        requestCreatedAt: lost.agentState.requests['first-id'].createdAt, approved: true, answers: { color: ['Blue'] } })).resolves.toBe('applied');
+      expect(reply.mock.calls.map(([{ requestId, completedRequest }]) => [requestId, completedRequest.structuredAnswersV1, completedRequest.arguments]))
+        .toEqual([['first-id', { color: ['Blue'] }, expect.objectContaining({ questions: [expect.objectContaining({ question: 'Color?' })] })]]);
+      expect(settled).toBe(false);
+      expect(Object.keys(resumed.agentState.requests)).toEqual(['second-id']);
+      await expect(keptAnswer(resumed, RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: 'second-id', turnId: 'resumed',
+        requestCreatedAt: resumed.agentState.requests['second-id'].createdAt, approved: true, answers: { color: ['Green'] } })).resolves.toBe('applied');
+      await expect(again).resolves.toMatchObject({ answers: { color: ['Green'] } });
+      expect(reply).toHaveBeenCalledTimes(1);
+    } finally {
+      await handler.reset();
+      await ended.reset();
+    }
+  });
+
+  it.each([
+    { order: 'before the restarted Agent closes it', closed: false },
+    { order: 'after the restarted Agent closed it', closed: true },
+  ])('ends a dismissal kept over a crash without a word to the Agent $order', async ({ closed }) => {
+    const session = new FakeSession();
+    session.turns = [['asked', 'failed']];
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Dismissed after a crash]' });
+    const store = session.getAgentStateRequestStore()!;
+    const reply = vi.fn(async () => true);
+    store.registerResponseTargetHandler('session_question_answer', reply);
+    await store.publishRequestAndWait({ requestId: 'question', turnId: 'asked', createdAt: 1, toolName: 'AskUserQuestion',
+      toolInput: { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] }] },
+      owner: { kind: 'plugin', pluginId: 'agent' } });
+    const dismiss = () => keptAnswer(session, RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+      { id: 'question', turnId: 'asked', requestCreatedAt: 1, approved: false });
+    try {
+      if (closed) await handler.cancelByPlugin('agent', 'agent_runtime_replaced');
+      await expect(dismiss()).resolves.toBe('applied');
+      // The Home may hand it out again when its first confirmation was lost.
+      await expect(dismiss()).resolves.toBe('applied');
+      expect(session.agentState.requests).toEqual({});
+      expect(session.agentState.completedRequests.question.status).not.toBe('approved');
+      expect(reply).not.toHaveBeenCalled();
+    } finally { await handler.reset(); }
+  });
+
+  it.each([
+    { order: 'before the restarted Agent closes it', closed: false },
+    { order: 'after the restarted Agent closed it', closed: true },
+  ])('never makes a message of an answer to a form that asks for a secret $order', async ({ closed }) => {
+    const session = new FakeSession();
+    session.turns = [['asked', 'failed']];
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Secret after a crash]' });
+    const store = session.getAgentStateRequestStore()!;
+    const reply = vi.fn(async () => true);
+    store.registerResponseTargetHandler('session_question_answer', reply);
+    await store.publishRequestAndWait({ requestId: 'form', turnId: 'asked', createdAt: 1, toolName: 'AskUserQuestion',
+      toolInput: { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] },
+        { id: 'token', question: 'Token?', options: [], isSecret: true }] },
+      owner: { kind: 'plugin', pluginId: 'agent' } });
+    try {
+      if (closed) await handler.cancelByPlugin('agent', 'agent_runtime_replaced');
+      // Also when only its ordinary question is answered.
+      for (const answers of [{ color: ['Blue'], token: ['tok-4711'] }, { color: ['Blue'] }]) {
+        await expect(keptAnswer(session, RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: 'form', turnId: 'asked', requestCreatedAt: 1,
+          approved: true, answers })).resolves.toBe('permission_request_not_found');
+      }
+      expect(reply).not.toHaveBeenCalled();
+      expect(JSON.stringify(session.agentState)).not.toContain('tok-4711');
+      // It can still be dismissed.
+      await expect(keptAnswer(session, RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+        { id: 'form', turnId: 'asked', requestCreatedAt: 1, approved: false })).resolves.toBe('applied');
+      expect(reply).not.toHaveBeenCalled();
+    } finally { await handler.reset(); }
+  });
+
+  it('ends a dismissal quietly when another device has already answered the question, whose answer stays', async () => {
+    const session = new FakeSession();
+    session.turns = [['asked', 'failed']];
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Answered and dismissed after a crash]' });
+    const store = session.getAgentStateRequestStore()!;
+    const reply = vi.fn(async () => true);
+    store.registerResponseTargetHandler('session_question_answer', reply);
+    await store.publishRequestAndWait({ requestId: 'question', turnId: 'asked', createdAt: 1, toolName: 'AskUserQuestion',
+      toolInput: { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] }] },
+      owner: { kind: 'plugin', pluginId: 'agent' } });
+    const give = (response: Record<string, unknown>) => keptAnswer(session, RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+      { id: 'question', turnId: 'asked', requestCreatedAt: 1, ...response });
+    try {
+      await expect(give({ approved: true, answers: { color: ['Blue'] } })).resolves.toBe('applied');
+      const answered = structuredClone(session.agentState.completedRequests.question);
+      await expect(give({ approved: false })).resolves.toBe('applied');
+      expect(answered).toMatchObject({ status: 'approved', structuredAnswersV1: { color: ['Blue'] } });
+      expect(session.agentState.completedRequests.question).toEqual(answered);
+      expect(reply).toHaveBeenCalledTimes(1);
+    } finally { await handler.reset(); }
+  });
+
+  it('ends a permission answer kept over a crash without any effect when the restarted Agent closed its request', async () => {
+    const session = new FakeSession();
+    session.turns = [['asked', 'failed']];
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Restarted]' });
+    const reply = vi.fn(async () => true);
+    session.getAgentStateRequestStore()!.registerResponseTargetHandler('session_question_answer', reply);
+    await session.getAgentStateRequestStore()!.publishRequestAndWait({ requestId: 'permission', turnId: 'asked', createdAt: 1,
+      toolName: 'Bash', toolInput: { command: 'rm important' }, owner: { kind: 'plugin', pluginId: 'agent' } });
+    await handler.cancelByPlugin('agent', 'agent_runtime_replaced');
+    try {
+      await expect(keptAnswer(session, RPC_METHODS.SESSION_PERMISSION_RESPOND, { id: 'permission', turnId: 'asked',
+        requestCreatedAt: 1, approved: true, decision: 'approved_for_session' })).resolves.toBe('permission_request_not_found');
+      expect(session.agentState.completedRequests.permission).toMatchObject({ status: 'canceled', reason: 'agent_runtime_replaced' });
+      expect(reply).not.toHaveBeenCalled();
+    } finally { await handler.reset(); }
+  });
+
+  it('never gives a kept permission answer to a later request that uses its ID again', async () => {
+    const session = new FakeSession();
+    session.turns = [['asked', 'failed'], ['resumed', 'in_progress']];
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Reused ID after a restart]' });
+    const store = session.getAgentStateRequestStore()!;
+    // The ended process left this request behind; the resumed one asks for something else under the same ID.
+    await store.publishRequestAndWait({ requestId: 'reused', turnId: 'asked', createdAt: 1, toolName: 'Bash',
+      toolInput: { command: 'echo harmless' } });
+    const later = handler.handleToolCall('reused', 'Bash', { command: 'rm important' }, { turnId: 'resumed' });
+    void later.catch(() => {});
+    try {
+      await expect(keptAnswer(session, RPC_METHODS.SESSION_PERMISSION_RESPOND,
+        { id: 'reused', turnId: 'asked', requestCreatedAt: 1, approved: true, decision: 'approved' }))
+        .resolves.toBe('permission_request_not_found');
+      // The later command never runs with the old yes.
+      await expect(later).rejects.toThrow();
+    } finally {
+      await handler.reset();
+    }
   });
 
   it('gives a kept answer to an Agent that asks again while the turn is read', async () => {

@@ -371,6 +371,8 @@ export type AgentStateRequestCompletion = Readonly<{
      */
     isCurrent?: () => boolean;
     expectedQuestionOccurrence?: AgentStateOutstandingRequest;
+    /** Answers the question of this creation time that a restarted Agent closed, instead of an open request. */
+    questionClosedByRestart?: Readonly<{ createdAt: number }>;
     /** A direct response claims this pending occurrence in the terminal CAS. */
     directResponse?: Readonly<{ occurrence: AgentStateOutstandingRequest; claim: PermissionResponseClaim }>;
     fallback?: Readonly<{
@@ -1512,8 +1514,11 @@ export class AgentStateRequestStore {
     ): AgentStateUpdateWithResponseDispatch & { didCompleteRequest?: boolean } {
         let didCompleteRequest = false;
         const requests = cloneStringKeyedRecordToNullProto(currentState.requests);
-        const existing = requests[params.requestId] as unknown;
         const completedRequests = cloneStringKeyedRecordToNullProto(currentState.completedRequests);
+        const closed = params.questionClosedByRestart ? completedRequests[params.requestId] : undefined;
+        if (params.questionClosedByRestart && (requests[params.requestId] || !isQuestionClosedByRestart(closed)
+            || closed?.createdAt !== params.questionClosedByRestart.createdAt)) return { state: currentState };
+        const existing = (requests[params.requestId] ?? closed) as unknown;
         if (!existing && (!params.fallback || completedRequests[params.requestId])) {
             return { state: currentState };
         }
@@ -2385,6 +2390,14 @@ function redactAgentStateRequestContent(entry: Record<string, unknown>): void {
 
 function matchesOutstandingRequestOccurrence(current: unknown, expected: AgentStateOutstandingRequest): boolean {
     return isSameAgentStateRequestOccurrence(current, { ...expected, tool: expected.toolName, arguments: expected.toolInput });
+}
+
+/** A new Agent process closes the questions of the one before it. Nobody answered or withdrew them. */
+export const AGENT_RUNTIME_REPLACED_REASON = 'agent_runtime_replaced';
+
+export function isQuestionClosedByRestart(completed: unknown): boolean {
+    const entry = clonePlainObjectToNullProto(completed);
+    return entry?.status === 'canceled' && entry.reason === AGENT_RUNTIME_REPLACED_REASON && isStoredQuestion(entry);
 }
 
 /** Compare occurrence custody across pending and completed request projections. */

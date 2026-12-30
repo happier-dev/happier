@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
+import { readPendingNativeAnswerForPublisherInTx, retainPendingNativeAnswer } from '@/app/session/pending/retainedPendingNativeAnswer';
+import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
+import { settleExplicitMachineStop } from './settleExplicitMachineStop';
 import { applyReleasedUiV021SessionEnd } from '@/app/session/compatibility/applyReleasedUiV021SessionEnd';
 import { countSessionPersonalAttentionRowsInTx } from '@/app/session/personal/queries';
 import { loadSessionViewerProjection } from '@/app/session/personal/projection';
@@ -331,6 +334,87 @@ describe("session publisher presence on SQLite", () => {
         } finally {
             notices.mockRestore();
         }
+    });
+
+    it.each([
+        { ended: 'its runner closed by itself', kept: true },
+        { ended: 'its process was reported gone', kept: true },
+        { ended: 'Stop', kept: false },
+        { ended: 'Stop, reported after its connection closed', kept: false },
+        { ended: 'Stop after its process was lost', kept: false },
+        { ended: 'Stop, whose computer finds no process any more', kept: false },
+        { ended: 'Stop that did not reach the computer', kept: true },
+        { ended: 'Stop of a released App', kept: false },
+        { ended: 'Archive', kept: false },
+    ] as const)('keeps an answer for a runner that is gone only when nobody ended its Session: $ended', async ({ ended, kept }) => {
+        const { binding, fence } = await seed();
+        const { accountId, sessionId, machineId } = binding;
+        await getOrCreateServerIdentityId();
+        await db.session.update({ where: { id: sessionId }, data: { encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: machineId }, data: { active: true, installationId: randomUUID(),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3, 4] } } } });
+        let clock = new Date(fence.getTime() + 10);
+        const presence = createSessionPublisherPresence({ now: () => clock });
+        const register = async (socket: object) => {
+            const registered = await presence.registerPublisher({ socket, binding,
+                completeActivitySnapshot: { state: 'active', activeCount: 1 } });
+            if (registered.status !== 'registered') throw new Error('Expected registration');
+            return registered;
+        };
+        const answer = async (id: string) => {
+            const localId = randomUUID().replaceAll('-', '');
+            return await retainPendingNativeAnswer({ localId, method: 'session.permission.respond',
+                authorization: { kind: 'session.permission.respond', sessionId,
+                    actor: { kind: 'accountUser', accountId, relationship: 'owner' } },
+                callParams: { id, turnId: 'asked', approved: true, decision: 'approved' },
+                readAdmittedWakeInTx: async () => undefined });
+        };
+        const stored = (localId: string) => db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId, localId } }, select: { status: true, discardedReason: true } });
+        const envBefore = snapshotEnv();
+        applyEnvValues({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        try {
+            const socket = {};
+            await register(socket);
+            const first = await answer('first');
+            if (!first.ok) throw new Error(`Expected the answer to be kept: ${first.error}`);
+            // A Stop is captured before it reaches the runner, whose connection may close first.
+            const stop = ended === 'Stop, reported after its connection closed' || ended === 'Stop' ? await presence.captureExplicitMachineStop({ binding }) : null;
+            if (ended !== 'Stop' && ended !== 'Stop of a released App') {
+                expect(await presence.closePublisher({ socket })).toMatchObject({ status: 'closed' });
+            }
+            if (stop) {
+                if (stop.status !== 'captured') throw new Error('Expected to capture the Stop');
+                await presence.finalizeExplicitMachineStop({ target: stop.target });
+            } else if (ended === 'Stop after its process was lost') {
+                await settleExplicitMachineStop({ presence, sessionId, captured: await presence.captureExplicitMachineStop({ binding }),
+                    acknowledgement: { v: 1, kind: 'session.stop', status: 'stopped' } as never });
+            } else if (ended === 'Stop, whose computer finds no process any more' || ended === 'Stop that did not reach the computer') {
+                await settleExplicitMachineStop({ presence, sessionId, captured: await presence.captureExplicitMachineStop({ binding }),
+                    acknowledgement: undefined, computerAnswered: ended === 'Stop, whose computer finds no process any more' });
+            } else if (ended === 'its process was reported gone') {
+                const gone = await presence.captureMachineSessionTerminal({ binding });
+                if (gone.status === 'captured') await presence.finalizeMachineSessionTerminal({ target: gone.target });
+            } else if (ended === 'Stop of a released App') {
+                expect(await applyReleasedUiV021SessionEnd({ accountId, sessionId, observedAt: clock.getTime() }))
+                    .toEqual({ status: 'applied' });
+            } else if (ended === 'Archive') {
+                await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId, wasArchived: false, archivedAt: clock }));
+            }
+
+            expect.soft(await stored(first.pendingAnswerLocalId)).toEqual(kept ? { status: 'queued', discardedReason: null }
+                : { status: 'discarded', discardedReason: 'permission_request_not_found' });
+            if (!kept) return;
+            // The question is still listed, so the person can still answer.
+            const second = await answer('second');
+            expect.soft(second).toMatchObject({ ok: true });
+            if (!second.ok) return;
+            clock = new Date(clock.getTime() + 10);
+            const { committedFence } = await register({});
+            const next = await inTx(tx => readPendingNativeAnswerForPublisherInTx(tx, { authority: { ...binding, committedFence } }));
+            expect(next).toMatchObject({ ok: true, answer: { localId: first.pendingAnswerLocalId } });
+            expect(await stored(second.pendingAnswerLocalId)).toEqual({ status: 'queued', discardedReason: null });
+        } finally { restoreEnv(envBefore); }
     });
 
     it('expires Session presence at 120 seconds after restart while renewals preserve content clocks', async () => {

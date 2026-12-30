@@ -86,7 +86,7 @@ import { NO_PERMISSION_COMPOSER, PermissionComposerPlacementContext } from '@/co
 import { SessionDiscussionSourceLinksProvider } from "@/components/discussions/SessionDiscussionSourceLinks";
 import { useSessionTranscriptSource } from "@/components/sessions/transcript/source/SessionTranscriptSourceContext";
 import { fireAndForget } from "@/utils/system/fireAndForget";
-import { runAfterInteractionsWithFallback } from "@/utils/timing/runAfterInteractionsWithFallback";
+import { useSessionPendingMessagesRead } from "@/components/sessions/transcript/source/useSessionPendingMessagesRead";
 import type { BrowserContextState } from "@/sync/domains/browser/context";
 import { SessionBrowserContextRuntimeProvider, type SessionBrowserContextRuntime, useSessionBrowserContextRuntime } from "@/components/sessions/browser/sessionBrowserContextRuntime";
 import { alertBrowserContextUnavailable } from "@/components/sessions/browser/alertBrowserContextUnavailable";
@@ -425,19 +425,7 @@ const SessionPendingMessagesRefresh = React.memo(function SessionPendingMessages
     sessionAccepted: boolean;
     accountLifetime: ServerAccountScopeLifetime | null;
 }>) {
-    const pendingVersion = useSessionSelector(sessionId, accountLifetime?.scope.serverId ?? null,
-        session => session?.pendingVersion ?? null);
-
-    React.useEffect(() => {
-        if (!sessionAccepted || !accountLifetime) return;
-        return runAfterInteractionsWithFallback(() => {
-            if (!accountLifetime.isCurrent()) return;
-            fireAndForget(sync.fetchPendingMessages(sessionId, undefined, undefined, {
-                reason: 'session_open', accountLifetime,
-            }), { tag: 'SessionView.fetchPendingMessages' });
-        });
-    }, [accountLifetime, sessionAccepted, sessionId, pendingVersion]);
-
+    useSessionPendingMessagesRead(sessionId, accountLifetime, sessionAccepted);
     return null;
 });
 
@@ -2287,7 +2275,7 @@ function SessionViewLoaded(props: Omit<Parameters<typeof SessionViewLoadedConten
     const interaction = React.useMemo(
         () => narrowTranscriptInteractionForPresentation(deriveTranscriptInteractionFromSession(props.session, props.machineReachability, props.machinePower?.word), props.embedded, ownsComposerSeat),
         [props.session.access, props.session.active, props.session.presence, props.session.archivedAt, props.session.metadata,
-            props.session.ownerMetadataView, props.session.historicalContentReadOnly, props.machineReachability,
+            props.session.ownerMetadataView, props.session.historicalContentReadOnly, props.session.latestTurnStatus, props.session.lastRuntimeIssue, props.machineReachability,
             props.machinePower?.word, props.embedded, ownsComposerSeat],
     );
     return <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId} interaction={interaction} navigation={props.embedded?.navigation}>
