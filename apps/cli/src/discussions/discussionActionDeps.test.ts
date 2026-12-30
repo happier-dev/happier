@@ -1902,7 +1902,7 @@ describe('Home Discussion resource transport', () => {
   });
 
   it.each([
-    { name: 'its Session has no running host', error: () => new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE), errorCode: 'discussions_unavailable' },
+    { name: 'its Session has no running host', error: () => new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE), errorCode: 'session_not_running' },
     { name: 'the request never left', error: () => markRpcRequestDisposition(new Error('connect failed'), 'notSent'), errorCode: 'discussions_unavailable' },
     { name: 'the answer was lost', error: () => markRpcRequestDisposition(new RpcError('RPC call timeout', RPC_ERROR_CODES.OUTCOME_UNKNOWN), 'outcomeUnknown'), errorCode: 'outcome_unknown' },
   ])('says whether an Agent’s new Discussion can exist when $name', async ({ error, errorCode }) => {

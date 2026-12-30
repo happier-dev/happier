@@ -113,9 +113,10 @@ class DiscussionRequestError extends Error {
   constructor(readonly code: string) { super(code); }
 }
 
-/** The Session's host never took the message: it wasn't running, or the request didn't leave. Nothing was written. */
-function isUnservedPublication(error: unknown): boolean {
-  return isRpcMethodNotAvailableError(error) || readRpcRequestDisposition(error) === 'notSent';
+/** Nothing was written when the Session has no running host, or when the request didn't leave. */
+function publicationFailure(error: unknown) {
+  return failure(isRpcMethodNotAvailableError(error) ? 'session_not_running'
+    : readRpcRequestDisposition(error) === 'notSent' ? 'discussions_unavailable' : 'outcome_unknown');
 }
 
 function projectDiscussionActionFailure(error: unknown) {
@@ -735,7 +736,7 @@ export function createDiscussionActionDeps(options: Readonly<{
             }), publicationOptions));
           } catch (error) {
             if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
-            return failure(isUnservedPublication(error) ? 'discussions_unavailable' : 'outcome_unknown');
+            return publicationFailure(error);
           }
           if (!response.ok) return failure(response.error);
           value = response.value;
@@ -862,7 +863,7 @@ export function createDiscussionActionDeps(options: Readonly<{
             }), { ...publicationOptions, ...(taskThread ? { taskThread: { id: taskThread.id, anchor: taskThread.anchor } } : {}) }));
           } catch (error) {
             if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
-            return failure(isUnservedPublication(error) ? 'discussions_unavailable' : 'outcome_unknown');
+            return publicationFailure(error);
           }
           if (!response.ok) return failure(response.error);
           value = response.value;

@@ -1,6 +1,6 @@
 import { type SessionSpawnNewIncompatibleTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol';
-import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionInitialAccessEnvelopeHostError } from '@/api/session/sessionCreationInitialAccess';
@@ -57,19 +57,27 @@ export function projectMachineReachSpawnRefusal(error: unknown) {
   return { ok: false as const, errorCode: code, error: code, ...(details === undefined ? {} : { details }), effectAttempted: false as const };
 }
 
+/** Home answered for the computer: it is offline and received nothing. */
+export function isMachineOfflineRpcRefusal(error: unknown): boolean {
+  const code = readRpcErrorCode(error);
+  const details = error instanceof Error && 'details' in error ? error.details : undefined;
+  return code === 'machine_offline'
+    || code === 'target_unavailable' && MachineAvailabilityDiagnosticV1Schema.safeParse(details).data?.reason === 'machine_offline';
+}
+
 export function projectRequesterSessionSpawnDispatchFailure(error: unknown, signal?: AbortSignal): ActionExecuteFailure {
   const failureCause = projectActionFailureCauseV1(error, 'session.requester_dispatch');
-  const rpcCode = readRpcErrorCode(error);
   const details = error instanceof Error && 'details' in error ? error.details : undefined;
   const availability = MachineAvailabilityDiagnosticV1Schema.safeParse(details);
-  if (!signal?.aborted && (rpcCode === 'machine_offline'
-    || rpcCode === 'target_unavailable' && availability.data?.reason === 'machine_offline')) {
+  if (!signal?.aborted && isMachineOfflineRpcRefusal(error)) {
     return { ok: false, errorCode: 'machine_offline', error: 'machine_offline',
       failureCause: { ...failureCause, errorCode: 'machine_offline' },
       ...(availability.success ? { details: availability.data } : {}),
       ...(error instanceof Error && 'effectAttempted' in error && error.effectAttempted === false
         ? { effectAttempted: false } : {}) };
   }
-  const errorCode = signal?.aborted ? 'cancelled' : 'target_unavailable';
+  // The computer went away after it had the request: the Session may have started there.
+  const errorCode = signal?.aborted ? 'cancelled'
+    : isActionOutcomeUnknownErrorCodeV1(readRpcErrorCode(error)) ? 'outcome_unknown' : 'target_unavailable';
   return { ok: false, errorCode, error: errorCode, failureCause };
 }

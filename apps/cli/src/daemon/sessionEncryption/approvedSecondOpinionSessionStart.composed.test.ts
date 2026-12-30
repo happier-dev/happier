@@ -31,8 +31,12 @@ afterEach(async () => {
 
 it.each([
   { choice: 'Code', failure: null }, { choice: 'Code', failure: null, computer: 'other' }, { choice: 'Claude Preset', failure: null }, { choice: 'named model', failure: null },
+  // A colleague's computer takes no reviewer yet. It says so before it looks for the Agent or installs it.
+  { choice: 'Code', failure: 'install_needed', computer: 'colleague' },
   { choice: 'Code', failure: 'offline' }, { choice: 'Code', failure: 'home_birth' },
-] satisfies { choice: string; failure: string | null; computer?: 'other' }[])('replays an Agent approval into the installed $choice reviewer (failure: $failure, computer: $computer)', async ({ choice, failure, computer }) => {
+  // Off before anything was sent there, and gone after it had started the reviewer.
+  { choice: 'Code', failure: 'computer_off', computer: 'other' }, { choice: 'Code', failure: 'start_answer_lost', computer: 'other' },
+] satisfies { choice: string; failure: string | null; computer?: 'other' | 'colleague' }[])('replays an Agent approval into the installed $choice reviewer (failure: $failure, computer: $computer)', async ({ choice, failure, computer }) => {
   const { DiscussionMessageV1Schema } = await import('@happier-dev/protocol/discussions');
   const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
   const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
@@ -69,17 +73,18 @@ it.each([
   const serverId = home;
   const url = channel.serverUrl;
   const sourceMachine = 'source-machine';
-  const targetMachine = computer === 'other' ? 'other-machine' : sourceMachine;
-  const targetInstallation = computer === 'other' ? 'other-installation' : 'source-installation';
+  const targetMachine = computer ? 'other-machine' : sourceMachine;
+  const targetInstallation = computer ? 'other-installation' : 'source-installation';
   const sourceSession = 'cmv3sourceopinion';
   const reviewerSession = 'reviewer-session';
   const slot = 'reviewed-slot';
   const accountId = 'bob';
   const tokenBody = Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url');
   const credentials = { token: `fixture.${tokenBody}.signature`, encryption: null };
-  const installedCredentials = credentials;
+  const installedAccountId = computer === 'colleague' ? 'owner' : accountId;
+  const installedCredentials = { ...credentials, token: `fixture.${Buffer.from(JSON.stringify({ sub: installedAccountId })).toString('base64url')}.signature` };
   const sourceKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(computer === 'other' ? 53 : 52));
+  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(computer ? 53 : 52));
   const installation = { version: 1 as const, installationId: targetInstallation, createdAt: 1,
     publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
   const sourceInstallation = { version: 1 as const, installationId: 'source-installation', createdAt: 1,
@@ -137,8 +142,8 @@ it.each([
   let releaseSource: (() => Promise<void>) | undefined;
   try {
     const currentness = { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
-    const target = { actorAccountId: accountId, custodianAccountId: accountId, machineId: targetMachine,
-      installationId: installation.installationId, role: 'manage', encryptionMode: 'plain' } as const;
+    const target = { actorAccountId: accountId, custodianAccountId: installedAccountId, machineId: targetMachine,
+      installationId: installation.installationId, role: computer === 'colleague' ? 'use' : 'manage', encryptionMode: 'plain' } as const;
     const machine = { ...createAvailableSessionSpawnMachineSnapshot(targetMachine), kind: 'persistent', active: true, activeAt: Date.now(), installationId: installation.installationId,
       storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
       access: { custodian: { accountId: target.custodianAccountId, displayName: 'Installed owner' }, role: target.role,
@@ -197,21 +202,22 @@ it.each([
     });
     receiver.registerHandler(RPC_METHODS.CAPABILITIES_DETECT, (request: { requests: { id: string }[] }) => ({
       protocolVersion: 1, results: Object.fromEntries(request.requests.map(({ id }) => [id, { ok: true, checkedAt: 1, data: {
-        installed: true, version: null, latestVersion: null, update: { supported: false, command: null },
+        installed: failure !== 'install_needed', version: null, latestVersion: null, update: { supported: false, command: null },
         signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
-        install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
+        install: { available: failure === 'install_needed', mode: failure === 'install_needed' ? 'managed' : 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
       } }])),
     }));
     registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: receiver,
       directoryPreflightAdmission: createFilesystemEffectAdmission({
         readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
         resolveHomeServerIdentityId: async () => home,
-        resolveHostIdentity: async () => ({ machineId: targetMachine, installationId: installation.installationId, custodianAccountId: accountId }),
+        resolveHostIdentity: async () => ({ machineId: targetMachine, installationId: installation.installationId, custodianAccountId: installedAccountId }),
         resolveSessionRequester: async () => null,
         executeNativeRpc: async () => { throw new Error('This computer does not separate its Agents'); },
       }) });
     const preflight = RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
     const paths: string[] = [];
+    const creationIds: unknown[] = [];
     const methods: string[] = [];
     let bornSession: Record<string, unknown> | undefined;
     let accessKey: { data: unknown } | null = null;
@@ -225,6 +231,7 @@ it.each([
       sharing: { enabled: true, session: { enabled: true } } },
       capabilities: { serverIdentity: { serverIdentityId: home }, encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } };
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(features), { status: 200 })));
+    let interrupted = failure === 'computer_off' || failure === 'start_answer_lost';
     const artifacts = new Map<string, { id: string } & Record<string, unknown>>();
     const respond = async (method: string, rawUrl: string, body: unknown) => {
       const path = new URL(rawUrl).pathname;
@@ -308,6 +315,7 @@ it.each([
           ...latest, discussionId: 'created-opinion', content: first.content, mentionedAccountIds: [],
         });
         messages.push(message);
+        creationIds.push(Reflect.get(body, 'creationLocalId'));
         discussion = { id: 'created-opinion', ownerAccountId: accountId, encryptionMode: 'plain', anchor: Reflect.get(body, 'anchor') ?? null,
           access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId: Reflect.get(body, 'creationLocalId'),
           titleContent: Reflect.get(body, 'titleContent'), latestMessage: latest, messageSeq: 1,
@@ -353,6 +361,9 @@ it.each([
             modelId: null, connectedServices: null } } });
           return;
         }
+        const offline = { ok: false, error: 'Machine offline', errorCode: 'target_unavailable', effectAttempted: false,
+          machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } };
+        if (interrupted && failure === 'computer_off' && payload.method.startsWith(`${targetMachine}:`)) { ack(offline); return; }
         const readMethod = RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE;
         if (payload.method === `${targetMachine}:${readMethod}`) {
           void runWithServerHttpBaseUrl(url, () => receiver.invokeLocal(readMethod, payload.params))
@@ -365,8 +376,7 @@ it.each([
           return;
         }
         if (failure === 'offline' && payload.method === `${targetMachine}:${RPC_METHODS.SESSION_SPAWN_NEW}`) {
-          ack({ ok: false, error: 'Machine offline', errorCode: 'target_unavailable', effectAttempted: false,
-            machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+          ack(offline);
           return;
         }
         const { method, params, externalActionExecution, originalActionEnvelope } = payload;
@@ -374,7 +384,9 @@ it.each([
         void receiving.run(true, () => runWithServerHttpBaseUrl(url, () => receiver.handleRequest({ method, params, requestId, callerAuthority: 'account_automation', sessionActionOrigin: externalActionExecution.authorization.binding.sessionActionOrigin,
           originalActionEnvelope, callerInputAuthorization: externalActionExecution.authorization, machineAdmission: target,
           workspaceSyncSourceExecution: { method, params, requestId, originalActionEnvelope, externalActionExecution },
-        }, undefined, 'authenticated_home_socket'))).then(result => { receiverResults.push(result); ack({ ok: true, result }); }, () => {
+        }, undefined, 'authenticated_home_socket'))).then(result => { receiverResults.push(result);
+          ack(interrupted && failure === 'start_answer_lost' && method.endsWith(RPC_METHODS.SESSION_SPAWN_NEW)
+            ? { ok: false, error: 'RPC target disconnected after request submission', errorCode: 'outcome_unknown' } : { ok: true, result }); }, () => {
           ack({ ok: false, error: 'Unexpected fixture receiver rejection' });
         });
       }));
@@ -451,11 +463,35 @@ it.each([
         artifactId, callerAuthority: 'present_user', currentAccount: { accountId, serverId, serverIdentityId: home },
       });
       const result = await replay();
+      if (interrupted) {
+        expect(launchRequests).toHaveLength(failure === 'computer_off' ? 0 : 1);
+        expect(result).toMatchObject({ ok: true, result: failure === 'computer_off'
+          ? { status: 'failed', execution: { errorCode: 'machine_offline', details: { failure: { details: { machineId: targetMachine } } } } }
+          : { status: 'outcome_unknown', execution: { errorCode: 'outcome_unknown' } } });
+        // The computer is back and the Agent asks again with the ids it kept.
+        interrupted = false;
+        const again = ExternalActionRequestEnvelopeSchema.parse({ ...envelope, requestId: 'asked-again' });
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, token: 'opinion-root-again', binding: { ...root.binding,
+          requestId: again.requestId, sessionActionOrigin: { ...root.binding.sessionActionOrigin, requestId: again.requestId },
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(again) } });
+        const askedAgain = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: { ...request.executionOriginV1, requestId: again.requestId,
+          externalActionExecutionAuthorization: authorization, originalActionEnvelope: again } });
+        const { artifactId: againId } = await store.approvalsCreate({ request: askedAgain, serverId });
+        await store.approvalsUpdate({ artifactId: againId, serverId, request: { ...askedAgain, status: 'approved',
+          updatedAtMs: 2, decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user', decidingAccountId: accountId } } });
+        expect(await executor.replayApprovedApprovalRequest({ artifactId: againId, callerAuthority: 'present_user',
+          currentAccount: { accountId, serverId, serverIdentityId: home } })).toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(launchRequests).toHaveLength(1);
+        expect(new Set(creationIds)).toEqual(new Set(['opinion-create']));
+        expect(messages.filter(message => message.localId === 'opinion-question')).toHaveLength(1);
+        return null;
+      }
       if (!failure && result.ok && Reflect.get(Object(result.result), 'status') === 'executed') {
         expect(await replay()).toMatchObject({ ok: true, result: { status: 'executed' } });
       }
       return result;
     });
+    if (!result) return;
     const outcome = result.ok && result.result && typeof result.result === 'object'
       ? { status: Reflect.get(result.result, 'status'), execution: Reflect.get(result.result, 'execution'),
         action: Reflect.get(result.result, 'actionExecutionStatus'), keys: Object.keys(result.result) } : result;
@@ -469,6 +505,11 @@ it.each([
       expect(outcome, failureContext).toMatchObject({ status: 'failed', execution: {
         errorCode: 'permission_denied', failureCause: { phase: 'session.spawn_new', errorCode: 'invalid_token', httpStatus: 401 },
       } });
+      return;
+    }
+    if (failure === 'install_needed') {
+      expect(outcome, failureContext).toMatchObject({ status: 'failed', execution: { errorCode: 'target_unavailable', details: { stage: 'invite' } } });
+      expect({ launchRequests, localMethods }).toEqual({ launchRequests: [], localMethods: [] });
       return;
     }
     if (failure === 'offline') {
