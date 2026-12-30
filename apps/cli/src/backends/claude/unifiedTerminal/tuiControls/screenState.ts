@@ -94,7 +94,8 @@ export type ClaudeScreenState = Readonly<{
    * PASSIVE tasks footer (`⏺ main … ↑/↓ to select · Enter to view` + unfocused `◯` rows) below a
    * fully interactive composer (live 2026-06-12 14:00 incident cmq9x64qc — steering starved
    * `selection_list` for the whole background-agent wait). Typing on that screen drives the
-   * composer, so it must stay steerable.
+   * composer, so it must stay steerable. This also covers a clipped foreground choice that
+   * still owns input but has no corresponding app dialog.
    */
   selectionListVisible: boolean;
   /**
@@ -185,7 +186,7 @@ const USAGE_LIMIT_WAIT_FOOTER = /(?:^|\n)[^\S\n]*continuing automatically[^\n]*\
 // Rewind is a sparse message selector: `(current)` can be the only visible focused row.
 const REWIND_SELECTION = /(?:^|\n)[^\S\n]*rewind[^\S\n]*\n[\s\S]*\brestore the code and\/or conversation to the point before[\s\S]*(?:^|\n)[^\S\n]*[>›❯][^\S\n]+[^\n]+[\s\S]*\benter to continue[^\n]*\besc to cancel[^\n]*\s*$/iu;
 const EFFORT_CHANGE_DIALOG_TARGET = /switching to\s+([a-z]+)\s+means the full history/i;
-const PERMISSION_PROMPT = /do you want to proceed\?/i;
+const PERMISSION_PROMPT = /^do you want to proceed\?$/i;
 // Legacy wording plus the real 2.1.170 `/permissions` editor tab row
 // ("Permissions  Recently denied  Allow  Ask  Deny  Workspace"). The "Recently denied" + "Deny" tab
 // pair is unique to the editor and never appears together in normal output.
@@ -713,18 +714,19 @@ function readNumberedSelectionBlocks(lines: readonly string[]): SelectionBlock[]
       && followingRows.filter((line) => line.trim()).join('\n').trim() === '>'
       && heading.slice(0, -1).some((line, index) => LEGACY_MODEL_CACHE_STATUS.startsWith(line)
         && matchesClaudeRenderedLines(heading.slice(index, -1), LEGACY_MODEL_CACHE_STATUS));
-    // Older Claude can show a permission prompt with no focus glyph. It blocks other menus
-    // but does not provide enough evidence for the generic chooser to answer it.
-    const focuslessPermission = focused.length === 0
-      && PERMISSION_PROMPT.test(heading.at(-1) ?? '')
+    // Older Claude can show a clipped permission or trust menu without a focus glyph.
+    // The title and choices establish ownership but do not expose an answer.
+    const focuslessPrompt = focused.length === 0
+      && (PERMISSION_PROMPT.test(heading.at(-1) ?? '') || TRUST_FOLDER_PROMPT.test(heading.join('\n')))
+      && block[0]!.number === 1
       && /^yes\b/iu.test(block[0]!.label)
-      && /^no\b/iu.test(block.at(-1)!.label);
-    if (focused.length === 0 && !legacyPrompt && !focuslessPermission) continue;
+      && (block.length === 1 || /^no\b/iu.test(block.at(-1)!.label));
+    if (focused.length === 0 && !legacyPrompt && !focuslessPrompt) continue;
     candidates.push({
       end: legacyPrompt ? end + 1 + followingRows.findIndex((line) => line.trim() === '>') : end,
       heading,
       focusedIndex: focused.length === 1 ? focused[0]!.index : null,
-      hasValidOptions: !focuslessPermission && focused.length <= 1 && block.length <= 9
+      hasValidOptions: !focuslessPrompt && focused.length <= 1 && block.length <= 9
         && block.every((option, index) => option.number === index + 1) && hasValidSelectionLabels(block)
         && (!legacyPrompt || (block.length === 2
           && CLAUDE_SWITCH_MODEL_LABELS.confirm.test(block[0]!.label)
@@ -785,13 +787,17 @@ function readFocusedSelectionBlocks(lines: readonly string[]): SelectionBlock[] 
     // Claude 2.1.274's effort nudge has no footer. Its indented options hide the composer.
     // A clipped trust chooser can also lose its footer, with focus at any column.
     const newerPrompt = below.some((row) => FOCUSED_SELECTION_LINE.test(row) || COMPOSER_LINE.test(row));
+    const heading = readMenuHeading(lines, start);
+    const clippedTrust = options.length === 1
+      && Object.values(CLAUDE_WORKSPACE_TRUST_LABELS).some((matcher) => matcher.test(options[0]!.label))
+      && TRUST_FOLDER_PROMPT.test(heading.join('\n'));
     const footerless = !newerPrompt && (
-      isWorkspaceTrustSelection(options) || (glyphColumn > 0 && !block.some((row) => /[│|]/u.test(row)))
+      clippedTrust || isWorkspaceTrustSelection(options) || (glyphColumn > 0 && !block.some((row) => /[│|]/u.test(row)))
     );
     if (!SELECTION_CONFIRM_HINT.test(below.find((row) => row.trim()) ?? '') && !footerless) continue;
     candidates.push({
       end, focusedIndex,
-      heading: readMenuHeading(lines, start),
+      heading,
       hasValidOptions: block.length >= 2 && block.length <= 9 && hasValidSelectionLabels(options),
       presentation: { kind: 'focused', options },
     });
@@ -899,11 +905,16 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   const resumeChoiceDialogVisible = resumeChoiceDialogOptions.length > 0;
   const safeguardPauseDialogOptions = resolveSafeguardPauseDialogOptions(titleText, options);
   const safeguardPauseDialogVisible = safeguardPauseDialogOptions.length > 0;
-  const trustFolderPromptVisible = TRUST_FOLDER_PROMPT.test(selectionTail)
+  const trustHeading = selection?.heading ?? (
+    !composerOwnsInput && choices.length === 0 && !rewindSelectionVisible
+      ? readMenuHeading(selectionLines, selectionLines.length)
+      : []
+  );
+  const trustFolderPromptVisible = TRUST_FOLDER_PROMPT.test(trustHeading.join('\n'))
     || isWorkspaceTrustSelection(visibleDialogSelection?.options ?? [])
     || (visibleDialogSelection === null && isClippedWorkspaceTrustSelection(selectionTail));
   const permissionPromptVisible = !trustFolderPromptVisible
-    && (PERMISSION_PROMPT.test(text) || parseClaudeNativePermissionScreen(text) !== null);
+    && (PERMISSION_PROMPT.test(selection?.heading.at(-1) ?? '') || parseClaudeNativePermissionScreen(text) !== null);
   const permissionEditorOpen = PERMISSION_EDITOR.test(text) || PERMISSION_EDITOR_HEADER.test(text);
   const queuedMessageBannerVisible = QUEUED_MESSAGE_BANNER.test(text);
   const generating = ESC_TO_INTERRUPT.test(text) || GENERATING_SPINNER_LINE.test(text) || queuedMessageBannerVisible;
@@ -962,6 +973,10 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     || trustFolderPromptVisible
     || permissionPromptVisible
     || permissionEditorOpen;
+  const selectionListVisible = rewindSelectionVisible
+    || (selection !== undefined && !anyDialog)
+    || SELECTION_CURSOR_ROW.test(text)
+    || (SELECTION_LIST_HINT.test(text) && !hasComposer);
 
   const modeMarker = resolveModeMarker(currentFooter);
   const latestEffort = resolveLatestEffortConfirmation(text);
@@ -969,7 +984,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   const inputBoxInteractive =
     !generating
     && !anyDialog
-    && selection === undefined
+    && !selectionListVisible
     && (hasComposer || WORK_PROMPT.test(tailLines(text, 10)) || (modeMarker !== null && modeMarker !== 'default'));
 
   return {
@@ -998,7 +1013,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     keptEffortNoticeCount: Array.from(text.matchAll(EFFORT_KEPT_NOTICE)).length,
     queuedMessageBannerVisible,
     userDraftPresent,
-    selectionListVisible: rewindSelectionVisible || SELECTION_CURSOR_ROW.test(text) || (SELECTION_LIST_HINT.test(text) && !hasComposer),
+    selectionListVisible,
     composerContent,
     shellComposerContent: anyDialog ? null : composerState.shellContent,
     composerCursorRelation: composerState.cursorRelation,
