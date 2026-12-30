@@ -7,6 +7,7 @@ import type { SessionSubagent } from './subagentTypes.js';
 import { NativeSubagentControlCapabilitiesV1Schema } from '@happier-dev/protocol/sessions/subagents';
 import { isAsyncSubAgentLaunchToolResult, isGenericSubAgentToolName, isStoppedSubAgentToolResult, readSubAgentToolResultRecord, readSubAgentToolResultStatus, readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
 import { resolvePendingPermissionRouteForSubAgentTool } from './resolvePendingPermissionRouteForSubAgentTool.js';
+import { readNativeSubagentType } from '../../tools/readNativeSubagentType.js';
 
 function readNonEmptyString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -96,6 +97,8 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
         const updatedAtMs = readToolCallObservedAtMs(toolMessage);
         const finishedAtMs = readToolCallFinishedAtMs(toolMessage);
         const model = toolMessage.tool.subagentModelId ?? readSubAgentResultModel(toolMessage);
+        const agentType = readNativeSubagentType(toolMessage.tool.input);
+        const subtitle = [model, agentType].filter(Boolean).join(' · ');
         const status = deriveSubAgentStatus(toolMessage);
         const control = toolId && status === 'running'
             ? NativeSubagentControlCapabilitiesV1Schema.safeParse(
@@ -110,7 +113,7 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
             status,
             display: {
                 title: readSubAgentDisplayTitle(toolMessage),
-                ...(model ? { subtitle: model } : {}),
+                ...(subtitle ? { subtitle } : {}),
                 ...(providerLabel ? { providerLabel } : {}),
             },
             transcript: {

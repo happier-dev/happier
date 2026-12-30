@@ -3157,6 +3157,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const childToolId = capturedFrames ? 'toolu_xlqgs6wqs5' : 'toolu_child_probe';
       const nativeChildId = capturedFrames ? 'a56f6802a7c402e56' : 'a80c425719111141d';
       const model = mode === 'completed-result' ? 'claude-haiku-5-5' : 'claude-haiku-4-5-20251001';
+      const agentType = 'general-purpose';
+      const observedSubtitle = `${model} · ${agentType}`;
       const operations = createClaudeAgentSdkProviderOperations({
         ctx, directory: cwd, launchEnv, permissionMode: 'default',
         happierSessionId: sessionId, publishTranscriptMessages: true,
@@ -3218,7 +3220,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         await exec.emit(capturedFrames?.[0] ?? { type: 'assistant', uuid: 'lead-tool-row', session_id: nativeSessionId,
           message: { id: 'lead-turn', role: 'assistant', model: 'claude-sonnet-4-6', content: [{
             type: 'tool_use', id: childToolId, name: 'Agent',
-            input: { subagent_type: 'general-purpose', model: 'haiku', run_in_background: mode === 'background' },
+            input: { subagent_type: agentType, model: 'haiku', run_in_background: mode === 'background' },
           }] } });
         await exec.emit(capturedFrames?.[1] ?? { type: 'system', subtype: 'task_started', task_id: nativeChildId,
           tool_use_id: childToolId, task_type: 'local_agent', session_id: nativeSessionId });
@@ -3231,7 +3233,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         }
         const launched = await readChild();
         expect(launched?.status).toBe('running');
-        expect(launched?.display.subtitle).toBeUndefined();
+        expect(launched?.display.subtitle).toBe(agentType);
 
         // Claude Code 2.1.358 emitted a tool-only assistant before the foreground child finished.
         // The short foreground run exposed the assistant record only in the native child journal.
@@ -3252,7 +3254,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
                 { type: 'tool_use', id: 'toolu_child_read', name: 'Read', input: { file_path: 'probe.txt' } },
               ] },
           });
-          expect(await readChild()).toMatchObject({ status: 'running', display: { subtitle: model } });
+          expect(await readChild()).toMatchObject({ status: 'running', display: { subtitle: observedSubtitle } });
           expect(readChildTool()?.tool).toMatchObject({ state: 'running', completedAt: null });
           expect(JSON.stringify(readChildTool()?.tool.result ?? null)).not.toContain('Async agent launched');
           expect(readChildTool()?.children).toContainEqual(expect.objectContaining({ kind: 'agent-text', text: 'I am checking the source.' }));
@@ -3271,18 +3273,18 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           tool_use_id: childToolId, summary: 'Child result.', uuid: 'child-complete', session_id: nativeSessionId });
         if (capturedFrames) {
           await vi.waitFor(async () => expect(await readChild()).toMatchObject({ status: 'succeeded' }));
-          expect((await readChild())?.display.subtitle).toBeUndefined();
+          expect((await readChild())?.display.subtitle).toBe(agentType);
           await exec.emit(capturedFrames[3]);
           await vi.waitFor(() => expect(observedModelEvidence).toEqual({
             sidechainId: childToolId, text: '', sidechainAssistantModelId: model,
           }));
         }
-        await vi.waitFor(async () => expect(await readChild()).toMatchObject({ status: 'succeeded', display: { subtitle: model } }));
+        await vi.waitFor(async () => expect(await readChild()).toMatchObject({ status: 'succeeded', display: { subtitle: observedSubtitle } }));
         expect(readChildTool()?.tool).toMatchObject({ state: 'completed' });
         if (mode !== 'completed-result') expect(readChildTool()?.tool.result).toBe('Child result.');
         const reopened = reducer(createReducer(), [...stored.values()]).messages;
         expect(deriveSubAgentSidechainSubagents({ messages: reopened })[0])
-          .toMatchObject({ status: 'succeeded', display: { subtitle: model } });
+          .toMatchObject({ status: 'succeeded', display: { subtitle: observedSubtitle } });
         expect(reopened).toContainEqual(expect.objectContaining({
           kind: 'tool-call', tool: expect.objectContaining({ id: childToolId, state: 'completed' }),
         }));
