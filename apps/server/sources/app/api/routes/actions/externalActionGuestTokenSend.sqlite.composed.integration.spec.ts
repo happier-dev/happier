@@ -563,18 +563,19 @@ it.each([
                         } finally {
                             await sdk.close();
                         }
-                        await withCliApiToken(await protectedCredential(), async () => {
+                        const cliStatusCredential = await protectedCredential();
+                        const readCliStatus = () => withCliApiToken(cliStatusCredential, async () => {
                             const credentials = await readStoredCredentials();
                             if (!credentials) throw new Error('The CLI did not read its API token');
                             const tokenCli = createCliActionExecutorFromCredentials({ credentials,
                                 serverId: server.homeId, serverIdentityId: server.homeId, serverApiUrl: server.baseUrl });
-                            const status = await tokenCli.execute(SESSION_STATUS_GET_ACTION_ID_V1, {
+                            return tokenCli.execute(SESSION_STATUS_GET_ACTION_ID_V1, {
                                 sessionId: sharedSession, includeAcceptedWorkspace: true,
                             }, { surface: 'cli' });
-                            expect.soft(status).toMatchObject({ ok: true, result: { ok: true,
-                                session: { id: sharedSession }, projectContextSource: { kind: 'unavailable' },
-                            } });
                         });
+                        expect.soft(await readCliStatus()).toMatchObject({ ok: true, result: { ok: true,
+                            session: { id: sharedSession }, projectContextSource: { kind: 'unavailable' },
+                        } });
                         const statusTokenId = randomUUID();
                         const statusToken = await auth.createApiToken({ accountId: guest.id, tokenId: statusTokenId,
                             label: await prepareCurrentE2eeAccountApiTokenLabel(guest.id, statusTokenId, 'Status proof fixture') });
@@ -594,6 +595,12 @@ it.each([
                         const sessionDetailPath = (sessionId: string) => `/v2/sessions/${sessionId}?accessProjectionVersion=1`;
                         expect.soft((await signedStatusRead('GET', sessionDetailPath(sharedSession))).status).toBe(200);
                         expect.soft((await signedStatusRead('GET', sessionDetailPath(wrongSession))).status).toBeGreaterThanOrEqual(400);
+                        const turnsPath = `/v1/sessions/${sharedSession}/turns`;
+                        const exactTurns = await signedStatusRead('GET', `${turnsPath}?turnIds=${encodeURIComponent(turnId)}`);
+                        expect.soft(exactTurns.status).toBe(200);
+                        expect.soft(await exactTurns.json()).toMatchObject({ sessionId: sharedSession, turns: [{ turnId }] });
+                        const unfilteredTurns = await signedStatusRead('GET', turnsPath);
+                        expect.soft(unfilteredTurns.status).toBe(401);
                         const projectPath = PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/list';
                         const projectList = { kinds: ['workspace-ref'], serverId: server.homeId };
                         expect.soft((await post(projectPath, credentials.token, projectList)).status).toBe(200);
@@ -791,6 +798,7 @@ it.each([
                         const next = await prepare(replyAction, replyToken, input, 'exact');
                         expect(await inTx(tx => removeMachineAccessGrantInTx(tx, access)))
                             .toMatchObject({ kind: 'removed', effectiveAccess: 'none' });
+                        expect.soft(await readCliStatus()).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
                         const withdrawn = await post(next.path, next.token, next.body);
                         expect(withdrawn.status).toBeGreaterThanOrEqual(400);
                         expect(accepted).toEqual(['protected-ask', 'sdk-protected-ask', 'cli-protected-ask']);
