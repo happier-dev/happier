@@ -115,7 +115,8 @@ import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deploymen
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
 import { WorkspaceSyncSourceExecutionV1Schema, type WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
 import type { AdmittedDeploymentArchiveChildForHost } from '@/api/deploymentChildExecutionAuthorization';
-import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { readMachineIrohEndpointAuthorityV1, readMachineSessionStartProvenanceProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { projectSessionStartProvenanceForMachineVersionV1, SessionStartProvenanceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 
 export function executionRunAuthorityCeiling(opts?: Pick<ActionExecutorContext, 'authority'>): Readonly<{
@@ -565,6 +566,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
     installationXWingKeySignature: raw?.installationXWingKeySignature,
     installationKeySelfBindingV1: raw?.installationKeySelfBindingV1,
     machineRpcAuthorization: requesterHeaders?.ok ? requesterHeaders.machineRpcAuthorization : undefined,
+    operationProtocolCapabilities: raw?.operationProtocolCapabilities,
     endpoint: readMachineIrohEndpointAuthorityV1({ capabilities: raw?.operationProtocolCapabilities,
       revision: raw?.operationProtocolCapabilitiesRevision }) };
 }
@@ -976,9 +978,20 @@ export async function callExactMachineRpc(call: Readonly<{
       // class and content authority have been admitted. Keep that check with
       // the transport owner rather than asking callers to read the row twice.
       let request = params.prepareRequest ? params.prepareRequest() : params.request;
-      if ((!externalAction || accountRpc) && isRawSessionSpawnRpcMethodV1(params.method)
+      if (isRawSessionSpawnRpcMethodV1(params.method)
         && request && typeof request === 'object' && !Array.isArray(request)) {
-        request = proveMachineRpcAccountRequestV1({ machineId, method: params.method }, request, resolveAccountProofKeys(params.credentials));
+        let spawnRequest = request;
+        if ('startProvenance' in request && request.startProvenance !== undefined) {
+          const provenance = SessionStartProvenanceV1Schema.safeParse(request.startProvenance);
+          if (provenance.success && provenance.data.profileRevision !== undefined) {
+            const version = readMachineSessionStartProvenanceProtocolVersionV1(machineTarget.operationProtocolCapabilities);
+            const startProvenance = projectSessionStartProvenanceForMachineVersionV1(provenance.data, version ?? 1);
+            spawnRequest = { ...request, startProvenance };
+          }
+        }
+        request = !externalAction || accountRpc
+          ? proveMachineRpcAccountRequestV1({ machineId, method: params.method }, spawnRequest, resolveAccountProofKeys(params.credentials))
+          : spawnRequest;
       }
       if (request && typeof request === 'object' && 'kind' in request
         && (request.kind === 'requester_session_bootstrap_v1' || request.kind === 'requester_session_handoff_bootstrap_v1'

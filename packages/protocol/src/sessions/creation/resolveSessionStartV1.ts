@@ -22,6 +22,7 @@ import type { LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
 import type { ManagedConnectedServiceDefaultV1, ManagedSessionPlacementV1 } from '../../teams/managedSessionDefaultsV1.js';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '../../projects/projectSessionDefaultsSelectionV1.js';
 import type { SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
+import { readLaunchProfileRevisionV1 } from '../../profiles/launchProfileRevisionV1.js';
 import { isLaunchProfileV2, type AiLaunchProfile } from '../../profiles/read.js';
 import { getProfileDefaultBackendTarget, isProfileCompatibleWithBackendTarget, type ProfileCompatibilitySummary } from '../../profiles/profileCompatibility.js';
 import { resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfileCheckoutPreferenceV1 } from '../../profiles/launchPreferencesV1.js';
@@ -52,7 +53,8 @@ export type SessionStartRowV1 = Setup & Readonly<{
   checkout?: LaunchProfileCheckoutPreferenceV1;
 }>;
 
-type SessionStartPresetV1 = SessionStartRowV1 & ProfileCompatibilitySummary & Readonly<{
+type SessionStartPresetV1 = SessionStartRowV1 & ProfileCompatibilitySummary
+  & Partial<Pick<AiLaunchProfile, 'updatedAt' | 'profileRecordRevision' | 'revision'>> & Readonly<{
   id: string;
   legacyPermissionMode?: AgentPermissionIntentV1;
   retainedAttachmentsPending?: true;
@@ -67,6 +69,9 @@ export function projectSessionStartPresetV1(profile: AiLaunchProfile): SessionSt
   const target = getProfileDefaultBackendTarget(profile);
   return {
     id: profile.id,
+    updatedAt: profile.updatedAt,
+    profileRecordRevision: profile.profileRecordRevision,
+    revision: profile.revision,
     retainedAttachmentsPending,
     isBuiltIn: profile.isBuiltIn,
     compatibilityByTargetKey: profile.compatibilityByTargetKey,
@@ -351,8 +356,11 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
         : source === 'preset' ? input.presetSource ?? source : source;
     const submittedSource = (field: keyof SessionStartComposerSourcesV1, source: SessionStartProvenanceV1['target']) =>
       source === 'composer' ? input.composerSources?.[field] ?? source : source;
+    const profileRevision = preset?.id && preset.updatedAt !== undefined
+      ? readLaunchProfileRevisionV1({ ...preset, updatedAt: preset.updatedAt }) : undefined;
     const provenance: SessionStartProvenanceV1 = {
-      ...(preset ? { profileId: preset.id } : {}),
+      ...(preset?.id ? { profileId: preset.id } : {}),
+      ...(profileRevision ? { profileRevision } : {}),
       target: submittedSource('target', (active.agentTarget.value ? startSource(active.agentTarget.source) : undefined) ?? 'account'),
       model: submittedSource('model', active.model.value === undefined && account.modelSelection !== undefined
         ? 'account' : startSource(active.model.source)),

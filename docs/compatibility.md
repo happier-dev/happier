@@ -10325,6 +10325,7 @@ opening the recipe inside Account-owned Session metadata. Current writes still
 require the current directory and capability fields; malformed or missing known
 provenance remains invalid. The projection preserves creation retry meaning and
 does not discard the birth record to make the enclosing metadata readable.
+Session start provenance in development can retain the Preset revision used at birth, and Machine transports send that revision only with advertised `sessionStartProvenance` version 2 support.
 
 Session capability Actions in 0.3 development source keep the released
 `mcpSelectionV1` and `mcpSelectionRestartRequiredV1` shapes. The generic metadata

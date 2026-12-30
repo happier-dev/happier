@@ -194,6 +194,8 @@ import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMod
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { formatOfflineActionMachineMessage } from '@/api/machine/formatOfflineActionMachineMessage';
 import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
+import { readMachineSessionStartProvenanceProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { projectSessionStartProvenanceForMachineVersionV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { resolveOriginalAccountMachineTarget } from '@/api/machine/originalAccountTarget';
 import { REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { fetchAccountEncryptionCurrentness, fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -940,7 +942,7 @@ export const ExternalActionInstalledMachineUnavailableSchema = z.strictObject({
 type InstalledMachine = z.infer<typeof ExternalActionMachineBootstrapV1Schema>
   & Readonly<{ installationId: string; installationPublicKey?: string | null;  accessClass?: MachineAccessClassV1;
     installationXWingPublicKey?: string; installationXWingKeySignature?: string;
-    metadata?: unknown }>;
+    metadata?: unknown; operationProtocolCapabilities?: unknown }>;
 
 /** Fresh authenticated installation publication; offline is not revocation. */
 export async function readExternalActionInstalledMachineResult(input: Readonly<{
@@ -3440,6 +3442,14 @@ async function prepareOriginalAccountAction(
             ? { ...projected, requesterPolicy: { ...projected.requesterPolicy, approvalRequired: decided.approvalRequired,
               ...(decided.approvedAsk ? { approvedAsk: decided.approvedAsk } : {}) } } : projected;
         }
+        const defaults = invocation?.sessionCreationDefaults;
+        if (invocation && defaults?.startProvenance?.profileRevision) {
+          const version = readMachineSessionStartProvenanceProtocolVersionV1(installedPublication?.operationProtocolCapabilities);
+          const startProvenance = projectSessionStartProvenanceForMachineVersionV1(defaults.startProvenance, version ?? 1);
+          if (startProvenance !== defaults.startProvenance) {
+            invocation = { ...invocation, sessionCreationDefaults: { ...defaults, startProvenance } };
+          }
+        }
         const controllerCodecMaterial = (admittedPlainScopedDetachedRun ? undefined : controllerMaterial)
           ?? (restrictedDeploymentCarrier || encryptedRestrictedWorkflow ? transportMaterial
             : isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined);
@@ -5071,7 +5081,11 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
     // The controller already consumed the bound placement. Carry the requester's
     // captured launch defaults to the guest without its controller operand.
     const { managedPresetAcquisition: _preset, managedPresetControllerAccess: _controller, ...launchDefaults } = sessionCreationDefaults;
-    invocation = params.sessionCreationTag ? { ...origin, sessionCreationDefaults: launchDefaults } : origin;
+    // Creation custody identifies the enrolled installation but carries no capability publication.
+    const startProvenance = launchDefaults.startProvenance && projectSessionStartProvenanceForMachineVersionV1(
+      launchDefaults.startProvenance, 1,
+    );
+    invocation = params.sessionCreationTag ? { ...origin, sessionCreationDefaults: { ...launchDefaults, startProvenance } } : origin;
   }
   // The answer that this start already has goes with it; its new computer checks it at the Home.
   if (params.approvedAsk && params.sessionCreationTag && invocation) invocation = { ...invocation, requesterPolicy: {

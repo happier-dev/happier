@@ -47,6 +47,16 @@ const MachineSessionInputAdmissionCapabilitySchema = lazyZodSchema(() => {
   }));
 });
 
+const MachineSessionStartProvenanceCapabilitySchema = lazyZodSchema(() => {
+  const latest = 2;
+  return z.readonly(z.strictObject({
+    protocolVersions: projectMachineProtocolVersions(z.union([
+      MachineOperationProtocolVersionsV1Schema,
+      z.readonly(z.tuple([z.literal(1), z.literal(latest)])),
+    ]), latest),
+  }));
+});
+
 /**
  * Current transport identity published by the authenticated daemon through the
  * existing complete Machine projection. The projection's server-assigned
@@ -73,7 +83,7 @@ const MachineOperationProtocolCapabilitiesV1ObjectSchema = lazyZodSchema(() => z
     sessionSpawn: z.optional(MachineSessionSpawnProtocolCapabilityV1Schema),
     sessionHelperAccountLoans: z.optional(MachineOperationProtocolCapabilityV1Schema),
     sessionSpawnPlacementOrigin: z.optional(MachineOperationProtocolCapabilityV1Schema),
-    sessionStartProvenance: z.optional(MachineOperationProtocolCapabilityV1Schema),
+    sessionStartProvenance: z.optional(MachineSessionStartProvenanceCapabilitySchema),
     sessionSpawnAuthoringOrigin: z.optional(MachineOperationProtocolCapabilityV1Schema),
     pluginWebhookClaim: z.optional(MachineOperationProtocolCapabilityV1Schema),
     /** Exact parent-PAT plus installation-signed downstream request support. */
@@ -251,6 +261,12 @@ export function supportsMachineOperationProtocolCapabilityV1(
   return leaf !== undefined
     && 'protocolVersions' in leaf
     && leaf.protocolVersions[0] === 1;
+}
+
+/** The highest advertised start-provenance epoch this sender understands. */
+export function readMachineSessionStartProvenanceProtocolVersionV1(capabilities: unknown): 1 | 2 | undefined {
+  const parsed = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(capabilities);
+  return parsed.success ? parsed.data.sessionStartProvenance?.protocolVersions.at(-1) : undefined;
 }
 
 export function supportsMachineSessionSpawnProtocolVersionV1(

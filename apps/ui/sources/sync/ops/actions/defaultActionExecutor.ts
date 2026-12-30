@@ -275,7 +275,8 @@ import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/e
 import { searchDaemonMemory } from '@/sync/domains/memory/searchDaemonMemory';
 import type { MemoryWindowV1, MemoryWindowRequestV1 } from '@happier-dev/protocol/memory/memoryWindow';
 import { clearDaemonMemoryIndex } from '@/sync/domains/memory/clearDaemonMemoryIndex';
-import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionSpawnProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { projectSessionStartProvenanceForMachineVersionV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { readMachineSessionStartProvenanceProtocolVersionV1, supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionSpawnProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { AutonomousExchangeStatusV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { readSessionExchangeStatus } from '@/sync/api/session/sessionExchangeApi';
@@ -1504,11 +1505,13 @@ function deferActionPort<T>(create: () => T): () => T {
           && (confirmedContext.surface !== 'ui' || readHostReviewedParentV1(confirmedContext)
             || confirmedContext.presentUserConfirmation?.inputDigest || (confirmedContext.presentUserApproval && isSessionSpawnNewActionIdV1(confirmedContext.presentUserApproval.actionId)));
         const defaults = confirmedContext.sessionCreationDefaults;
+        const startProvenance = defaults?.startProvenance && projectSessionStartProvenanceForMachineVersionV1(
+          defaults.startProvenance, readMachineSessionStartProvenanceProtocolVersionV1(machine?.operationProtocolCapabilities),
+        );
         const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({ actionId: 'session.spawn_new',
           context: { ...confirmedContext, actionCaller: confirmedContext.actionCaller ?? { kind: 'host' },
-            ...(defaults?.startProvenance && !supportsMachineOperationProtocolCapabilityV1(
-              machine?.operationProtocolCapabilities, 'sessionStartProvenance',
-            ) ? { sessionCreationDefaults: { ...defaults, startProvenance: undefined } } : {}),
+            ...(defaults && startProvenance !== defaults.startProvenance
+              ? { sessionCreationDefaults: { ...defaults, startProvenance } } : {}),
           }, account: accountContext,
           target: { kind: 'machine', machineId: executionTarget.machineId },
         }) : null;
