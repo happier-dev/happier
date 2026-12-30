@@ -14,14 +14,19 @@ import { projectAcpCatalogForMachineInventory } from '@happier-dev/protocol/capa
 import type { CapabilitiesDetectRequest } from '@/capabilities/types';
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import type { AgentInstallJobOutcome } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import type { ActionCliExecutionDeps } from '../executeCommand';
 import { tryHandleAgentCliCommand } from './agentsArgv';
 import { handleActionsCommand } from '@/cli/commands/actions';
+import { handleAgentsCommand } from '@/cli/commands/agents';
 import { buildAgentBackendInventoryItems } from '@/session/actions/inventory/buildAgentBackendInventoryItems';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createCapabilitiesService } from '@/capabilities/service';
 import { createAcpAgentInventoryCapability } from '@/capabilities/registry/machineAgentsInventory';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
 
@@ -29,7 +34,7 @@ const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); process.exitCode = 0; await Promise.all(roots.splice(0).map(removeTempDir)); });
 
 describe('registry Agent CLI through the real registry and Action owners', () => {
-  async function fixture(approval = false, observeProgress = false) {
+  async function fixture(approval = false, observeProgress = false, outcome: AgentInstallJobOutcome = { kind: 'succeeded', version: '3579.7.0' }) {
     let catalog = AcpCatalogSettingsV1Schema.parse({ v: 2, backends: [] });
     let registryPayload: unknown = ACP_REGISTRY_V1_FIXTURE;
     function renameRegistryAgents(name: string, ids: readonly string[]) {
@@ -108,13 +113,25 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
         installReads.push(request);
         const done = !observeProgress || installReads.length > 1;
         return { ok: true, events: [], steps: [], progress: [], nextCursor: 0, done,
-          outcome: done ? { kind: 'succeeded', version: '3579.7.0' } : null };
+          outcome: done ? outcome : null };
       },
     });
     const createExecutorFn = vi.fn(async () => ({ ...executor, async resolveSessionTarget() { throw new Error('Unexpected Session'); } }));
     const deps: Partial<ActionCliExecutionDeps> = { readCredentialsFn: async () => credentials, createExecutorFn };
     return { catalog: () => catalog, installs, installReads, renameRegistryAgents, run: (argv: readonly string[]) => tryHandleAgentCliCommand({ argv, actionExecutionDeps: deps }),
       invoke: (argv: string[]) => handleActionsCommand(['invoke', ...argv, '--json'], deps),
+      setup: async () => {
+        const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+        env.patch({ HAPPIER_HOME_DIR: homes.get('linux')! });
+        try {
+          reloadConfiguration();
+          await updateMachineRegistration(() => ({ machineId: 'linux', accountId: 'alice', confirmedByServer: true }), configuration.activeServerId);
+          await handleAgentsCommand(['setup', '--provider', 'codex', '--yes', '--json'], { actionExecutionDeps: deps });
+        } finally {
+          env.restore();
+          reloadConfiguration();
+        }
+      },
       createExecutorFn,
       enableFreshMachine: () => { freshMachine = true; },
       advanceRegistryPin: () => { registryPayload = { ...ACP_REGISTRY_V1_FIXTURE,
@@ -155,6 +172,27 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
     expect(owner.installs).toEqual([expect.objectContaining({ machineId: 'linux', agentId: 'codex' })]);
     expect(owner.installReads).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ machineId: 'linux', jobId: 'job-linux' })));
     expect(owner.createExecutorFn).toHaveBeenCalledOnce();
+  });
+
+  it.each(['install', 'setup'] as const)('reports the computer’s typed download failure in agents %s --json', async (command) => {
+    const failureCause = { phase: 'agent.install.download', errorClass: 'Error', errorCode: 'ENOTFOUND', httpStatus: null } as const;
+    const owner = await fixture(false, false, {
+      kind: 'failed', code: 'download_failed', message: 'Agent download failed.', stepId: 'cli.codex', failureCause,
+    });
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      if (command === 'install') {
+        const input = { machineId: 'linux', agentId: 'codex', intent: 'install', consent: { vendorRecipe: false } };
+        expect(await owner.run(['agents', 'install', '--input-json', JSON.stringify(input), '--json'])).toBe(true);
+      } else {
+        await owner.setup();
+      }
+      const envelope = JSON.parse(String(output.logs.at(-1)));
+      expect(envelope).toMatchObject(command === 'install'
+        ? { ok: false, error: { code: 'download_failed', failureCause } }
+        : { ok: false, error: { agents: [{ agentId: 'codex', errorCode: 'download_failed', failureCause }] } });
+      expect(process.exitCode).toBe(1);
+    } finally { output.restore(); }
   });
 
   it.each([

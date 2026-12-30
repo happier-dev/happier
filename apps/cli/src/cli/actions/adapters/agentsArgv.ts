@@ -340,7 +340,8 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
             const kind = finalCommand.path.join('_');
             if (read.outcome.kind === 'failed') {
               if (json) await printJsonEnvelope({ ok: false, kind, error: { code: read.outcome.code, message: read.outcome.message, jobId: started.jobId,
-                stepId: read.outcome.stepId, ...(read.outcome.guideUrl ? { guideUrl: read.outcome.guideUrl } : {}) } }, { exitCode: 1 });
+                stepId: read.outcome.stepId, ...(read.outcome.guideUrl ? { guideUrl: read.outcome.guideUrl } : {}),
+                ...(read.outcome.failureCause ? { failureCause: read.outcome.failureCause } : {}) } }, { exitCode: 1 });
               else { console.error(read.outcome.message); process.exitCode = 1; }
             } else if (json) await printJsonEnvelope({ ok: true, kind, data: { agentId: input.agentId, jobId: started.jobId, version: read.outcome.version, plan: null, logPath: null } });
             else console.log(`${String(input.agentId)} job completed successfully${read.outcome.version ? ` (${read.outcome.version})` : ''}.`);

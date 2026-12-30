@@ -578,6 +578,8 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
                     version: receipt.outcome.kind === 'succeeded' ? receipt.outcome.version : null,
                     errorMessage: receipt.outcome.kind === 'failed' ? receipt.outcome.message : null,
                     errorCode: receipt.outcome.kind === 'failed' ? receipt.outcome.code : null,
+                    ...(receipt.outcome.kind === 'failed' && receipt.outcome.failureCause
+                        ? { failureCause: receipt.outcome.failureCause } : {}),
                     alreadyInstalled: null, plan: null, logPath: null,
                 }));
                 await printJsonEnvelope(allOk ? { ok: true, kind, data: { agents } }
