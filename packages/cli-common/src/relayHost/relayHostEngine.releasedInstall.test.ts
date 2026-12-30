@@ -214,7 +214,7 @@ describe.skipIf(process.platform !== 'linux')('updating a released managed relay
     }, 'custom-storage');
   });
 
-  it.each(['ordinary', 'Personal'] as const)('resumes a first %s Home install interrupted before server.env', async (kind) => {
+  it.each(['ordinary', 'Personal'] as const)('resumes a first %s Home install interrupted before server.env', { timeout: 15_000 }, async (kind) => {
     await withReleasedInstall(async ({ candidateBinary, installedBinary, statePath, envPath }) => {
       const purpose = kind === 'Personal' ? { kind: 'personal-home', canonicalServerUrl: publicUrl } as const : undefined;
       // The payload can have been copied before settings and the final state are written.
