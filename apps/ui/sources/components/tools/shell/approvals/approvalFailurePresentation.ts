@@ -53,7 +53,7 @@ export function presentApprovalFailure(
 }> {
     if (error instanceof TaskReturnEditionShareError) {
         const title = error.title || t('artifacts.untitled');
-        const key = error.cause.errorCode === 'artifact_access_forbidden' ? 'documentOwnerOnly' : 'documentNotShared';
+        const key = error.failure.errorCode === 'artifact_access_forbidden' ? 'documentOwnerOnly' : 'documentNotShared';
         return { reason: t(`session.collaboration.discussion.reviewedAudience.${key}`, { title }), code: null };
     }
     if (isApprovalDecisionStale(error)) {
