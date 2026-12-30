@@ -71,7 +71,7 @@ import { runWithScmAccountScope } from '@/scm/accountScope';
 import { createHostScmCommandRunner, runWithScmCommandRunner } from '@/scm/runtime';
 import * as sessionRpcTransport from '@/session/transport/rpc/sessionRpc';
 import { waitForExecutionRun } from '@/session/services/executionRuns';
-import { ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunWaitResultSchema, VOICE_RUNTIME_START_REFUSAL_PHASE } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
   ExecutionRunTurnStreamReadResponseSchema,
   type ExecutionRunTurnStreamEvent,
@@ -261,6 +261,23 @@ async function prepareTranscriptCommitLaunch(): Promise<{ credentials: { token: 
 }
 
 const createEncryptedRpcTestClient = createEncryptedRpcTestClientBase;
+
+async function readRetainedVoiceStartupFailure(client: ReturnType<typeof createEncryptedRpcTestClient>, started: unknown) {
+  expect(started).toMatchObject({
+    ok: false,
+    errorCode: 'VOICE_AGENT_UNSUPPORTED',
+    failureCause: { phase: VOICE_RUNTIME_START_REFUSAL_PHASE },
+  });
+  const { runs } = ExecutionRunListResponseSchema.parse(await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}));
+  expect(runs).toHaveLength(1);
+  const [retained] = runs;
+  expect(retained).toMatchObject({ intent: 'voice_agent', status: 'failed' });
+  const { run } = ExecutionRunGetResponseSchema.parse(
+    await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: retained!.runId }),
+  );
+  expect(run).toMatchObject({ status: 'failed', error: { code: 'VOICE_AGENT_UNSUPPORTED' } });
+  return run;
+}
 
 async function readCompletedVoiceTurn(
   client: ReturnType<typeof createEncryptedRpcTestClient>,
@@ -3187,11 +3204,8 @@ describe('executionRuns session RPC handlers', () => {
       ioMode: 'streaming',
     });
 
-    // Start acknowledges the created Run; its failed initialization settles on the Run.
-    expect(started?.runId).toMatch(/^run_/);
-    const got = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: started.runId });
-    expect(got?.run).toMatchObject({ status: 'failed', error: { code: 'VOICE_AGENT_UNSUPPORTED' } });
-    expect(String(got?.run?.error?.message ?? '')).toContain('codex');
+    const failed = await readRetainedVoiceStartupFailure(client, started);
+    expect(failed.error?.message).toContain('codex');
   });
 
   it('settles the created Run as failed VOICE_AGENT_UNSUPPORTED when voice_agent backend initialization fails (claude)', async () => {
@@ -3226,10 +3240,8 @@ describe('executionRuns session RPC handlers', () => {
       ioMode: 'streaming',
     });
 
-    expect(started?.runId).toMatch(/^run_/);
-    const got = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: started.runId });
-    expect(got?.run).toMatchObject({ status: 'failed', error: { code: 'VOICE_AGENT_UNSUPPORTED' } });
-    expect(String(got?.run?.error?.message ?? '')).toContain('claude');
+    const failed = await readRetainedVoiceStartupFailure(client, started);
+    expect(failed.error?.message).toContain('claude');
   });
 
   it('passes configured ACP backend targets through to the execution-run backend factory', async () => {
@@ -3443,9 +3455,7 @@ describe('executionRuns session RPC handlers', () => {
       runClass: 'long_lived',
       ioMode: 'streaming',
     });
-    expect(first?.runId).toMatch(/^run_/);
-    const failed = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: first.runId });
-    expect(failed?.run).toMatchObject({ status: 'failed', error: { code: 'VOICE_AGENT_UNSUPPORTED' } });
+    await readRetainedVoiceStartupFailure(client, first);
 
     const second = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
       intent: 'voice_agent',
