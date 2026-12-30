@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { SessionSurfaceEntityDragHandle, SessionSurfaceEntityTargetFeedback, useSessionSurfaceEntityDrag, type SessionSurfaceEntityBinding } from '@/components/sessions/board/SessionSurfaceEntityDrag';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { usePhoneWidgetPage } from '@/components/ui/lists/listPresentation';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import type { WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
 import { useWidgetFrameRename } from '@/components/widgets/frame/useWidgetFrameRename';
@@ -161,9 +162,11 @@ function ItemFrameBody(props: SessionCompanionItemFrameProps & Readonly<{
     const actions = React.useMemo(() => [...props.actions], [props.actions]);
     const drag = useSessionSurfaceEntityDrag(props.entityDrag ?? null);
     const demand = useCompanionBodyPresented(props.viewport);
-    const accessory = props.entityDrag || actions.length > 0 ? (
+    // On a phone "…" moves the block (up, down, first, last), so its page draws no grip (lab RBp).
+    const grip = usePhoneWidgetPage() && actions.length > 0 ? undefined : props.entityDrag;
+    const accessory = grip || actions.length > 0 ? (
         <View style={styles.controls} ref={props.controlsRef} collapsable={false}>
-            {props.entityDrag ? <SessionSurfaceEntityDragHandle drag={drag} title={props.label} testID={`${props.testID}-move-handle`} /> : null}
+            {grip ? <SessionSurfaceEntityDragHandle drag={drag} title={props.label} testID={`${props.testID}-move-handle`} /> : null}
             {actions.length > 0 ? (
                 <ItemRowActions
                     title={props.label}

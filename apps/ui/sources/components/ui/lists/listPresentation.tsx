@@ -83,9 +83,14 @@ export function PhoneBodyRowsProvider(props: Readonly<{ active: boolean; childre
     return <PhoneBodyRowsContext.Provider value={props.active}>{props.children}</PhoneBodyRowsContext.Provider>;
 }
 
+/** Whether the widget column here is a phone's whole page. */
+export function usePhoneWidgetPage(): boolean {
+    return React.useContext(PhoneBodyRowsContext);
+}
+
 /** Whether a widget body's compact row here stands on a phone's own page, not in a card or a side column. */
 export function usePhoneBodyRow(): boolean {
-    const phonePage = React.useContext(PhoneBodyRowsContext);
+    const phonePage = usePhoneWidgetPage();
     return useWidgetBodyRowEdge() && phonePage;
 }
 

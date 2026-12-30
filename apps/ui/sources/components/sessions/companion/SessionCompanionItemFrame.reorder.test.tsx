@@ -5,6 +5,7 @@ import { CurrentSessionPresentationActionInputV1Schema } from '@happier-dev/prot
 
 import { findGestureByKind } from '@/dev/testkit/mocks/gestureHandler';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { PhoneBodyRowsProvider } from '@/components/ui/lists/listPresentation';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import { resolveSessionCompanionEntityDrop } from '@/components/sessions/board/sessionSurfaceEntityDrop';
 import type { SessionSurfaceEntityBinding } from '@/components/sessions/board/SessionSurfaceEntityDrag';
@@ -113,6 +114,24 @@ describe('SessionCompanionItemFrame shared-runtime reorder', () => {
             expect(frame.keys()).toEqual(INITIAL_KEYS);
             expect(frame.runtime.getSnapshot().phase).toBe('idle');
         } finally { await frame.dispose(); }
+    });
+
+    it.each([[true, false], [false, true]])('on a phone\'s page (%s) leaves moving to the menu, so a grip shows: %s', async (phone, grip) => {
+        const entityDrag: SessionSurfaceEntityBinding = {
+            scope: SCOPE, isCurrent: () => true, title: 'Session summary',
+            getItem: () => ({ kind: 'companion-item', scope: SCOPE, address: ADDRESS, item: SUMMARY }),
+            keyboardDestination: () => null,
+        };
+        const screen = await renderScreen(
+            <PhoneBodyRowsProvider active={phone}>
+                <SessionCompanionItemFrame testID="companion-item" label="Session summary" entityDrag={entityDrag}
+                    actions={[{ id: 'move-down', title: 'Move down', onPress: () => {} }]}>
+                    {(accessory) => accessory}
+                </SessionCompanionItemFrame>
+            </PhoneBodyRowsProvider>,
+        );
+        expect(screen.findHostByTestId('companion-item-move-handle') !== null).toBe(grip);
+        expect(screen.findHostByTestId('companion-item-actions')).not.toBeNull();
     });
 
     it('publishes no reorder affordance when its owner supplies no binding', async () => {

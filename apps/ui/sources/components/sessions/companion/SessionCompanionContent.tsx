@@ -8,6 +8,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { SessionWidgetHost } from '@/components/sessions/board/SessionWidgetHost';
 import { CurrentSessionPresentationActionInputV1Schema } from '@happier-dev/protocol/sessions';
+import { SESSION_STATUS_LABEL_KEYS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { EntityDropEffectV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useEntityDragDropRuntime, measureWindowBounds, type WindowBounds, useTreeDropAutoscroll } from '@/components/ui/treeDragDrop';
@@ -497,6 +498,8 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
                     title={summaryExact && !statusAbove ? (
                         <SessionSummaryStatusTitle
                             words={summary.needsYou ? t('sessionCompanion.status.waitingForYou')
+                                // A heading names the state (lab RB): the row's typing dots stay with the row.
+                                : summary.status?.statusLabelKey === SESSION_STATUS_LABEL_KEYS_V1.thinking ? t('workStatus.buckets.working')
                                 : summary.status?.statusText ?? summary.agentLabel ?? t('sessionBoard.companion.summary.title')}
                             agentId={summary.agentId}
                             sinceMs={summary.sinceMs}

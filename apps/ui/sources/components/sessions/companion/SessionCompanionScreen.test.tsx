@@ -15,7 +15,7 @@ const summaryModel = {
     title: 'Teams lane 08',
     agentLabel: 'Claude',
     agentId: null,
-    status: { state: 'thinking' as const, statusText: 'Working', quiet: false },
+    status: { state: 'thinking' as const, statusText: 'Working…', statusLabelKey: 'status.working' as const, quiet: false },
     stale: false,
     availability: 'complete' as const,
     encryption: 'plain' as const,
@@ -214,6 +214,9 @@ describe('SessionCompanionScreen (mounted, mobile Cockpit)', () => {
         expect(headerText).toContain('sessionBoard.companion.pane.besideChat');
         expect(headerText).not.toContain('sessionBoard.companion.pane.itemCount');
         expect(renderer.findByTestId('session-companion-content-item-builtin:session_summary')).not.toBeNull();
+        // A heading names the state without a row's typing dots (lab RBp).
+        expect(headerText).toContain('workStatus.buckets.working');
+        expect(headerText).not.toContain('Working…');
     });
 
     it('asks for the repository state itself while it is open, because a phone can open it before the chat', async () => {
