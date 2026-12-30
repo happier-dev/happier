@@ -98,7 +98,7 @@ function assertCurrent(
     }
 }
 
-function unavailableError(reason: ActivePluginCollectionUnavailableReasonV1): PluginError {
+function unavailableError(reason: ActivePluginCollectionUnavailableReasonV1, retryable = false): PluginError {
     switch (reason) {
         case 'mutation-outcome-unknown':
             return dataError('plugin_collection_outcome_unknown', 'Collection mutation outcome is unknown');
@@ -127,6 +127,7 @@ function unavailableError(reason: ActivePluginCollectionUnavailableReasonV1): Pl
             return dataError(
                 ACCOUNT_STORAGE_UNAVAILABLE_CODE,
                 'Plugin Account Collection is unavailable for the current Account',
+                retryable,
             );
     }
 }
@@ -552,7 +553,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                 if (outcome.status === 'rejected') {
                     throw rejectedError(outcome);
                 }
-                throw unavailableError(outcome.reason);
+                throw unavailableError(outcome.reason, outcome.currentnessReadRetryable);
             },
             ...rowWrites<PluginAccountCollectionValue<TDefinition>>(requested),
             async query(request, options) {
@@ -590,7 +591,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                     if (outcome.status === 'rejected') {
                         throw rejectedError(outcome);
                     }
-                    throw unavailableError(outcome.reason);
+                    throw unavailableError(outcome.reason, outcome.currentnessReadRetryable);
                 } finally { commitReadBasis?.(); }
             },
             async batch(operations, options) {
@@ -650,7 +651,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                 const outcome = await active.client.get(rowId, options, true);
                 if (outcome.status === 'ready') return outcome.row;
                 if (outcome.status === 'rejected') throw rejectedError(outcome);
-                throw unavailableError(outcome.reason);
+                throw unavailableError(outcome.reason, outcome.currentnessReadRetryable);
             },
             async put(rowId: string, value: Value, options: Parameters<typeof writes.put>[1]) {
                 if (resolvePutRowId(value, active.contract.rowIdField) !== rowId) throw dataError(COLLECTION_INVALID_VALUE_CODE, 'The value belongs to another row');

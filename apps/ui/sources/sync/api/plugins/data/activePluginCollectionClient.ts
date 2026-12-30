@@ -31,6 +31,7 @@ import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDa
 import { fetchAccountEncryptionIdentity, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { bufferResponse } from '@/sync/http/bufferResponse';
+import { readHomeTransportFailure } from '@/sync/http/client';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -50,6 +51,7 @@ import {
 } from '@/sync/http/accountStoredContentCompatibility';
 import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import { HappyError } from '@/utils/errors/errors';
 
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 
@@ -87,6 +89,8 @@ export type ActivePluginCollectionUnavailableReasonV1 =
 export type ActivePluginCollectionUnavailableV1 = Readonly<{
     status: 'unavailable';
     reason: ActivePluginCollectionUnavailableReasonV1;
+    /** Retry evidence from the Home currentness reader, consumed by safe reads. */
+    currentnessReadRetryable?: true;
 }>;
 
 export type ActivePluginCollectionRejectedV1 = Readonly<{
@@ -538,8 +542,11 @@ export async function prepareCollectionOperation(
     } catch (error) {
         await release();
         if (controller.signal.aborted) return unavailable(callerSignal?.aborted ? 'operation-cancelled' : 'account-scope-changed');
-        return unavailable(error instanceof AccountEncryptionMaterialUnavailableError
-            ? 'account-encryption-material-unavailable' : 'account-currentness-unavailable');
+        if (error instanceof AccountEncryptionMaterialUnavailableError) return unavailable('account-encryption-material-unavailable');
+        const retryable = error instanceof HappyError ? error.canTryAgain : readHomeTransportFailure(error) !== null;
+        return retryable
+            ? { status: 'unavailable', reason: 'account-currentness-unavailable', currentnessReadRetryable: true }
+            : unavailable('account-currentness-unavailable');
     }
 }
 
