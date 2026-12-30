@@ -7,6 +7,7 @@ import tweetnacl from "tweetnacl";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 import { RPC_ERROR_CODES, RPC_METHODS } from "@happier-dev/protocol/rpc";
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
+import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from "@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason";
 import { SessionForkRpcResultSchema } from "@happier-dev/protocol/sessions/fork";
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilitySocketAuthV1 } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 
@@ -107,6 +108,21 @@ describe("explicit machine stop RPC on SQLite", () => {
             if (isGuest) {
                 expect(callback).toHaveBeenCalledWith({ ok: true, result: null });
                 expect(latest).toMatchObject({ latestTurnId: turnId, latestTurnStatus: "cancelled", lastRuntimeIssue: null });
+                const readPending = () => db.sessionPendingMessage.findMany({
+                    where: { sessionId: session.id }, orderBy: { position: "asc" },
+                    select: { localId: true, status: true, deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true },
+                });
+                const stoppedInput = {
+                    localId: pendingInput.localId, status: "queued", deliveryState: "blocked",
+                    deliveryBlockedReason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
+                    deliveryFailure: expect.objectContaining({ code: INPUT_STOPPED_BEFORE_READ }),
+                };
+                expect(await readPending()).toEqual([stoppedInput]);
+
+                const laterLocalId = randomUUID();
+                expect(await enqueuePendingMessage({
+                    ...pendingInput, localId: laterLocalId, requestedAction: { v: 1, kind: "enqueue" },
+                })).toMatchObject({ ok: true, didWrite: true });
                 const continuationLocalId = `connected-service-continuation:${randomUUID().replaceAll("-", "")}`;
                 const continueAfterStop = () => enqueuePendingMessage({
                     ...pendingInput, localId: continuationLocalId,
@@ -114,14 +130,14 @@ describe("explicit machine stop RPC on SQLite", () => {
                     admissionMode: "continuation_if_no_queued_user_input", requestedAction: { v: 1, kind: "send_now" },
                 });
                 expect(await continueAfterStop()).toMatchObject({
-                    ok: true, suppressed: true, didWrite: false, activationTarget: { requestId: pendingInput.localId },
+                    ok: true, suppressed: true, didWrite: false, activationTarget: { requestId: laterLocalId },
                 });
                 const replay = await continueAfterStop();
                 expect(replay).toMatchObject({ ok: true, suppressed: true, didWrite: false });
                 expect(replay).not.toHaveProperty("activationTarget");
-                expect(await db.sessionPendingMessage.findMany({
-                    where: { sessionId: session.id }, select: { localId: true, status: true },
-                })).toEqual([{ localId: pendingInput.localId, status: "queued" }]);
+                expect(await readPending()).toEqual([stoppedInput, {
+                    localId: laterLocalId, status: "queued", deliveryState: null, deliveryBlockedReason: null, deliveryFailure: null,
+                }]);
             } else {
                 expect(callback).toHaveBeenCalledWith(expect.objectContaining({
                     ok: false, errorCode: "target_unavailable", effectAttempted: false,

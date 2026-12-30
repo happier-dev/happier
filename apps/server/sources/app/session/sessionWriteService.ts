@@ -46,6 +46,7 @@ import {
 import { sessionAccessGrantMutationCursorLockOptions } from "@/app/session/access/sessionAccessGrantService";
 import { acquireSessionAccessTransitionCursorLocksInTx } from "@/app/session/access/sessionAccessTransitionEffects";
 import { reconcileAutonomousExchangeAcceptedTurnInTx } from "@/app/session/pending/reconcileAutonomousExchangeAcceptedTurnInTx";
+import { holdUnreadPendingAfterQuotaStopInTx } from "@/app/session/pending/pendingMessageService";
 import { observeCreateSessionMessageStage } from "@/app/monitoring/metrics/sessionWriteMetrics";
 import { db } from "@/storage/db";
 import { afterTx, inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
@@ -4187,6 +4188,11 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             });
         }
         const { updatesRollbackFacet } = transition;
+        if (transition.cancelsCurrentRefusal) {
+            await holdUnreadPendingAfterQuotaStopInTx(tx, {
+                sessionId, changedByAccountId: params.actorUserId, observedAt: params.turnMutation.observedAt,
+            });
+        }
         const observedAt = toObservedAtBigInt(params.turnMutation.observedAt);
         const lastRuntimeIssue = resolveSessionTurnLastRuntimeIssue(params.turnMutation, currentTurn);
         // Detaching the publisher leaves accepted work running at the cloud provider.

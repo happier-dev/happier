@@ -5076,6 +5076,7 @@ async function markPendingDeliveryRowsBlocked(
         sessionId: string;
         rows: readonly PendingDeliveryBlockRowInput[];
         reason: PendingDeliveryBlockedReason;
+        runtimeIssue?: SessionRuntimeIssueV1;
     }>,
 ): Promise<Readonly<{ updatedCount: number; pendingCountDelta: number; pendingBlockedCountDelta: number }>> {
     const target = { status: "blocked", reason: params.reason } as const;
@@ -5104,7 +5105,10 @@ async function markPendingDeliveryRowsBlocked(
             localId: { in: localIds },
             status: "queued",
         },
-        data: persisted,
+        data: {
+            ...persisted,
+            ...(params.runtimeIssue ? { deliveryFailure: projectSessionRuntimeIssueMetadataV1(params.runtimeIssue) } : {}),
+        },
     });
 
     return {
@@ -5112,6 +5116,52 @@ async function markPendingDeliveryRowsBlocked(
         pendingCountDelta,
         pendingBlockedCountDelta,
     };
+}
+
+/** Retain unread messages when the exact current quota refusal is explicitly stopped. */
+export async function holdUnreadPendingAfterQuotaStopInTx(tx: Tx, input: Readonly<{
+    sessionId: string;
+    changedByAccountId: string;
+    observedAt: number;
+}>): Promise<void> {
+    const { sessionId } = input;
+    const queued = await tx.sessionPendingMessage.findMany({
+        where: {
+            sessionId, status: 'queued', deliveryState: null, providerAction: null, turnStartWitnessId: null,
+            targetExecutionRunId: null, messageRole: 'user',
+        },
+        select: { localId: true, status: true, deliveryState: true, requestedAction: true },
+    });
+    const waiting = queued.filter(row => !isHostSentLocalId(row.localId)
+        && (row.requestedAction === null || PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction).data?.kind === 'enqueue'));
+    const blocked = await markPendingDeliveryRowsBlocked(tx, {
+        sessionId,
+        rows: waiting,
+        reason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
+        runtimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed',
+            code: INPUT_STOPPED_BEFORE_READ, source: 'unknown', occurredAt: input.observedAt,
+        },
+    });
+    if (blocked.updatedCount === 0) return;
+
+    const activation = await tx.session.findUnique({
+        where: { id: sessionId }, select: { pendingActivationRequestId: true },
+    });
+    const requestId = activation?.pendingActivationRequestId;
+    if (requestId && waiting.some(row => row.localId === requestId)) {
+        await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId });
+    }
+    const state = await applyPendingSessionStateChange({
+        tx, sessionId, pendingCountDelta: blocked.pendingCountDelta, pendingBlockedCountDelta: blocked.pendingBlockedCountDelta,
+    });
+    afterTx(tx, () => {
+        void emitPendingChanged({
+            sessionId, changedByAccountId: input.changedByAccountId,
+            pendingCount: state.pendingCount, pendingBlockedCount: state.pendingBlockedCount, pendingVersion: state.pendingVersion,
+            recipientCursors: resolveSessionAccountChangePublications(state.recipientCursors),
+        });
+    });
 }
 
 async function commitResolvedPendingDelivery(
