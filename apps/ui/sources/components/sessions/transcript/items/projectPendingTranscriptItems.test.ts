@@ -91,4 +91,17 @@ describe('Pending presentation: one section docked at the tail', () => {
         });
         expect(items).toEqual([committed]);
     });
+
+    it('keeps one place for a question whose row carries no permission, as for somebody the Session is shared with', () => {
+        const row: Message = { kind: 'tool-call', id: 'ask', localId: null, createdAt: 3, children: [],
+            tool: { id: 'ask-1', name: 'AskUserQuestion', state: 'running', input: {}, createdAt: 3, startedAt: 3, completedAt: null, description: null } };
+        const request = (id: string) => ({ id, tool: 'AskUserQuestion', kind: 'user_action' as const, arguments: {}, createdAt: 3 });
+        const committed = { kind: 'message' as const, id: 'msg:ask', messageId: 'ask', createdAt: 3, seq: 1 };
+        const project = (message: Message) => projectPendingTranscriptItems({ items: [committed], messageIdsOldestFirst: ['ask'],
+            messagesById: { ask: message }, pendingMessages: [], pendingUserActionRequests: [request('ask-1'), request('ask-2')] });
+        expect(project(row).map(item => item.id)).toEqual(['msg:ask', 'pending-user-action:ask-2']);
+        // The computer lost the process that asked: the ended row can't be answered, the waiting request can.
+        expect(project({ ...row, tool: { ...row.tool, state: 'error' } }).map(item => item.id))
+            .toEqual(['msg:ask', 'pending-user-action:ask-1', 'pending-user-action:ask-2']);
+    });
 });

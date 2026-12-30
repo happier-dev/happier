@@ -1,4 +1,5 @@
 import type { Message } from '@happier-dev/session-core/messages';
+import { isAskUserQuestionToolName } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { isSessionToolAnswerDeliveryMeta } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import type { WorkflowTranscriptTurnItem } from '@/components/sessions/transcript/turnGrouping/workflowTranscriptTurns';
@@ -30,10 +31,13 @@ function buildPendingUserActionItems(
     const transcriptRequestIds = new Set<string>();
     for (const messageId of messageIds) {
         const message = messagesById[messageId];
-        const permission = message?.kind === 'tool-call' ? message.tool.permission : null;
+        if (message?.kind !== 'tool-call') continue;
+        const { permission, id, name, state } = message.tool;
         if (permission?.kind === 'user_action' && permission.status === 'pending' && permission.id) {
             transcriptRequestIds.add(permission.id);
         }
+        // Somebody the Session is shared with gets no permission facts; the question's row still asks under its own id.
+        if (id && state === 'running' && isAskUserQuestionToolName(name)) transcriptRequestIds.add(id);
     }
     return requests.filter((request) => request.kind === 'user_action' && !transcriptRequestIds.has(request.id)).map((request) => ({
         kind: 'pending-user-action',

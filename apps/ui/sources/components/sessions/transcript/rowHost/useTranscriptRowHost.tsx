@@ -27,6 +27,7 @@ import {
     ToolCallsGroupUnitRowFrame,
 } from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome';
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
+import { PendingUserActionColumn } from './PendingUserActionColumn';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { ToolCallsGroupRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/ToolCallsGroupRow';
 import { ToolCallsGroupUnitHeaderRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitHeaderRow';
@@ -514,21 +515,23 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         if (item.kind === 'pending-user-action') {
             return wrapTranscriptItemForAnchor(item, (
                 <TranscriptEnterWrapper id={item.id} createdAt={item.createdAt}>
-                    <UserActionPromptCard
-                        chrome="card"
-                        questionPresentation="transcript"
-                        request={item.request}
-                        location={null}
-                        sessionId={sessionId}
-                        serverId={sessionServerId ?? undefined}
-                        metadata={metadata}
-                        canApprovePermissions={transcriptInteraction.permissionDisabledReason === 'inactive'
-                            ? true
-                            : transcriptInteraction.canApprovePermissions}
-                        disabledReason={transcriptInteraction.permissionDisabledReason === 'inactive'
-                            ? undefined
-                            : transcriptInteraction.permissionDisabledReason}
-                    />
+                    <PendingUserActionColumn>
+                        <UserActionPromptCard
+                            chrome="card"
+                            questionPresentation="transcript"
+                            request={item.request}
+                            location={null}
+                            sessionId={sessionId}
+                            serverId={sessionServerId ?? undefined}
+                            metadata={metadata}
+                            canApprovePermissions={transcriptInteraction.permissionDisabledReason === 'inactive'
+                                ? true
+                                : transcriptInteraction.canApprovePermissions}
+                            disabledReason={transcriptInteraction.permissionDisabledReason === 'inactive'
+                                ? undefined
+                                : transcriptInteraction.permissionDisabledReason}
+                        />
+                    </PendingUserActionColumn>
                 </TranscriptEnterWrapper>
             ));
         }
