@@ -17852,8 +17852,8 @@ const sessionBoardTranslations = { 'zh-Hans': {
             },
         },
         recovered: {
-            title: '已恢复的组件',
-            description: '这些组件属于该会话，但没有出现在任何看板视图中。',
+            title: '不在任何视图中',
+            description: '仍在此会话中。添加后即可在这里再次显示。',
             pin: '添加到此视图',
         },
         mutation: {

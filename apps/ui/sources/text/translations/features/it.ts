@@ -17971,8 +17971,8 @@ const sessionBoardTranslations = { it: {
             },
         },
         recovered: {
-            title: 'Widget recuperati',
-            description: 'Questi widget sono nella sessione ma non compaiono in nessuna vista della bacheca.',
+            title: 'Fuori dalle viste',
+            description: 'Sono ancora in questa sessione. Aggiungine uno per rivederlo qui.',
             pin: 'Aggiungi a questa vista',
         },
         mutation: {

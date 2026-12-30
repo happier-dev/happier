@@ -17963,8 +17963,8 @@ const sessionBoardTranslations = { ca: {
             },
         },
         recovered: {
-            title: 'Ginys recuperats',
-            description: 'Aquests widgets són a la sessió però no apareixen en cap vista del tauler.',
+            title: 'Fora de les vistes',
+            description: 'Encara són en aquesta sessió. Afegeix-ne un per tornar-lo a mostrar aquí.',
             pin: 'Afegeix a aquesta vista',
         },
         mutation: {

@@ -17873,8 +17873,8 @@ const sessionBoardTranslations = { 'zh-Hant': {
             },
         },
         recovered: {
-            title: '已復原的小工具',
-            description: '這些小工具屬於此工作階段，但沒有出現在任何看板檢視中。',
+            title: '不在任何檢視中',
+            description: '仍在此工作階段中。新增後即可在這裡再次顯示。',
             pin: '加入此檢視',
         },
         mutation: {

@@ -17994,8 +17994,8 @@ const sessionBoardTranslations = { pl: {
             },
         },
         recovered: {
-            title: 'Odzyskane widżety',
-            description: 'Te widżety należą do sesji, ale nie ma ich w żadnym widoku tablicy.',
+            title: 'Poza widokami',
+            description: 'Nadal są w tej sesji. Dodaj jeden, aby znów go tu pokazać.',
             pin: 'Dodaj do tego widoku',
         },
         mutation: {

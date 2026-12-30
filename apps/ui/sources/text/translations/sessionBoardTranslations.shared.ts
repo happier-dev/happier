@@ -465,8 +465,8 @@ export const sessionBoardTranslationsEnglish = { en: {
             },
         },
         recovered: {
-            title: 'Recovered widgets',
-            description: 'These widgets are in this session but are not on any board view.',
+            title: 'Not in a view',
+            description: 'Still in this session. Add one to show it here again.',
             pin: 'Add to this view',
         },
         mutation: {

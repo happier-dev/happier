@@ -17964,8 +17964,8 @@ const sessionBoardTranslations = { de: {
             },
         },
         recovered: {
-            title: 'Wiederhergestellte Widgets',
-            description: 'Diese Widgets gehören zur Session, liegen aber in keiner Board-Ansicht.',
+            title: 'In keiner Ansicht',
+            description: 'Noch in dieser Session. Füge eins hinzu, um es hier wieder zu zeigen.',
             pin: 'Zu dieser Ansicht hinzufügen',
         },
         mutation: {

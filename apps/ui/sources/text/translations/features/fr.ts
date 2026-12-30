@@ -17999,8 +17999,8 @@ const sessionBoardTranslations = { fr: {
             },
         },
         recovered: {
-            title: 'Widgets récupérés',
-            description: 'Ces widgets appartiennent à la session mais ne figurent dans aucune vue du tableau.',
+            title: 'Hors des vues',
+            description: 'Toujours dans cette session. Ajoutes-en un pour le revoir ici.',
             pin: 'Ajouter à cette vue',
         },
         mutation: {

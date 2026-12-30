@@ -17912,8 +17912,8 @@ const sessionBoardTranslations = { ja: {
             },
         },
         recovered: {
-            title: '復元されたウィジェット',
-            description: 'これらのウィジェットはこのセッションにありますが、どのボードのビューにも配置されていません。',
+            title: 'ビューに未配置',
+            description: 'このセッションに残っています。追加するとここに再び表示されます。',
             pin: 'このビューに追加',
         },
         mutation: {
