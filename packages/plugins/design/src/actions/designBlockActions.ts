@@ -10,9 +10,10 @@ import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../ar
 import { projectDesignPlacementParameters, retainDesignPlacementFillDefaults } from '../artifacts/designParameters.js';
 import { DesignParameterKeyV1Schema } from '../artifacts/designParameterSchema.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
-import { encodeDesignPackageV1, mergeDesignPackageMedia, prepareDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
+import { createDesignPackageAssetV1, encodeDesignPackageV1, mergeDesignPackageMedia, prepareDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { designBlockAssetIds, designLibraryCreationHeader, hasDesignBlockUpdate, DesignBlockV1Schema, DesignSystemV1Schema, type DesignBlockV1 } from '../artifacts/designSystemV1.js';
-import { collectDesignLayerSubtree, designPlacementScopedKey, editDesignWorkLayers, type DesignLayerEditV1, type DesignParameterV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { readDesignMediaAttribution } from '../artifacts/designUnsplashPhoto.js';
+import { collectDesignLayerSubtree, designPlacementScopedKey, editDesignWorkLayers, remapDesignLayerCopy, type DesignLayerEditV1, type DesignParameterV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import {
     completed, conflict, createDesignSnapshotArtifact, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
@@ -43,6 +44,8 @@ const putInput = z.union([
 type Ref = z.infer<typeof ref>;
 type SystemBasis = Awaited<ReturnType<typeof openSystem>>;
 type NewSystem = Readonly<{ title: string; from?: SystemBasis }>;
+type PackageMedia = Parameters<typeof mergeDesignPackageMedia>[0];
+type LibraryMediaAdditions = NonNullable<Parameters<typeof mergeDesignPackageMedia>[1]>;
 
 function invalid(message: string): never {
     throw new PluginError({ code: 'design_invalid_edit', message });
@@ -91,7 +94,7 @@ function requireAsset(assets: ReadonlyMap<string, DesignPackageAssetV1> | undefi
     return asset;
 }
 
-function saveSystem(context: PluginAccountActionContext, target: SystemBasis | NewSystem, blocks: DesignBlockV1[], added?: Parameters<typeof mergeDesignPackageMedia>[1]) {
+function saveSystem(context: PluginAccountActionContext, target: SystemBasis | NewSystem, blocks: DesignBlockV1[], added?: LibraryMediaAdditions) {
     const basis = 'artifact' in target ? target : target.from;
     const previous = basis?.system ?? { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '',
         tokenModes: [], provenance: [], specimens: [], assets: [] };
@@ -181,32 +184,64 @@ function reconcilePlacementParameters(
     return reconciled;
 }
 
-function prepareEditedWork(existingMedia: Parameters<typeof prepareDesignWorkMedia>[1], system: SystemBasis, work: DesignWorkV1,
-    operations: readonly DesignLayerEditV1[]) {
-    const installed = new Set(work.assets);
-    const missing = new Set<string>();
-    const inserted = operations.filter(edit => edit.op === 'insert_layers');
-    for (const { layerTree } of inserted) {
-        for (const id of [...designBlockAssetIds(layerTree), ...designPlacementResetAssetIds(layerTree)]) {
-            if (!installed.has(id)) missing.add(id);
+function sameLibraryAsset(a: DesignPackageAssetV1, b: DesignPackageAssetV1) {
+    return a.mime === b.mime && a.bytes.length === b.bytes.length && a.bytes.every((byte, index) => byte === b.bytes[index]);
+}
+
+/** Resolve package-local IDs against the recipient's bytes before placing or releasing any bindings. */
+function transferLibraryMedia({ layerTree, parameters }: Pick<DesignBlockV1, 'layerTree' | 'parameters'>,
+    source: PackageMedia, destination: PackageMedia, destinationIds?: readonly string[]) {
+    const installed = new Set(destinationIds);
+    const faces = collectDesignFontFaces(source?.fontFaces, [{ layerTree }]);
+    const referenced = new Set([
+        ...designBlockAssetIds(layerTree, parameters), ...designPlacementResetAssetIds(layerTree), ...faces.map(face => face.assetId),
+    ]);
+    const remaps = new Map<string, string>();
+    const added = new Map<string, DesignPackageAssetV1>();
+    for (const id of referenced) {
+        let asset = requireAsset(source?.assets, id);
+        let existing = added.get(id) ?? destination?.assets.get(id);
+        if (existing && !sameLibraryAsset(existing, asset)) {
+            asset = createDesignPackageAssetV1(asset.mime, asset.bytes);
+            existing = added.get(asset.assetId) ?? destination?.assets.get(asset.assetId);
+            if (existing && !sameLibraryAsset(existing, asset)) {
+                invalid('The selected layer needs an asset that is unavailable in the destination.');
+            }
+            remaps.set(id, asset.assetId);
+        }
+        if (!existing || !installed.has(asset.assetId)) added.set(asset.assetId, asset);
+    }
+    const assetId = (id: string) => remaps.get(id) ?? id;
+    return {
+        layerTree: remaps.size ? remapDesignLayerCopy(layerTree, undefined, assetId).layerTree : layerTree,
+        parameters: remaps.size ? parameters?.map(parameter => parameter.kind === 'image' && parameter.defaultAssetId
+            ? { ...parameter, defaultAssetId: assetId(parameter.defaultAssetId) } : parameter) : parameters,
+        added: { assets: [...added.values()], faces: faces.map(face => ({ ...face, assetId: assetId(face.assetId) })) },
+    };
+}
+
+function libraryImageAttribution({ system }: SystemBasis, assetId: string) {
+    let credit: Record<string, string> | undefined;
+    for (const { layerTree } of [...(system.blocks ?? []), ...system.specimens]) {
+        for (const layer of Object.values(layerTree.nodes)) {
+            if (layer.kind !== 'element' || layer.tag !== 'img' || layer.assetId !== assetId) continue;
+            const attribution = readDesignMediaAttribution(layer);
+            if (Object.keys(attribution).length === 0) continue;
+            if (credit && !pluginJsonValuesEqual(credit, attribution)) return {};
+            credit = attribution;
         }
     }
-    for (const parameter of work.parameters ?? []) {
-        if (parameter.kind === 'image' && parameter.defaultAssetId && !installed.has(parameter.defaultAssetId)) missing.add(parameter.defaultAssetId);
-    }
-    const fontFaces = collectDesignFontFaces(system.media?.fontFaces, inserted);
-    for (const face of fontFaces) {
-        if (!installed.has(face.assetId)) missing.add(face.assetId);
-    }
-    if (missing.size === 0 && fontFaces.length === 0) return { work, media: existingMedia };
-    const assets = [...missing].map(id => requireAsset(system.media?.assets, id));
-    const { snapshot, ...media } = prepareDesignWorkMedia(work, existingMedia, { assets, faces: fontFaces });
+    return credit ?? {};
+}
+
+function prepareEditedWork(existingMedia: PackageMedia, work: DesignWorkV1, added: LibraryMediaAdditions) {
+    if (added.assets.length === 0 && added.faces.length === 0) return { work, media: existingMedia };
+    const { snapshot, ...media } = prepareDesignWorkMedia(work, existingMedia, added);
     return { work: snapshot, media };
 }
 
-function saveEditedWork(context: PluginAccountActionContext, basis: OpenArtifactWork, system: SystemBasis, work: DesignWorkV1,
-    operations: readonly DesignLayerEditV1[]) {
-    const prepared = prepareEditedWork(basis.media, system, work, operations);
+function saveEditedWork(context: PluginAccountActionContext, basis: OpenArtifactWork, work: DesignWorkV1, added: LibraryMediaAdditions) {
+    const prepared = prepareEditedWork(basis.media, work, added);
     return save(context, basis, prepared.work, undefined, prepared.media === basis.media ? undefined : prepared.media);
 }
 
@@ -216,7 +251,7 @@ type RefreshPlacement = z.infer<z.ZodObject<typeof refreshPlacement>>;
 async function refreshWorkBlocks(context: PluginAccountActionContext, basis: OpenArtifactWork,
     placements: readonly RefreshPlacement[], mode?: 'update' | 'reset' | 'detach' | 'swap', blockId?: string) {
     let { work } = basis;
-    let media: Parameters<typeof prepareDesignWorkMedia>[1] = basis.media;
+    let media: PackageMedia = basis.media;
     const writeRevision = basis.artifact.revision.bodyVersion + 1;
     const systems = new Map<string, SystemBasis>();
     const inverses: { frameId: string; inverse: DesignLayerEditV1[] }[] = [];
@@ -229,7 +264,7 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
         if (!provenance) invalid('Select a placed Design block.');
         let operations: DesignLayerEditV1[];
         let edits: ReturnType<typeof projectDesignPlacementParameters> = [];
-        let source: SystemBasis | undefined;
+        let added: LibraryMediaAdditions | undefined;
         let refreshedRootId = nodeId;
         let fieldCopies: Record<string, string> | undefined;
         if (mode === 'detach') {
@@ -239,14 +274,18 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
                 invalid('Select a library block for this placement.');
             }
             const key = JSON.stringify([systemRef.serverId, systemRef.artifactId, systemBodyVersion]);
-            source = systems.get(key) ?? await openSystem(context, systemRef, true, systemBodyVersion);
+            const source = systems.get(key) ?? await openSystem(context, systemRef, true, systemBodyVersion);
             systems.set(key, source);
             const block = readBlock(source, mode === 'swap' && blockId ? blockId : provenance.blockId);
             if (mode !== 'reset' && systemRef.artifactId === provenance.systemId
                 && block.id === provenance.blockId && !hasDesignBlockUpdate(provenance.revision, block.revision)) continue;
             edits = mode === 'reset' ? [] : projectDesignPlacementParameters(work, frameId, nodeId).filter(field => field.edited);
             const usage = placementParameterUsage(work, frameId, nodeId);
-            const refreshed = refreshDesignBlockInstance(frame.layerTree, nodeId, block, systemRef.artifactId, {
+            const transferred = transferLibraryMedia(block, source.media, media, work.assets);
+            added = transferred.added;
+            const refreshed = refreshDesignBlockInstance(frame.layerTree, nodeId, {
+                ...block, layerTree: transferred.layerTree, parameters: transferred.parameters,
+            }, systemRef.artifactId, {
                 preserveParameters: mode !== 'reset', previousParameters: work.parameters, separateParameters: usage.referencedElsewhere.size > 0,
             });
             const { operations: refreshOperations, parameters: placementParameters, parameterCopies, localChangesKept: kept,
@@ -274,7 +313,7 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
             const field = fields.get(fieldCopies?.[parameter.key] ?? parameter.key);
             if (!field?.edited && field?.value !== value) droppedSlots.add(parameter.label);
         }
-        if (source) ({ work, media } = prepareEditedWork(media, source, work, operations));
+        if (added) ({ work, media } = prepareEditedWork(media, work, added));
         inverses.push({ frameId, inverse: edited.inverse });
     }
     const frames = inverses.reverse().map(step => ({ ...step, frameRevision: workFrame(work, step.frameId).frameRevision }));
@@ -333,9 +372,8 @@ export const designBlockActions = {
                 ? { from: await openSystem(context, input.createSystem.forkFrom) } : {}) }
             : await openSystemMutation(context, input);
         const basis = 'artifact' in target ? target : target.from;
-        const installed = new Set(basis?.system.assets);
         let tree: DesignLayerTreeV1;
-        let added: Parameters<typeof mergeDesignPackageMedia>[1];
+        let added: LibraryMediaAdditions | undefined;
         let parameters = 'parameters' in input ? input.parameters : undefined;
         if ('fromWork' in input) {
             const source = await openDesignWorkRevision(context, input.fromWork.ref, input.fromWork.revision);
@@ -343,11 +381,8 @@ export const designBlockActions = {
             tree = projectDesignBlockLayer(source.work, frame, input.fromWork.nodeId);
             if (input.fromWork.editableParameterKeys !== undefined) tree = selectDesignBlockParameters(tree, input.fromWork.editableParameterKeys);
             ({ tree, parameters } = releaseDesignBlockInstance(tree, designBlockParameters(tree, source.work.parameters)));
-            const faces = collectDesignFontFaces(source.media?.fontFaces, [{ layerTree: tree }]);
-            const ids = new Set([...designBlockAssetIds(tree, parameters), ...faces.map(face => face.assetId)]);
-            const assets = [...ids].filter(id => !installed.has(id) || !basis?.media?.assets.has(id))
-                .map(id => requireAsset(source.media?.assets, id));
-            added = { assets, faces };
+            ({ layerTree: tree, parameters, added } = transferLibraryMedia({ layerTree: tree, parameters },
+                source.media, basis?.media, basis?.system.assets));
         } else {
             tree = input.layerTree;
             for (const id of designBlockAssetIds(tree, parameters)) requireAsset(basis?.media?.assets, id);
@@ -373,14 +408,17 @@ export const designBlockActions = {
     }), true, async (input, context) => {
         const { basis, system } = await openBlockInsertion(context, input);
         const block = readBlock(system, input.blockId);
-        const { layerTree, parameters } = placeDesignBlock(block, input.systemRef.artifactId, () => globalThis.crypto.randomUUID());
+        const transferred = transferLibraryMedia(block, system.media, basis.media, basis.work.assets);
+        const { layerTree, parameters } = placeDesignBlock({
+            ...block, layerTree: transferred.layerTree, parameters: transferred.parameters,
+        }, input.systemRef.artifactId, () => globalThis.crypto.randomUUID());
         placeBesideLayers(workFrame(basis.work, input.frameId).layerTree, input.parentId, layerTree);
         const operations: DesignLayerEditV1[] = [
             { op: 'insert_layers', parentId: input.parentId ?? null, index: input.index, layerTree },
             ...(parameters.length > 0 ? [{ op: 'set_parameters' as const, parameters: [...(basis.work.parameters ?? []), ...parameters] }] : []),
         ];
         const edited = editDesignWorkLayers(basis.work, input.frameId, operations, basis.artifact.revision.bodyVersion + 1);
-        const saved = await saveEditedWork(context, basis, system, edited.work, operations);
+        const saved = await saveEditedWork(context, basis, edited.work, transferred.added);
         return { ...saved, insertedRootIds: layerTree.roots, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision };
     }, { invokingUi: true }),
     [ids.insertImage]: defineDesignAccountAction(ids.insertImage, { key: 'plugins.design.actions.work.insert-image', fallback: 'Insert an image from a Design System' }, z.strictObject({
@@ -391,12 +429,14 @@ export const designBlockActions = {
         if (!DESIGN_IMAGE_MIME_TYPES.some(mime => mime === asset.mime)) invalid('Select an image from the Design System.');
         const nodeId = globalThis.crypto.randomUUID();
         const layerTree: DesignLayerTreeV1 = { roots: [nodeId], nodes: { [nodeId]: {
-            kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: { alt: input.alt },
+            kind: 'element', namespace: 'html', tag: 'img', children: [],
+            attributes: { alt: input.alt, ...libraryImageAttribution(system, asset.assetId) },
             styles: {}, assetId: asset.assetId,
         } } };
-        const operations: DesignLayerEditV1[] = [{ op: 'insert_layers', parentId: input.parentId ?? null, index: input.index, layerTree }];
+        const transferred = transferLibraryMedia({ layerTree }, system.media, basis.media, basis.work.assets);
+        const operations: DesignLayerEditV1[] = [{ op: 'insert_layers', parentId: input.parentId ?? null, index: input.index, layerTree: transferred.layerTree }];
         const edited = editDesignWorkLayers(basis.work, input.frameId, operations, basis.artifact.revision.bodyVersion + 1);
-        const saved = await saveEditedWork(context, basis, system, edited.work, operations);
+        const saved = await saveEditedWork(context, basis, edited.work, transferred.added);
         return { ...saved, insertedRootIds: layerTree.roots, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision };
     }, { invokingUi: true }),
     [ids.refresh]: defineDesignAccountAction(ids.refresh, { key: 'plugins.design.actions.work.refresh-block', fallback: 'Refresh reusable Design block' }, z.union([

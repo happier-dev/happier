@@ -451,17 +451,18 @@ export function remapDesignLayerIds(subtree: DesignLayerTreeV1, nextId: (index: 
 
 export function remapDesignLayerCopy(
     subtree: DesignLayerTreeV1,
-    nextId: (index: number) => string,
+    // Media-only transfers keep the existing layer IDs and their local mask and grade references.
+    nextId: ((index: number) => string) | undefined,
     mapAssetId?: (assetId: string) => string,
 ) {
-    const ids = new Map(Object.keys(subtree.nodes).map((id, index) => [id, nextId(index)]));
+    const ids = new Map(Object.keys(subtree.nodes).map((id, index) => [id, nextId?.(index) ?? id]));
     let nextExtraIndex = ids.size;
     const grades = new Map<string, string>();
     for (const [id, layer] of Object.entries(subtree.nodes)) {
-        if (layer.kind !== 'element' || layer.tag !== 'filter' || !isDesignGradeId(layer.attributes.id)) continue;
+        if (!nextId || layer.kind !== 'element' || layer.tag !== 'filter' || !isDesignGradeId(layer.attributes.id)) continue;
         grades.set(id, designGradeId(ids.get(id)!));
     }
-    const remapMasks = remapDesignCopyMasks(subtree, ids);
+    const remapMasks = nextId && remapDesignCopyMasks(subtree, ids);
     const placements = new Map<string, { oldSuffix: string; newSuffix: string; base: z.infer<typeof designBlockBaseSchema> }>();
     const nodeSuffixRemaps = new Map<string, Array<{ oldSuffix: string; newSuffix: string }>>();
     for (const [id, layer] of Object.entries(subtree.nodes)) {
@@ -510,9 +511,9 @@ export function remapDesignLayerCopy(
                     const { oldSuffix, newSuffix, base } = placement;
                     const baseIds = new Map<string, string>();
                     for (const baseNodeId of Object.keys(base.tree.nodes)) {
-                        baseIds.set(baseNodeId, ids.get(baseNodeId) ?? nextId(nextExtraIndex++));
+                        baseIds.set(baseNodeId, ids.get(baseNodeId) ?? nextId?.(nextExtraIndex++) ?? baseNodeId);
                     }
-                    const remapBaseMasks = remapDesignCopyMasks(base.tree, baseIds);
+                    const remapBaseMasks = nextId && remapDesignCopyMasks(base.tree, baseIds);
                     const remappedBaseTree: DesignLayerTreeV1 = {
                         roots: base.tree.roots.map(rootId => baseIds.get(rootId)!),
                         nodes: Object.fromEntries(Object.entries(base.tree.nodes).map(([baseNodeId, baseLayer]) => {

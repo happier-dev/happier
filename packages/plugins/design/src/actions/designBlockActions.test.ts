@@ -1476,3 +1476,81 @@ it.each(['reset', 'replacement'] as const)('keeps a visibility %s through anothe
     }, context);
     expect(readHeading(await fill(filledId, {}))).toMatchObject({ styles: { display: 'none' } });
 });
+
+it.each(['library', 'work', 'same picture'] as const)('keeps packaged image bytes and credit through a Library transfer (%s)', async collision => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } = await import('../artifacts/designParameters.js');
+    const { designMediaCreditParts, writeDesignCopiedMediaAttribution } = await import('../artifacts/designUnsplashPhoto.js');
+    const sourceAsset = { ...image, assetId: 'cover' };
+    const otherAsset = { assetId: 'cover', mime: 'image/gif', bytes: Uint8Array.of(71, 73, 70, 56, 57, 97) };
+    const source = makeWork('<article><img alt="Library cover" data-design-param="photo"></article>', sourceAsset.assetId);
+    source.parameters = [{ key: 'photo', label: 'Cover', kind: 'image', defaultAssetId: sourceAsset.assetId }];
+    const sourceFrame = source.frames.frame!;
+    const sourceImage = Object.values(sourceFrame.layerTree.nodes).find(layer => layer.kind === 'element' && layer.tag === 'img');
+    if (sourceImage?.kind !== 'element') throw new Error('Expected the source image');
+    Object.assign(sourceImage.attributes, writeDesignCopiedMediaAttribution({
+        credit: { text: 'Ada', url: 'https://example.com/ada' }, rights: { label: 'CC BY 4.0' },
+    }, sourceAsset.assetId));
+    seed('source', source, encodeDesignPackageV1({ snapshot: JSON.stringify(source), assets: [sourceAsset] }));
+    if (collision === 'library' || collision === 'same picture') {
+        const asset = collision === 'library' ? otherAsset : sourceAsset;
+        const library = { ...system, assets: [asset.assetId] };
+        seed('system', library, encodeDesignPackageV1({ snapshot: JSON.stringify(library), assets: [asset] }));
+    }
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'hero', title: 'Hero',
+        fromWork: { ref: ref('source'), frameId: 'frame', nodeId: sourceFrame.layerTree.roots[0]! },
+    });
+    const libraryRow = rows.get('system')!;
+    const library = decodeDesignPackageV1(libraryRow.bytes!);
+    const savedBlock = decodeDesignSystemContent(libraryRow.body, libraryRow.bytes).blocks![0]!;
+    const libraryImage = Object.values(savedBlock.layerTree.nodes).find(layer => layer.kind === 'element' && layer.tag === 'img');
+    if (libraryImage?.kind !== 'element' || !libraryImage.assetId) throw new Error('Expected the saved Library image');
+    expect(library.assets.get(libraryImage.assetId)?.bytes).toEqual(sourceAsset.bytes);
+    if (collision === 'library') expect(library.assets.get(otherAsset.assetId)?.bytes).toEqual(otherAsset.bytes);
+    if (collision === 'same picture') expect(library.assets.size).toBe(1);
+
+    if (collision === 'work') {
+        const destination = makeWork('<img alt="Existing picture">', otherAsset.assetId);
+        seed('target', destination, encodeDesignPackageV1({ snapshot: JSON.stringify(destination), assets: [otherAsset] }));
+    }
+    const destination = { ref: ref('target'), frameId: 'frame', systemRef: ref('system') };
+    await invoke(ids.insert, { ...destination, expectedRevision: rows.get('target')!.revision, blockId: 'hero' });
+    await invoke(ids.insertImage, {
+        ...destination, expectedRevision: rows.get('target')!.revision, assetId: libraryImage.assetId, alt: 'Standalone cover',
+    });
+    const assertImage = (title: string, asset: typeof sourceAsset, credited: boolean) => {
+        const layer = Object.values(readWork('target').frames.frame!.layerTree.nodes)
+            .find(layer => layer.kind === 'element' && layer.tag === 'img' && layer.attributes.alt === title);
+        if (layer?.kind !== 'element' || !layer.assetId) throw new Error('Expected the reopened image');
+        const media = decodeDesignPackageV1(rows.get('target')!.bytes!);
+        expect(media.assets.get(layer.assetId)).toMatchObject({ bytes: asset.bytes, mime: asset.mime });
+        const credit = designMediaCreditParts(layer);
+        if (credited) expect(credit).toContainEqual({ text: 'Ada', href: 'https://example.com/ada' });
+        else expect(credit).toEqual([]);
+        return layer.assetId;
+    };
+    const placed = assertImage('Library cover', sourceAsset, true);
+    const reopened = readWork('target');
+    const [photo] = reopened.parameters!;
+    expect(photo).toMatchObject({ defaultAssetId: placed });
+    expect(assertImage('Standalone cover', sourceAsset, true)).toBe(placed);
+    expect(serializeDesignMarkup(reopened.frames.frame!.layerTree, { assets: decodeDesignPackageV1(rows.get('target')!.bytes!).assets })).toContain('<figcaption>');
+    if (collision !== 'work') return;
+    expect(assertImage('Existing picture', otherAsset, false)).toBe(otherAsset.assetId);
+    const rootId = reopened.frames.frame!.layerTree.roots[1]!;
+    const edit = (mutationId: string, operations: Parameters<typeof editDesignWorkLayers>[2]) =>
+        designActions[DESIGN_ACTION_IDS.edit].run({
+            ref: ref('target'), expectedRevision: rows.get('target')!.revision, frameId: 'frame',
+            expectedFrameRevision: readWork('target').frames.frame!.frameRevision, mutationId, operations,
+        }, context);
+    const media = decodeDesignPackageV1(rows.get('target')!.bytes!);
+    const replacement = planDesignPlacementParameterEdit(reopened, 'frame', rootId, photo!.key,
+        { kind: 'asset', assetId: otherAsset.assetId }, media);
+    await edit('replace-library-picture', replacement.operations);
+    assertImage('Library cover', otherAsset, false);
+    const reset = planDesignPlacementParameterReset(readWork('target'), 'frame', rootId, photo!.key);
+    const changed = await edit('reset-library-picture', reset.operations) as { result: { inverse: Parameters<typeof editDesignWorkLayers>[2] } };
+    expect(assertImage('Library cover', sourceAsset, true)).toBe(placed);
+    await edit('undo-reset-library-picture', changed.result.inverse);
+    assertImage('Library cover', otherAsset, false);
+});
