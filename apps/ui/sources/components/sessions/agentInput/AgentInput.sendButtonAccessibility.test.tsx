@@ -1778,7 +1778,7 @@ describe('AgentInput (send button accessibility)', () => {
         await screen.pressByTestIdAsync('agent-input-dictation');
         await vi.waitFor(() => expect(recognition.start).toHaveBeenCalledOnce());
         await act(async () => { recognition.listeners.get('error')?.({ error: 'audio-capture' }); });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('voiceAssistant.dictationErrors.captureFailed'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('settingsVoice.local.machineErrors.speech_recognition_unavailable'));
         const { voiceDictationController } = await import('@/voice/dictation/voiceDictationRuntime');
         expect(voiceDictationController.getSnapshot().failure).toBeUndefined();
         expect(modalAlertMock).not.toHaveBeenCalled();
