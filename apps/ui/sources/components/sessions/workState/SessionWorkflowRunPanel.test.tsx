@@ -196,6 +196,25 @@ describe('SessionWorkflowRunPanel', () => {
         expect(tree.root.findAllByProps({ testID: 'workflow-run-large-show-more' })).toHaveLength(0);
     });
 
+    it('opens a long run on the agent still working, not on the ones that finished first', async () => {
+        const agents = Array.from({ length: 60 }, (_unused, index) => ({
+            id: `agent-${index}`,
+            title: `Agent ${index}`,
+            status: index === 58 ? 'active' as const : 'complete' as const,
+            updatedAt: index,
+        }));
+        const tree = await render({
+            runId: 'long',
+            snapshot: snapshot({ runId: 'long', totalAgents: 60, completedAgents: 59, agents }),
+            detailState: 'loaded',
+        });
+
+        const text = collectHostText(tree);
+        expect(text).toContain('Agent 58');
+        expect(text.indexOf('Agent 58')).toBeLessThan(text.indexOf('Agent 0'));
+        expect(text).not.toContain('Agent 59');
+    });
+
     it('stays memoized when a parent rebuilds the same values, and re-renders when one changes', async () => {
         const runA = headlineRun({ runId: 'a', title: 'Build', totalAgents: 2, completedAgents: 1 });
         const snapA = snapshot({ runId: 'a', totalAgents: 2, completedAgents: 1 });

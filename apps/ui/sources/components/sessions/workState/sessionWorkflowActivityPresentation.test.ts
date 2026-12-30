@@ -9,6 +9,7 @@ import {
 
 import {
     buildWorkflowActivityRows,
+    orderWorkflowRowsByWork,
     computeWorkflowPhaseRollup,
     buildWorkflowAgentRows,
     computeWorkflowRunRollup,
@@ -94,6 +95,40 @@ describe('groupWorkflowAgentsByPhase', () => {
     it('returns no groups when there are no phases', () => {
         const snap = snapshot({ agents: [{ id: 'x', title: 'X', status: 'active', updatedAt: 1 }] });
         expect(groupWorkflowAgentsByPhase(snap)).toEqual([]);
+    });
+});
+
+describe('orderWorkflowRowsByWork', () => {
+    const agent = (id: string, status: SessionWorkflowRunSnapshotV1['agents'][number]['status']) => (
+        { id, title: id, status, updatedAt: 1 }
+    );
+
+    it('lists working agents, then waiting ones, then the rest, each in launch order', () => {
+        const rows = orderWorkflowRowsByWork(buildWorkflowActivityRows(snapshot({
+            agents: [
+                agent('done', 'complete'), agent('failed', 'failed'), agent('queued', 'pending'),
+                agent('working', 'active'), agent('blocked', 'blocked'), agent('done-later', 'complete'),
+            ],
+        })));
+        expect(rows.map((row) => row.rowId)).toEqual(
+            ['working', 'blocked', 'queued', 'done', 'failed', 'done-later'].map((id) => agentRowId(id)),
+        );
+    });
+
+    it('moves a phase with working agents up together with its header', () => {
+        const rows = orderWorkflowRowsByWork(buildWorkflowActivityRows(snapshot({
+            phases: [
+                { id: 'p1', title: 'Research', order: 1, agentIds: ['r1'] },
+                { id: 'p2', title: 'Build', order: 2, agentIds: ['b1', 'b2'] },
+                { id: 'p3', title: 'Review', order: 3, agentIds: [] },
+            ],
+            agents: [agent('r1', 'complete'), agent('b1', 'complete'), agent('b2', 'active')],
+        })));
+        expect(rows.map((row) => row.rowId)).toEqual([
+            'run1:phase:p2', agentRowId('b2'), agentRowId('b1'),
+            'run1:phase:p1', agentRowId('r1'),
+            'run1:phase:p3',
+        ]);
     });
 });
 

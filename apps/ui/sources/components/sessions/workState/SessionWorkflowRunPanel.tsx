@@ -21,6 +21,7 @@ import type {
 import {
     buildWorkflowActivityRows,
     computeWorkflowRunRollup,
+    orderWorkflowRowsByWork,
     resolveActiveWorkflowPhasePosition,
 } from './sessionWorkflowActivityPresentation';
 import type { WorkflowActivityRowViewModel, WorkflowPhaseRollup } from './sessionWorkflowActivityTypes';
@@ -171,7 +172,7 @@ export const SessionWorkflowRunPanel = React.memo<SessionWorkflowRunPanelProps>(
     }, [props.snapshot]);
 
     const allRows = React.useMemo<readonly WorkflowActivityRowViewModel[]>(
-        () => (props.snapshot ? buildWorkflowActivityRows(props.snapshot) : []),
+        () => (props.snapshot ? orderWorkflowRowsByWork(buildWorkflowActivityRows(props.snapshot)) : []),
         [props.snapshot],
     );
     const visibleRows = allRows.slice(0, visibleRowCount);

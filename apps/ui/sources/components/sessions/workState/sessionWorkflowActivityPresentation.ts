@@ -227,6 +227,47 @@ export function buildWorkflowActivityRows(snapshot: SessionWorkflowRunSnapshotV1
     return rows;
 }
 
+const WORK_RANK: Readonly<Record<SessionWorkflowAgentStatusV1, number>> = {
+    active: 0,
+    blocked: 0,
+    pending: 1,
+    complete: 2,
+    failed: 2,
+    cancelled: 2,
+    unknown: 2,
+};
+
+/**
+ * Work in flight first, for a live panel that shows only the first rows of a long run.
+ *
+ * Producer order is launch order, so without this the agents still running sit below every finished
+ * one. A phase moves as a whole, header included; ties keep their order.
+ */
+export function orderWorkflowRowsByWork(
+    rows: readonly WorkflowActivityRowViewModel[],
+): readonly WorkflowActivityRowViewModel[] {
+    const groups: Array<{
+        rank: number;
+        header: WorkflowActivityRowViewModel[];
+        agents: Array<{ rank: number; row: WorkflowActivityRowViewModel }>;
+    }> = [];
+    for (const row of rows) {
+        if (row.kind === 'phaseHeader' || groups.length === 0) {
+            groups.push({ rank: WORK_RANK.complete, header: row.kind === 'phaseHeader' ? [row] : [], agents: [] });
+        }
+        if (row.kind !== 'agent') continue;
+        const group = groups[groups.length - 1];
+        const rank = WORK_RANK[row.agent.status];
+        group.rank = Math.min(group.rank, rank);
+        group.agents.push({ rank, row });
+    }
+    const byRank = (a: { rank: number }, b: { rank: number }) => a.rank - b.rank;
+    return groups.sort(byRank).flatMap((group) => [
+        ...group.header,
+        ...group.agents.sort(byRank).map(({ row }) => row),
+    ]);
+}
+
 /**
  * Progress meter tone for `MeterBar`: success/warning/danger/neutral from a run-level rollup.
  *
