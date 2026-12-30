@@ -5,7 +5,7 @@ import { HappierShareSheet, HappierShareSummary } from '../presentation/sharing/
 import { buildShareSheetSelectionStep, SHARE_DIRECTORY_KINDS, ShareHelp, shareSheetStepId } from './buildShareSheetSelectionStep.js';
 import { useShareSheetHost } from './useShareSheetHost.js';
 import type { ShareSheetHost } from './shareSheetHost.js';
-import type { ShareCandidateRowModel, ShareDirectoryKind, ShareGrantRowModel, ShareSheetActions, ShareSheetCommit, ShareSheetModel } from './shareGrantModels.js';
+import type { ShareCandidateRowModel, ShareDirectoryKind, ShareGrantRowModel, ShareSheetActions, ShareSheetCommit, ShareSheetFooterStatus, ShareSheetModel } from './shareGrantModels.js';
 import type { ShareSheetAdapter, ShareSheetPresentation } from './shareSheetModels.js';
 const noop = () => {};
 export type ShareSheetProps<TRow extends ShareGrantRowModel> = Readonly<{
@@ -154,7 +154,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     const [tab, setTab] = React.useState<'people' | 'link'>(() => linkTab && props.openRowRequest?.key === 'public-link' ? 'link' : 'people');
     const [linkOpened, setLinkOpened] = React.useState(false);
     const hasLinkTab = linkTab !== null;
-    const [linkCommit, setLinkCommit] = React.useState<ShareSheetCommit | null>(null);
+    const [linkCommit, setLinkCommit] = React.useState<ShareSheetCommit | ShareSheetFooterStatus | null>(null);
     React.useEffect(() => {
         if (hasLinkTab && props.openRowRequest?.key === 'public-link') {
             setLinkOpened(true);
@@ -232,7 +232,10 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     const publishRow = publish ? <host.NavigationRow icon="store" title={publish.label} subtitle={publish.description}
         testID={`${idPrefix}${adapter.namespace}-publish-to-store`} onPress={publish.onOpen} /> : null;
     // The Link pane's commit stands in the footer, so the row under both panes never covers it.
-    const commit = tab === 'link' ? linkCommit : null;
+    const linkFooter = tab === 'link' ? linkCommit : null;
+    const commit = linkFooter && 'onPress' in linkFooter ? linkFooter : null;
+    // A phone keeps the footer for Done; the link's own row says the same count above it.
+    const status = linkFooter && 'status' in linkFooter && presentation === 'full' && !phone ? linkFooter.status : undefined;
     const list = <host.List rootStep={rootStep} syncActiveStep={activeStep ?? undefined}
         onActiveStepChange={(step) => {
             setDirectoryKind(model.directory.sections.find((section) => step.id === shareSheetStepId(adapter.namespace, section.kind))?.kind);
@@ -278,7 +281,8 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     const paneShown = presentation === 'full' ? PANE_FILL : PANE_FIT;
     return <HappierShareSheet testID={testID} presentation={presentation} phone={phone} host={presentationHost} Button={host.Button}
         handoffs={peopleComposition ? handoffs.filter(action => action.testID !== `${idPrefix}${adapter.namespace}-publish-to-store`) : handoffs}
-        note={commit ? commit.note : presentation === 'full' ? adapter.footnote ?? (peopleComposition && tab === 'people' ? host.text('shareSheet.footnote') : undefined) : undefined}
+        noteIcon={status ? <host.Icon name="eye" /> : undefined}
+        note={commit ? commit.note : status ? status : presentation === 'full' ? adapter.footnote ?? (peopleComposition && tab === 'people' ? host.text('shareSheet.footnote') : undefined) : undefined}
         // Finishing stays quiet beside a link; while the link is still being set up, leaving is its Cancel.
         primary={props.primaryAction ?? commit ?? (peopleComposition && tab === 'people' ? done : undefined)}
         cancel={commit && done && !props.primaryAction ? { ...done, label: host.text('common.cancel') } : undefined}

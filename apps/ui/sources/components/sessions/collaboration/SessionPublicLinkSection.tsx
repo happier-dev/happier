@@ -11,7 +11,7 @@ import { resolveHomeGovernanceViewState } from '@/components/settings/home/gover
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
-import type { ShareSheetCommit } from '@happier-dev/plugin-ui/components';
+import type { ShareSheetCommit, ShareSheetFooterStatus } from '@happier-dev/plugin-ui/components';
 import { ShareSheetButton } from '@/components/sharing/sharePresentationHost';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
@@ -145,7 +145,7 @@ export function SessionPublicLinkSection(props: Readonly<{
     shareable: boolean;
     testID?: string;
     presentation?: 'card' | 'inline';
-    publishCommit?: (commit: ShareSheetCommit | null) => void;
+    publishCommit?: (footer: ShareSheetCommit | ShareSheetFooterStatus | null) => void;
 }>): React.ReactElement | null {
     const { link } = props;
     if (!link.enabled) return null;
@@ -246,7 +246,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     /** What the people who open the link get. */
     guestView?: React.ReactNode;
     /** A sheet with a footer takes the first link's Create there; absent, the setup draws its own button. */
-    publishCommit?: (commit: ShareSheetCommit | null) => void;
+    publishCommit?: (footer: ShareSheetCommit | ShareSheetFooterStatus | null) => void;
     /** Another operation on the issued link, drawn in the card's action row. */
     linkControl?: React.ReactNode;
     /** What the owner of this link learned about it, drawn first among the card's notices. */
@@ -379,6 +379,14 @@ export function SessionPublicLinkCard(props: Readonly<{
             disabled: creationDisabled, loading: creating, onPress: () => { void latestCreate.current(); } });
         return () => publishCommit(null);
     }, [commitsInFooter, createLabel, creating, creationDisabled, publishCommit, setupNote]);
+    const footerStatus = props.presentation !== 'inline' || !publicShare || !active ? null
+        : publicShare.maxUses === null ? t('session.sharing.usageCountUnlimited', { used: publicShare.useCount })
+            : t('shareSheet.publicLink.usesOfMax', { used: publicShare.useCount, max: publicShare.maxUses });
+    React.useLayoutEffect(() => {
+        if (footerStatus === null || !publishCommit) return undefined;
+        publishCommit({ status: footerStatus });
+        return () => publishCommit(null);
+    }, [footerStatus, publishCommit]);
 
     const inline = props.presentation === 'inline';
     const openLink = () => {

@@ -30,6 +30,8 @@ export type HappierShareSheetProps = Readonly<{
   cancel?: HappierShareAction;
   /** The footer's one consequence line ("Their agents use it through your machine"): words, or words with a link. */
   note?: ReactNode;
+  /** The mark before the footer's line, on its text line. */
+  noteIcon?: ReactNode;
   Button?: ComponentType<HappierShareSheetButtonProps>;
   /** The action bar's size, for a host that keeps its own floating notices off it. */
   onFooterLayout?: (event: LayoutChangeEvent) => void;
@@ -71,7 +73,7 @@ export function HappierShareSheet(props: HappierShareSheetProps) {
       styles.footer, { borderTopColor: host.borderColor }, stackPhoneFooter ? styles.phoneStack : null,
     ]}>
       {hasLead || !stackPhoneFooter ? <View style={[styles.handoffs, stackPhoneFooter ? styles.phoneStack : null]}>
-        {note ? <View style={styles.footerNote}><Text tone="secondary" variant="meta">{note}</Text></View> : null}
+        {note ? <View style={styles.footerNote}>{props.noteIcon}<Text tone="secondary" variant="meta">{note}</Text></View> : null}
         {props.handoffs?.map((action, index) => <Button key={action.testID ?? index} {...action} emphasis="secondary"
           style={actionStyle} />)}
       </View> : null}
@@ -139,7 +141,7 @@ const styles = StyleSheet.create({
     gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
   // Done keeps the trailing edge: a long note or several hand-offs wrap inside this side, never push Done to a line of its own.
   handoffs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1, minWidth: 0, gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
-  footerNote: { flexShrink: 1, minWidth: 0 },
+  footerNote: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx, flexShrink: 1, minWidth: 0 },
   action: { flexGrow: 0 },
   phoneStack: { flexDirection: 'column', alignItems: 'stretch', flexWrap: 'nowrap' },
   phoneAction: { alignSelf: 'stretch' },

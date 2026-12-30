@@ -126,6 +126,9 @@ export type ShareSheetCommit = Readonly<{
     onPress(): void;
 }>;
 
+/** A tab with nothing left to commit says only how things stand ("3 of 50 uses"), beside Done. */
+export type ShareSheetFooterStatus = Readonly<{ status: string }>;
+
 /** Rendering context the sheet hands to an adapter's own sections. */
 export type ShareSheetSectionContext = Readonly<{
     /** Prefix for every testID this sheet renders (empty for the default host). */
@@ -140,9 +143,9 @@ export type ShareSheetSectionContext = Readonly<{
     revealSuggestions?: boolean;
     /**
      * A full sheet's Link tab hands its one commit (Create public link) to the sheet's footer, or withdraws it with
-     * null. Absent, the pane draws its own button.
+     * null. A link that is already on hands over how it stands instead. Absent, the pane draws its own button.
      */
-    publishCommit?: (commit: ShareSheetCommit | null) => void;
+    publishCommit?: (footer: ShareSheetCommit | ShareSheetFooterStatus | null) => void;
     onExpand(key: string): void;
 }>;
 

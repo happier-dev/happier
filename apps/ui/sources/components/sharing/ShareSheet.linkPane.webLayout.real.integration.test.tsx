@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import type { ShareSheetSectionContext } from '@happier-dev/plugin-ui/components';
+import type { StoredContentPublicShareV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 
 const windowSize = vi.hoisted(() => ({ width: 390, height: 844 }));
@@ -39,10 +40,12 @@ const { useDocumentPublicLinkController } = await import('./documents/useDocumen
 const { t } = await import('@/text');
 
 const noop = () => {};
+/** The link the Home answers with; null while none is made. */
+let publishedLink: StoredContentPublicShareV1 | null = null;
 function DesignShare({ onClose }: { onClose: () => void }) {
     // Links are read and written on the Home, outside this test: the pane shows a link that isn't made yet.
     const link = { ...useDocumentPublicLinkController({ artifactId: 'poster', kind: 'design_preview.v1', enabled: false, canManage: true,
-        scope: { serverId: 'home', accountId: 'owner' } }), loaded: true, loading: false, canChoosePhotoDelivery: true };
+        scope: { serverId: 'home', accountId: 'owner' } }), publication: publishedLink, loaded: true, loading: false, canChoosePhotoDelivery: true };
     const adapter = { ...createDocumentShareAdapter({ artifactId: 'poster', kind: 'design_preview.v1', grants: [], loading: false,
         readOnly: false, retryContent: noop }), composition: 'people' as const,
         publishToStore: { label: t('capabilities.store.community.publish.destinationFile'),
@@ -82,6 +85,29 @@ it.each([{ width: 390, height: 844 }, { width: 1440, height: 900 }])('shows Crea
         expect(create.right, 'inside the window').toBeLessThanOrEqual(viewport.width);
         expect(layout.rects.get('document-share-publish-to-store'), 'the row is there once').toHaveLength(1);
     } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+/** A link that is on says how often it was opened beside Done; a phone keeps the footer for Done alone. */
+it.each([{ width: 390, height: 844, inFooter: false }, { width: 1440, height: 900, inFooter: true }])('says the uses of a live link beside Done at $width: $inFooter', async ({ inFooter, ...viewport }) => {
+    Object.assign(windowSize, viewport);
+    publishedLink = { id: 'poster-link', subject: { kind: 'artifact', id: 'poster' }, expiresAt: null, maxUses: 50, useCount: 3,
+        isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<ModalProvider>{null}</ModalProvider>));
+        await act(async () => { presentShareSheet({ component: DesignShare, props: {}, title: 'Share Poster', subtitle: 'Design', testID: 'share-modal' }); });
+        await act(async () => document.querySelector<HTMLElement>('[data-testid="document-share-public-link"]')!.click());
+        const footer = document.querySelector('[data-testid="document-share-editor:footer"]')!;
+        expect(footer.textContent?.includes(t('shareSheet.publicLink.usesOfMax', { used: 3, max: 50 }))).toBe(inFooter);
+        expect(footer.querySelector('[data-testid="document-share-done"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="session-public-link-options-create"]')).toBeNull();
+    } finally {
+        publishedLink = null;
         await act(async () => root.unmount());
         host.remove();
     }
