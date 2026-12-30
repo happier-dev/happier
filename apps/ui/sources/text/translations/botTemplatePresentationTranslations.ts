@@ -57,7 +57,8 @@ const n =
     (count === 1 ? one : other).replace('{count}', String(count));
 
 /** Bot template card, preview and summary copy (round-2 lab language). */
-export const botTemplatePresentationTranslations = {
+// One shape for every language: `copy` spreads it, and a union would be written out once per language (TS7056).
+export const botTemplatePresentationTranslations: Record<SupportedLanguage, Words> = {
   en: {
     deleteTemplate: 'Delete template', deleteTemplateEllipsis: 'Delete template…',
     deleteTemplateDescription: 'Copies people already made from this template will keep working.',
@@ -622,4 +623,4 @@ export const botTemplatePresentationTranslations = {
     whereItRuns: '執行位置',
     templateSection: '範本', templateSectionDescription: named('他人以此建立自己的{name}。'), namedTemplate: named('{name}範本'), giveCopyEllipsis: '提供副本…',
   },
-} satisfies Record<SupportedLanguage, Words>;
+};

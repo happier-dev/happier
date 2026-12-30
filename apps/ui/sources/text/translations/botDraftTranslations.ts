@@ -251,7 +251,8 @@ const draftWords = {
 
 /** A Bot's draft: its own words in the New bot window, what it still needs, its instructions and its first message. */
 export function botDraftTranslations(language: SupportedLanguage) {
-    const w = draftWords[language];
+    // One shape for every language, not a union that the caller's spread would multiply (TS7056).
+    const w: Words = draftWords[language];
     return {
         ...w,
         needsChecking: fillTranslation<{ machine: string }>(w.needsChecking),
