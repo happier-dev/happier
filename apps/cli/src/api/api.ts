@@ -2425,7 +2425,10 @@ export class ApiClient {
       && this.credential.encryption.contentRoot === undefined;
     const { ApiSessionClient } = await import('./session/sessionClient');
     const defaultsLoader = !restrictedRuntime && sessionOptions.metadataAuthority?.kind !== 'shared_editor'
-      ? createCliManagedSessionDefaultsContextLoader({ credentials: this.credential, serverId, serverHttpBaseUrl })
+      ? createCliManagedSessionDefaultsContextLoader({
+        credentials: this.credential, serverId, serverHttpBaseUrl,
+        homeReadOrigin: { owner: 'session-runtime', purpose: 'read-managed-defaults', callSite: 'api/api.ts#sessionSyncClient' },
+      })
       : undefined;
     // The choices for this Session's own Project and Team, read with its own sign-in.
     // Folders name the Home by its identity, not by the name this computer saved it under.

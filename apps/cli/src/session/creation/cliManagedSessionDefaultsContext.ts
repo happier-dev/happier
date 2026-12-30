@@ -74,7 +74,7 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
   /** A detached Run can already hold the creating Account via admitted machine bootstrap. */
   requesterHome?: Readonly<{ homeId: string; read: ReadHomeSessionDefaults; isCurrent(): Promise<boolean> }>;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
-  'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>
+  'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey' | 'homeReadOrigin'>
 ): ManagedSessionDefaultsContextLoaderV1 & Readonly<{
   /** A Project's name as its lists show it, for naming where a default came from; absent when it can't be read. */
   readProjectTitle?(project: QualifiedProjectKeyV1): Promise<string | undefined>;
@@ -87,7 +87,8 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     home ??= createAccountServerActionDeps({ credentials: input.credentials, token: input.credentials.token,
       serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
       serverIdentityId: input.serverIdentityId, externalActionMachineInstallationId: input.externalActionMachineInstallationId,
-      externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey });
+      externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey,
+      ...(input.homeReadOrigin ? { homeReadOrigin: input.homeReadOrigin } : {}) });
     return home;
   };
   let sources: ReturnType<typeof createCliProjectSourceActionDeps> | undefined;

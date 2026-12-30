@@ -20,8 +20,7 @@ import { WorkflowDefinitionCreateResultV1Schema, WorkflowRunStartResultV1Schema,
 import { ExecutionRunGetResponseSchema, ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { accountApiTokenLabelBindingV1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -89,8 +88,7 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
       serverPreloadModules: [new URL('../../src/testkit/process/sessionDefaultsRequestCensusPreload.mjs', import.meta.url).href],
       serverEnv: { ...features, HAPPIER_E2E_SESSION_DEFAULTS_REQUEST_CENSUS: JSON.stringify({
         path: requestCensusPath, homeRoute: homeDefaultsPath, privateRowsReadRoute: `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`,
-        bodyFrameHeader: EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, signatureHeader: EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-      }) },
+        }) },
     });
     const ownerAccount = await fixture.createAccount('matrix-owner');
     expect((await fixture.claimHomeOwner(ownerAccount)).result.status).toBe('claimed');
@@ -364,13 +362,23 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
       const census = (await readFile(requestCensusPath)).subarray(censusOffset).toString('utf8').trim();
       const requests = census ? census.split('\n').map(line => JSON.parse(line) as {
         kind: 'home' | 'privateRows'; signed: boolean; statusCode: number;
+        origin?: { owner: string; purpose: string };
       }) : [];
-      const homeReads = requests.filter(request => request.kind === 'home');
-      if (context === 'signed-home' && entry === 'daemon-credential') {
-        // The daemon can use a caught-up Account feed. Person Actions may read this projection with Account authentication.
-        expect(homeReads.filter(request => request.statusCode === 200 && !request.signed)).toEqual([]);
+      const matchesRuntimeDefaults = (request: typeof requests[number]) => request.kind === 'home'
+        && request.origin?.owner === 'session-runtime' && request.origin.purpose === 'read-managed-defaults';
+      if (context === 'signed-home' && (entry === 'daemon-credential' || entry === 'mcp')) {
+        const admittedReads = requests.filter(request => request.kind === 'home' && !matchesRuntimeDefaults(request));
+        for (const read of requests.filter(matchesRuntimeDefaults)) {
+          expect(read).toMatchObject({ signed: false, tokenKind: 'terminal', authAuthority: 'present_user',
+            accountId: readAccountIdFromToken(member.credentials.token) });
+        }
+        // MCP inherits the already-applied profile. A signed daemon Action can use its caught-up Account feed.
+        if (entry === 'mcp') expect(admittedReads).toEqual([]);
+        else for (const read of admittedReads.filter(request => request.statusCode === 200)) {
+          expect(read).toMatchObject({ signed: true, actionId: 'session.spawn_new',
+            accountId: readAccountIdFromToken(member.credentials.token) });
+        }
       }
-      if (context === 'signed-home' && entry === 'mcp') expect(homeReads).toEqual([]);
       if (entry === 'pat') expect(requests).toEqual([]);
     }
     async function executeSignedSpawn(credentials: Account['credentials']) {

@@ -17,6 +17,8 @@ import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/m
 import { openManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import { externalActionHeaderRefusalFailure, refuseExternalActionHeaders, requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import axios from '@/api/client/credentialAxios';
+import { requestOriginHeaders } from '@/api/client/requestOrigin';
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1, AccountErasurePreviewResponseV1Schema, accountErasureReviewUnavailable,
   openAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { QualifiedProviderAccountUsageOwnershipError } from '@/api/client/qualifiedConnectedAccountApi';
@@ -296,6 +298,7 @@ export function createAccountServerActionDeps(input: Readonly<{
   machineId?: string;
   /** Called immediately before a Home Action request is handed to Axios. */
   onRequestIssued?: () => void;
+  homeReadOrigin?: RequestOriginDeclaration;
   /** Transport deadline for the optional pre-Send entitlement observation. */
   credentialEntitlementReadTimeoutMs?: number;
   /** Existing Machine installation key used only for Home-authorized external Action requests. */
@@ -2196,7 +2199,9 @@ export function createAccountServerActionDeps(input: Readonly<{
         if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
         const accept = acceptProjection ?? leveledSessionSettingsHttpProjectionForOutputSchemaV1(outputSchema);
         const dispatch = await dispatchAccountServerActionHttpRequest({
-          headers: requestHeaders.headers,
+          headers: sideEffectClass === 'read' && input.homeReadOrigin
+            ? { ...requestHeaders.headers, ...requestOriginHeaders(input.homeReadOrigin) }
+            : requestHeaders.headers,
           method: request.method,
           path: request.path,
           ...(request.body === undefined ? {} : { body: request.body }),
