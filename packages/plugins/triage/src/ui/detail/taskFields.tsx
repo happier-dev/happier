@@ -15,7 +15,7 @@ import { describeTriageSourceFailureV1, type TriageTaskCreationPlaceV1, type Tri
 import { TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1,
   TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, type TriageTaskDraftV1 } from '../../actions/tasksProtocol.js';
 import type { TriageListRowV1 } from '../../projection/listWindow.js';
-import { isCurrentTriageTaskTransitionV1 } from '../../projection/taskTransitions.js';
+import { buildTriageTaskTransitionV1, isCurrentTriageTaskTransitionV1 } from '../../projection/taskTransitions.js';
 import type { TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
 import type { TriageListTaskFactsV1 } from '../list/sections.js';
 import type { TriageMountedConfiguredSourceV1 } from '../configuration/useTriageConfiguredSources.js';
@@ -102,8 +102,8 @@ function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, 
   const word = (transition: TaskTransition) => presentTriageStatusWordV1(transition.label, text);
   const prepare = (transition: TaskTransition, fieldValues?: ReturnType<typeof TriageTaskTransitionFieldValuesV1Schema.parse>) => {
     if (disabled || address === null) return null;
-    return write.prepare(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, { v: 1, ...address, transitionId: transition.id,
-      ...(fieldValues === undefined ? {} : { fieldValues }) }, { label: word(transition), state: transition.state });
+    return write.prepare(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
+      buildTriageTaskTransitionV1(address, transition.id, fieldValues), { label: word(transition), state: transition.state });
   };
   const settle = (execution: PluginUiActionControlExecution, target: string) => {
     const result = write.settle(execution);

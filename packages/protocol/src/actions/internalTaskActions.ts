@@ -3,6 +3,7 @@ export { INTERNAL_TASK_ACTION_IDS } from './internalTaskActionIdsV1.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPatchV1Schema, TodoItemV1Schema,
   TodoReadinessReasonV1ProtocolSchema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../todos/todoSessionLinkV1.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
@@ -55,7 +56,10 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
 }) }));
 export const InternalTaskCreateInputSchema = lazyZodSchema(() => z.union([singleTaskCreate, InternalTaskPlanCreateInputSchema]));
 export const InternalTaskEditInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
-  expectedVersion, fields: z.extend(TodoItemPatchV1Schema, { parentId: z.optional(z.nullable(taskParent)) }) }));
+  expectedVersion, fields: z.extend(TodoItemPatchV1Schema, {
+    parentId: z.optional(z.nullable(taskParent)),
+    hold: z.optional(z.nullable(z.strictObject({ reason: z.optional(z.string()) }))),
+  }) }));
 export const InternalTaskTransitionInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion, state: TodoStateV1Schema, claim: z.optional(asProtocolZod(TodoClaimMutationV1ProtocolSchema)) }));
 export const InternalTaskDeleteInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress }));
@@ -76,9 +80,15 @@ export const InternalTaskListOutputSchema = lazyZodSchema(() => z.discriminatedU
     notReadyTasks: z.optional(z.array(z.extend(TaskResourceAddressV1Schema, { reason: asProtocolZod(TodoReadinessReasonV1ProtocolSchema) }))) }),
   unavailable, failed, refused,
 ]));
+const taskMutationApplied = lazyZodSchema(() => z.strictObject({
+  status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: InternalTaskSnapshotSchema,
+}));
+const taskMutationFailures = [unavailable, failed, refused, z.strictObject({ status: z.literal('uncertain'), reason: z.string() })] as const;
 export const InternalTaskMutationOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: InternalTaskSnapshotSchema }),
-  unavailable, failed, refused, z.strictObject({ status: z.literal('uncertain'), reason: z.string() }),
+  taskMutationApplied, ...taskMutationFailures,
+]));
+const internalTaskEditOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.extend(taskMutationApplied, { clearedHold: TodoItemV1Schema.shape.hold }), ...taskMutationFailures,
 ]));
 export const InternalTaskPlanCreateAppliedSchema = lazyZodSchema(() => z.strictObject({
   status: z.literal('plan_applied'), scope: InternalTaskScopeSchema,
@@ -122,7 +132,7 @@ export const InternalTaskLabelColorOutputSchema = lazyZodSchema(() => z.discrimi
   z.strictObject({ status: z.literal('applied'), scope: InternalTaskScopeSchema, labelCatalog: z.array(TodoLabelColorV1Schema) }),
   unavailable, failed, refused, z.strictObject({ status: z.literal('uncertain'), reason: z.string() }),
 ]));
-export type InternalTaskActionOutput = InternalTaskListOutput | z.infer<typeof InternalTaskCreateOutputSchema> | InternalTaskReadOutput | InternalTaskAccessOutput | InternalTaskPrepareOutput
+export type InternalTaskActionOutput = z.infer<typeof internalTaskEditOutputSchema> | InternalTaskListOutput | z.infer<typeof InternalTaskCreateOutputSchema> | InternalTaskReadOutput | InternalTaskAccessOutput | InternalTaskPrepareOutput
   | z.infer<typeof InternalTaskDeleteOutputSchema>
   | z.infer<typeof InternalTaskLabelColorOutputSchema>;
 const shared = { safety: 'safe', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
@@ -174,7 +184,8 @@ function createInternalTaskActionSpecs() {
     ] },
     bindings: { mcpToolName: 'tasks_internal_create' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'create'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.edit', title: 'Edit Happier task', description: 'Apply supported fields to the addressed task, preserving concurrent fields and Session links.',
-    sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskEditInputSchema, outputSchema: InternalTaskMutationOutputSchema,
+    sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskEditInputSchema, outputSchema: internalTaskEditOutputSchema,
+    approvalPolicy: { agentDefaultForInput: input => readRecord(readRecord(input).fields).hold === null },
     approvalPresentation: { technicalInputPaths: ['expectedVersion'] },
     inputHints: { description: 'Change the task details while keeping its existing Session links.', fields: [
       { path: 'scope', title: 'Task Home and Account', widget: 'json' },

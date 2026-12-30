@@ -76,6 +76,7 @@ it('filters by source-confirmed readiness and keeps unreadable blockers out of R
         ['blocked', { ready: false, reason: 'blocker_not_terminal' }],
         ['released', { ready: false, reason: 'task_claimed' }],
         ['later-claim', { ready: false, reason: 'task_claimed' }],
+        ['paused', { ready: false, reason: 'on_hold', taskId: 'job', hold: { at: 1, by: { kind: 'person', accountId: 'owner' } } }],
         ['unknown', undefined],
     ] as const;
     const rows = observations.map(([entryId, taskReadiness]) => ({
@@ -84,7 +85,7 @@ it('filters by source-confirmed readiness and keeps unreadable blockers out of R
     }));
     const releasedClaimVersions = Object.fromEntries(rows.filter(({ entryRef }) => entryRef.entryId !== 'ready')
         .map(({ entryRef }) => [triageEntryRowKey(entryRef), entryRef.entryId === 'later-claim' ? 1 : 2]));
-    for (const [ready, expected] of [[true, ['ready', 'released']], [false, ['blocked', 'later-claim', 'unreadable']]] as const) {
+    for (const [ready, expected] of [[true, ['ready', 'released']], [false, ['blocked', 'later-claim', 'paused', 'unreadable']]] as const) {
         const filters = TriageListFilterSelectionV1Schema.parse({ ...TRIAGE_LIST_NO_FILTERS_V1, ready });
         expect(fold({ observations: rows, lens: { filters, releasedClaimVersions } }).rows.map(row => row.entryRef.entryId).sort())
             .toEqual(expected);
@@ -92,9 +93,9 @@ it('filters by source-confirmed readiness and keeps unreadable blockers out of R
     const filters = { ...TRIAGE_LIST_NO_FILTERS_V1, ready: true };
     const window = fold({ observations: rows, lens: { filters, releasedClaimVersions, limit: 1 } });
     expect(window.rows).toHaveLength(1);
-    expect(window.notReadyReasonCounts).toEqual({ blocker_not_terminal: 1, blocker_unreadable: 1 });
+    expect(window.notReadyReasonCounts).toEqual({ blocker_not_terminal: 1, blocker_unreadable: 1, on_hold: 1 });
     const narrowed = fold({ observations: rows, lens: { filters: { ...filters, labels: ['unmatched'] } } });
-    expect(narrowed.notReadyReasonCounts).toEqual({ blocker_not_terminal: 0, blocker_unreadable: 0 });
+    expect(narrowed.notReadyReasonCounts).toEqual({ blocker_not_terminal: 0, blocker_unreadable: 0, on_hold: 0 });
 });
 
 function present(input: Readonly<{

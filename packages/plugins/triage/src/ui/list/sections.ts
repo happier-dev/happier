@@ -7,7 +7,7 @@ import { presentTriageStatusWordV1, projectTriageDetailFieldsV1, projectTriageDe
 
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { CORPUS_LANE } from '../../corpus/fold/lane.js';
-import { createTriageListLensMatcherV1, TRIAGE_LIST_NO_FILTERS_V1, triageEntryRowKey, triageTaskCompletionMatchesWindowV1,
+import { createTriageListLensMatcherV1, readTriageListTaskReadinessV1, TRIAGE_LIST_NO_FILTERS_V1, triageEntryRowKey, triageTaskCompletionMatchesWindowV1,
   type TriageListLensV1, type TriageListRowV1 } from '../../projection/listWindow.js';
 import type { TriagePinnedEntryV1 } from '../marks/pinCommand.js';
 import {
@@ -20,7 +20,8 @@ import {
 import type { TriageEntryDisplayTextV1 } from '../window/entryDisplay.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { readTriageEntryAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
-import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { indexTriagePersonalTaskOrderV1 } from '../../internalTasks/listProjection.js';
 import { TRIAGE_PR_VIEW_INVENTORY_V1 } from './viewInventory.js';
 
 /**
@@ -109,12 +110,15 @@ export function readTriageTaskBlockerNameV1(item: TriageListItemV1 | undefined):
   return item === undefined ? null : item.row.designation ?? item.row.title;
 }
 
-function readTaskFacts(row: TriageListRowV1 | null, declared?: TriageTaskCapabilitiesV1): TriageListTaskFactsV1 | null {
-  const snapshot = row?.content?.outcome.snapshot;
+function readTaskFacts(row: TriageListRowV1 | null, releasedClaims: TriageListLensV1['releasedClaimVersions'],
+  declared?: TriageTaskCapabilitiesV1): TriageListTaskFactsV1 | null {
+  if (row === null) return null;
+  const snapshot = row.content?.outcome.snapshot;
   if (snapshot === undefined) return null;
   // Display content may come from a different connection. A write affordance
   // uses only the exact selected connection's workflow, as the detail does.
-  const selected = row === null ? null : readTriageSelectedObservationV1(row);
+  const selected = readTriageSelectedObservationV1(row);
+  const readiness = readTriageListTaskReadinessV1(row, releasedClaims);
   const capabilities = selected === null ? undefined : selected.observation.snapshot.taskCapabilities ?? declared;
   const completing = capabilities?.transitions?.find(transition => transition.id === capabilities.completingTransitionId
     && triageTaskStatusCategoryV1(transition.state) === 'completed');
@@ -124,7 +128,7 @@ function readTaskFacts(row: TriageListRowV1 | null, declared?: TriageTaskCapabil
     ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
     ...(row?.content?.outcome.viewer.involvement.includes('assignee') === true ? { assignedToViewer: true as const } : {}),
     relations: snapshot.relations ?? null,
-    ...(snapshot.taskReadiness === undefined ? {} : { readiness: snapshot.taskReadiness }),
+    ...(readiness === undefined ? {} : { readiness }),
     ...(snapshot.dueDate === undefined ? {} : { dueDate: snapshot.dueDate }),
     ...(snapshot.completedAtMs === undefined ? {} : { completedAtMs: snapshot.completedAtMs }),
     ...(completing === undefined ? {} : { completingTransitionId: completing.id }),
@@ -277,7 +281,7 @@ export function planTriageListItemsV1(input: Readonly<{
       signal: readSignal(projected, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
       locator: projected === null ? null : readTriageSelectedObservationV1(projected)?.observation.locator ?? null,
-      ...(input.tasks === undefined ? {} : { task: readTaskFacts(projected, input.tasks.capabilitiesOf?.(pin.entryRef)) }),
+      ...(input.tasks === undefined ? {} : { task: readTaskFacts(projected, input.lens?.releasedClaimVersions, input.tasks.capabilitiesOf?.(pin.entryRef)) }),
     });
   });
   for (const windowRow of input.rows) {
@@ -294,21 +298,22 @@ export function planTriageListItemsV1(input: Readonly<{
       signal: readSignal(windowRow, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
       locator: readTriageSelectedObservationV1(windowRow)?.observation.locator ?? null,
-      ...(input.tasks === undefined ? {} : { task: readTaskFacts(windowRow, input.tasks.capabilitiesOf?.(windowRow.entryRef)) }),
+      ...(input.tasks === undefined ? {} : { task: readTaskFacts(windowRow, input.lens?.releasedClaimVersions, input.tasks.capabilitiesOf?.(windowRow.entryRef)) }),
     }));
   }
   if (input.lens?.sort === undefined && input.tasks?.personalOrder !== undefined) {
-    const rank = new Map(input.tasks.personalOrder.map((id, index) => [id, index]));
-    const groups = new Map<TriageListGroupIdV1, { slots: number[]; items: TriageListItemV1[] }>();
+    const rankOf = indexTriagePersonalTaskOrderV1(input.tasks.personalOrder, input.tasks.personalAccountId);
+    const groups = new Map<TriageListGroupIdV1, { slots: number[]; items: { item: TriageListItemV1; rank: number }[] }>();
     for (const [index, item] of items.entries()) {
-      if (!isPersonalTaskReferenceV1(item.row.entryRef, input.tasks.personalAccountId) || !rank.has(item.row.entryRef.entryId)) continue;
+      const rank = rankOf(item.row.entryRef);
+      if (rank === undefined) continue;
       const key = input.groupOf?.(item) ?? item.group;
       const group = groups.get(key) ?? { slots: [], items: [] };
-      group.slots.push(index); group.items.push(item); groups.set(key, group);
+      group.slots.push(index); group.items.push({ item, rank }); groups.set(key, group);
     }
     for (const group of groups.values()) {
-      group.items.sort((left, right) => rank.get(left.row.entryRef.entryId)! - rank.get(right.row.entryRef.entryId)!);
-      group.slots.forEach((slot, index) => { items[slot] = group.items[index]!; });
+      group.items.sort((left, right) => left.rank - right.rank);
+      group.slots.forEach((slot, index) => { items[slot] = group.items[index]!.item; });
     }
   }
   if (input.tasks?.urgency !== undefined) {

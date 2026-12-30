@@ -29,6 +29,7 @@ async function fixture(eventId: string) {
   };
   let nextTaskId = 'blocker';
   const reads: (string[] | null)[] = [];
+  let observing = false;
   const execute = (id: string, input: unknown) => executeInternalTaskAction({
     actionId: InternalTaskActionIdSchema.parse(id), input, scope, port, requireCurrent() {}, createId: () => nextTaskId,
     resources: {
@@ -50,7 +51,7 @@ async function fixture(eventId: string) {
         }
         const ids = selection?.tasks.filter(task => task.ownerAccountId === scope.accountId).map(task => task.taskId)
           ?? [...rows.keys()].filter(key => key !== 'todo.index').map(key => key.slice('todo.'.length));
-        reads.push(selection === null ? null : ids);
+        if (observing) reads.push(selection === null ? null : ids);
         return { status: 200, body: { tasks: ids.flatMap(render), ...(selection === null ? {} : { selectionApplied: true }) } };
       },
       crypto: {
@@ -66,7 +67,11 @@ async function fixture(eventId: string) {
   };
   await create('blocker', { title: 'Blocker' });
   await create('task', { title: 'Blocked item', blockedBy: ['blocker'] });
-  const actions = { execute } as unknown as PluginServices['actions'];
+  const actions = { execute: async (id: string, input: unknown) => {
+    observing = true;
+    try { return await execute(id, input); }
+    finally { observing = false; }
+  } } as unknown as PluginServices['actions'];
   const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN, services: { actions } });
   const setup = async () => PluginEventAutomationSetupResultV1Schema.parse(
     await kit.invokeAction(`${eventId}/setup`, { v: 1, serverId: scope.serverId }));
@@ -204,6 +209,37 @@ describe('Task event source', () => {
       expect(await f.observe()).toEqual([]);
       expect(f.reads).toEqual([null, null, null]);
     } finally { vi.useRealTimers(); await f.dispose(); }
+  });
+
+  it('rechecks descendants after a grandparent hold, a move, and Allow', async () => {
+    const f = await observeFixture('task-ready', async fixture => {
+      await fixture.create('job', { title: 'Job' });
+      await fixture.create('phase', { title: 'Phase', parentId: 'job' });
+      await fixture.create('work', { title: 'Work', parentId: 'phase' });
+      await fixture.create('other', { title: 'Other job' });
+    });
+    try {
+      expect(await f.observe()).toEqual([]);
+      const edit = async (taskId: string, fields: object) => {
+        await expect(f.execute('tasks.internal.edit', { taskId, fields })).resolves.toMatchObject({ status: 'applied' });
+        await f.notify(`todo.${taskId}`);
+      };
+      const work = { payload: { task: { ownerAccountId: scope.accountId, taskId: 'work' } } };
+      await edit('job', { hold: {} });
+      expect(await f.observe()).toEqual([]);
+      await expect(f.execute('tasks.internal.read', { taskId: 'work' })).resolves.toMatchObject({
+        todo: { readiness: { ready: false, reason: 'on_hold', taskId: 'job' } },
+      });
+      await edit('phase', { parentId: 'other' });
+      expect((await f.observe()).filter(event => event.payload.task.taskId === 'work')).toMatchObject([work]);
+      await edit('phase', { parentId: 'job' });
+      expect(await f.observe()).toEqual([]);
+      await edit('job', { hold: null });
+      expect((await f.observe()).filter(event => event.payload.task.taskId === 'work')).toMatchObject([work]);
+      await f.notify('todo.job');
+      expect(await f.observe()).toEqual([]);
+      expect(f.reads.filter(selection => selection === null)).toHaveLength(1);
+    } finally { await f.dispose(); }
   });
 
   it('reports a Task becoming Ready after its blocker completes without rereading the inventory', async () => {

@@ -4,7 +4,8 @@ export const TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 = 'internal/tasks/get-v
 
 export const INTERNAL_TASK_LIST_ACTION_ID_V1 = 'tasks.internal.list';
 export const INTERNAL_TASK_READ_ACTION_ID_V1 = 'tasks.internal.read';
+export const INTERNAL_TASK_EDIT_ACTION_ID_V1 = 'tasks.internal.edit';
 
-export const INTERNAL_TASK_ACTION_IDS = [INTERNAL_TASK_LIST_ACTION_ID_V1, 'tasks.internal.create', 'tasks.internal.edit', 'tasks.internal.transition', 'tasks.internal.delete',
+export const INTERNAL_TASK_ACTION_IDS = [INTERNAL_TASK_LIST_ACTION_ID_V1, 'tasks.internal.create', INTERNAL_TASK_EDIT_ACTION_ID_V1, 'tasks.internal.transition', 'tasks.internal.delete',
   INTERNAL_TASK_READ_ACTION_ID_V1, 'tasks.internal.share', 'tasks.internal.unshare', 'tasks.internal.grants', 'tasks.internal.prepare',
   'tasks.internal.labels.setColor', 'tasks.internal.labels.clearColor'] as const;

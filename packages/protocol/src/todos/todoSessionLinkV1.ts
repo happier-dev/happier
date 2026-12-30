@@ -5,7 +5,7 @@ import { retainStoredFields } from '../json/retainStoredFields.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../plugins/actions/protocolComposableSchema.js';
+import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../plugins/actions/protocolComposableSchema.js';
 import { TaskResourceErrorV1Schema, TaskResourceV1Schema } from './taskResourceV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { DiscussionAddressV1Schema } from '../discussions/references.js';
@@ -46,20 +46,27 @@ export const TodoClaimMutationV1ProtocolSchema = defineProtocolUnion([
   }, { policy: 'closed' }),
 ]);
 export type TodoClaimMutationV1 = ReturnType<typeof TodoClaimMutationV1ProtocolSchema.parse>;
-export const TodoReadinessReasonV1ProtocolSchema = defineProtocolUnion([
-  defineProtocolLiteral('task_terminal'), defineProtocolLiteral('task_review_pending'), defineProtocolLiteral('task_claimed'),
-  defineProtocolLiteral('task_group'), defineProtocolLiteral('blocker_unreadable'), defineProtocolLiteral('blocker_not_terminal'),
-]);
-export const TodoReadinessV1ProtocolSchema = defineProtocolUnion([
-  defineProtocolObject({ ready: defineProtocolLiteral(true) }, { policy: 'closed' }),
-  defineProtocolObject({ ready: defineProtocolLiteral(false), reason: TodoReadinessReasonV1ProtocolSchema }, { policy: 'closed' }),
-]);
-export type TodoReadinessV1 = ReturnType<typeof TodoReadinessV1ProtocolSchema.parse>;
 export const TodoAssigneeV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('person'), accountId: taskIdentity }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('session'), sessionId: taskIdentity }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('bot'), botId: taskIdentity }, { policy: 'closed' }),
 ]);
+const todoHold = defineProtocolObject({
+  at: defineProtocolNumber(), by: TodoAssigneeV1ProtocolSchema, reason: defineProtocolString().optional(),
+}, { policy: 'closed' });
+const onHoldReason = defineProtocolLiteral('on_hold');
+const ordinaryReadinessReasons = [
+  defineProtocolLiteral('task_terminal'), defineProtocolLiteral('task_review_pending'), defineProtocolLiteral('task_claimed'),
+  defineProtocolLiteral('task_group'),
+  defineProtocolLiteral('blocker_unreadable'), defineProtocolLiteral('blocker_not_terminal'),
+] as const;
+export const TodoReadinessReasonV1ProtocolSchema = defineProtocolUnion([...ordinaryReadinessReasons, onHoldReason]);
+export const TodoReadinessV1ProtocolSchema = defineProtocolUnion([
+  defineProtocolObject({ ready: defineProtocolLiteral(true) }, { policy: 'closed' }),
+  defineProtocolObject({ ready: defineProtocolLiteral(false), reason: defineProtocolUnion(ordinaryReadinessReasons) }, { policy: 'closed' }),
+  defineProtocolObject({ ready: defineProtocolLiteral(false), reason: onHoldReason, taskId: taskIdentity, hold: todoHold }, { policy: 'closed' }),
+]);
+export type TodoReadinessV1 = ReturnType<typeof TodoReadinessV1ProtocolSchema.parse>;
 const todoClaimAttempt = asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema);
 const taskFields = {
   notes: z.optional(z.string()), owner: z.optional(z.string().check(z.minLength(1))), dueAt: z.optional(z.number()),
@@ -91,6 +98,7 @@ export const TodoItemV1Schema = lazyZodSchema(() => z.strictObject({
     digest: z.string().check(z.minLength(1)),
   })),
   handoff: z.optional(asProtocolZod(taskHandoff)),
+  hold: z.optional(asProtocolZod(todoHold)),
   ...taskFields, state: z.optional(TodoStateV1Schema), createdBy: z.optional(z.string().check(z.minLength(1))),
   labelChange: z.optional(z.strictObject({
     version: z.number().check(z.int(), z.nonnegative()), occurredAt: z.number().check(z.int(), z.nonnegative()),
@@ -196,9 +204,13 @@ export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' |
   graph: {
     blockerState: (blocker: TodoBlocker) => TodoStateV1 | undefined;
     ancestors?: readonly Pick<TodoItemV1, 'blockedBy'>[] | null;
+    hold: () => { taskId: string; hold: NonNullable<TodoItemV1['hold']> } | 'unreadable' | undefined;
   }): TodoReadinessV1 {
-  if (todo.group) return { ready: false, reason: 'task_group' };
   if (todo.done) return { ready: false, reason: 'task_terminal' };
+  const hold = graph.hold();
+  if (hold === 'unreadable') return { ready: false, reason: 'blocker_unreadable' };
+  if (hold !== undefined) return { ready: false, reason: 'on_hold', ...hold };
+  if (todo.group) return { ready: false, reason: 'task_group' };
   if (resolveTodoStateV1(todo) === 'ready_for_review') return { ready: false, reason: 'task_review_pending' };
   if (graph.ancestors === null) return { ready: false, reason: 'blocker_unreadable' };
   let blocked = false;
@@ -268,7 +280,7 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
   return { ok: true, todo: updated };
 }
 
-function sameTodoAttempt(a: TodoClaimAttemptBindingV1 | undefined, b: TodoClaimAttemptBindingV1 | undefined): boolean {
+export function sameTodoAttempt(a: TodoClaimAttemptBindingV1 | undefined, b: TodoClaimAttemptBindingV1 | undefined): boolean {
   return a !== undefined && b !== undefined && a.sessionId === b.sessionId && a.runId === b.runId;
 }
 

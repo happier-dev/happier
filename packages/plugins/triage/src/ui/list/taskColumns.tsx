@@ -61,7 +61,8 @@ export function createTriageTaskColumnsV1(input: Readonly<{
   return [status, {
     key: 'progress', title: text('plugins.triage.tasks.column.progress', 'Progress'), minWidth: 120, priority: 2,
     render: (item: TriageListItemV1) => {
-      const progress = readTriageTaskProgressV1(item.task?.relations ?? null, text, blockerName, item.task?.readiness);
+      const progress = readTriageTaskProgressV1(item.task?.relations ?? null, text, blockerName, item.task?.readiness,
+        { taskId: item.row.entryRef.entryId, working: item.task?.category === 'started' });
       if (progress === null) return null;
       const words = <Text variant="meta" tone="secondary" value={progress.label} numberOfLines={1} />;
       return progress.done === undefined ? words
@@ -87,7 +88,8 @@ export function createTriageTaskListFactV1(input: Readonly<{
     if (item.agent !== null && item.agent.tone !== 'neutral') return input.renderAgent(item);
     const due = item.task == null ? null : readTriageTaskDueV1(item.task.dueDate, item.task.category, locale, Date.now(), text);
     if (due?.tone != null) return <Text variant="meta" tone={due.tone} value={due.label} numberOfLines={1} />;
-    const blocker = readTriageTaskBlockerLabelV1(text, item.task?.readiness);
+    const blocker = readTriageTaskBlockerLabelV1(text, item.task?.readiness, null,
+      { taskId: item.row.entryRef.entryId, working: item.task?.category === 'started' });
     if (blocker !== null) {
       return <Text variant="meta" tone="secondary" value={blocker} numberOfLines={1} />;
     }
@@ -100,8 +102,16 @@ export function createTriageTaskListFactV1(input: Readonly<{
 /** A task's relation hint: what it says, and the share of sub-tasks done when the source counted them. */
 export type TriageTaskProgressV1 = Readonly<{ label: string; done?: Readonly<{ completed: number; total: number }> }>;
 
-export function readTriageTaskBlockerLabelV1(text: PluginTranslate, readiness: TodoReadinessV1 | undefined, name?: string | null): string | null {
+/** The row's own Task: a pause of its own reads in full, one it inherits in a word, and work under way keeps its status. */
+export type TriageTaskPauseReaderV1 = Readonly<{ taskId: string; working: boolean }>;
+
+export function readTriageTaskBlockerLabelV1(text: PluginTranslate, readiness: TodoReadinessV1 | undefined, name?: string | null,
+  self?: TriageTaskPauseReaderV1): string | null {
   if (readiness?.ready !== false) return null;
+  if (readiness.reason === 'on_hold') {
+    if (readiness.taskId === self?.taskId) return text('plugins.triage.tasks.hold.title', 'New work paused');
+    return self?.working === true ? null : text('plugins.triage.tasks.progress.paused', 'Paused');
+  }
   if (readiness.reason === 'blocker_unreadable') return text('plugins.triage.tasks.progress.blockerUnavailable', 'Blocker unavailable');
   if (readiness.reason !== 'blocker_not_terminal') return null;
   return name ? text('plugins.triage.tasks.progress.blockedBy', 'Blocked by {name}', { name })
@@ -116,14 +126,17 @@ export function readTriageTaskProgressV1(
   text: PluginTranslate,
   nameOf?: (blocker: TriageEntryRefV1) => string | null,
   readiness?: TodoReadinessV1,
+  self?: TriageTaskPauseReaderV1,
 ): TriageTaskProgressV1 | null {
   const blockers = relations?.blockedBy;
   const name = readiness?.ready === false && readiness.reason === 'blocker_not_terminal' && blockers?.length === 1
     ? nameOf?.(blockers[0]!) : undefined;
-  const blocker = readTriageTaskBlockerLabelV1(text, readiness, name);
-  if (blocker !== null) return { label: blocker };
+  const blocker = readTriageTaskBlockerLabelV1(text, readiness, name, self);
+  const children = relations?.children;
+  // A paused job keeps its ring: what is done goes on being true.
+  if (blocker !== null) return { label: blocker, ...(readiness?.ready === false && readiness.reason === 'on_hold'
+    && children?.completed !== undefined && children.total > 0 ? { done: { completed: children.completed, total: children.total } } : {}) };
   if (relations === null) return null;
-  const children = relations.children;
   if (children !== undefined && children.total > 0) {
     return children.completed === undefined
       ? { label: text('plugins.triage.tasks.progress.subtasks', '{total} sub-tasks', { total: children.total }) }

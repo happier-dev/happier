@@ -315,10 +315,13 @@ describe('resource-aware task operations', () => {
         list: async () => { throw new Error('An addressed write cannot open an inventory'); },
         mutate: async () => { throw new Error('A shared edit cannot write the viewer Account'); },
       } });
-    expect(await run({ ownerAccountId: 'owner', taskId: 'task', fields: { title: 'Shared edit',
-      parentId: ref('account:owner', 'parent'), blockedBy: [ref('personal', 'mine'), ref('account:owner', 'peer')] } }))
-      .toMatchObject({ status: 'applied', scope, todo: { ownerAccountId: 'owner', title: 'Shared edit', parentId: 'parent',
-        blockedBy: [ref('account:peer', 'mine'), 'peer'] } });
+    const edited = await run({ ownerAccountId: 'owner', taskId: 'task', fields: { title: 'Shared edit',
+      parentId: ref('account:owner', 'parent'), blockedBy: [ref('personal', 'mine'), ref('account:owner', 'peer')] } });
+    const saved = { title: 'Shared edit', blockedBy: [ref('account:peer', 'mine'), 'peer'] };
+    expect(edited).toMatchObject({ status: 'applied', scope, todo: { ownerAccountId: 'owner', ...saved } });
+    // The peer can't open the parent, so the answer leaves it out; the Task itself keeps it.
+    expect(edited).not.toHaveProperty('todo.parentId');
+    expect(state.writes[0]?.body).toMatchObject({ content: { t: 'plain', v: { ...saved, parentId: 'parent' } } });
     expect(await run({ ownerAccountId: 'owner', taskId: 'task', fields: { parentId: ref('personal', 'mine') } }))
       .toEqual({ status: 'refused', reason: 'unsupportedField' });
     expect(await run({ scope: { ...scope, accountId: 'other' }, ownerAccountId: 'owner', taskId: 'task', fields: { title: 'Wrong Account' } }))

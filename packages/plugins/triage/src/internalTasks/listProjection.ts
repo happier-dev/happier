@@ -1,6 +1,7 @@
 import { TodoClaimAttemptBindingV1ProtocolSchema, defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { TriageEntryRefV1Schema, TriageSourceFailureV1Schema, TriageSourceInstanceIdV1Schema, TriageTaskVersionV1Schema,
-  TriageReadSourceSessionLinksResultV1Schema } from '@happier-dev/triage-protocol/v1';
+  TriageReadSourceSessionLinksResultV1Schema, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import { isPersonalTaskReferenceV1 } from './identity.js';
 
 const text = defineProtocolString({ minLength: 1 });
 const closed = { policy: 'closed' } as const;
@@ -27,3 +28,9 @@ export type InternalTaskListProjection = ReturnType<typeof InternalTaskListProje
 export type TriageReleasedTaskClaimV1 = NonNullable<InternalTaskListProjection['entries'][number]['claim']> & Readonly<{
   reason: 'run_terminal' | 'host_lost';
 }>;
+
+/** Only entries in this Account's unfinished index have a personal order rank. */
+export function indexTriagePersonalTaskOrderV1(undoneOrder: readonly string[], accountId?: string) {
+  const ranks = new Map(undoneOrder.map((id, rank) => [id, rank]));
+  return (entryRef: TriageEntryRefV1) => isPersonalTaskReferenceV1(entryRef, accountId) ? ranks.get(entryRef.entryId) : undefined;
+}

@@ -14,7 +14,7 @@ export const TRIAGE_READY_HIDDEN_FOOTER_TEST_ID_V1 =
 
 /**
  * Under the Ready lens (work-loop R3 `ready:A`), what the lens set aside, in the window's own census: how many
- * Tasks wait on a blocker and how many have a blocker that cannot be read, with "Show them" lifting the Ready
+ * Tasks wait on a blocker, how many are paused and how many have a blocker that cannot be read, with "Show them" lifting the Ready
  * filter. Nothing is recounted here; without a census or with nothing set aside there is no line.
  */
 export function TriageReadyHiddenFooter(
@@ -27,7 +27,8 @@ export function TriageReadyHiddenFooter(
   const plural = useTriagePluralCount();
   const waiting = props.counts?.blocker_not_terminal ?? 0;
   const unreadable = props.counts?.blocker_unreadable ?? 0;
-  const total = waiting + unreadable;
+  const paused = props.counts?.on_hold ?? 0;
+  const total = waiting + unreadable + paused;
   if (total === 0) return null;
   const parts = [
     ...(waiting === 0
@@ -47,6 +48,9 @@ export function TriageReadyHiddenFooter(
             { count: String(unreadable) },
           ),
         ]),
+    ...(paused === 0
+      ? []
+      : [text('plugins.triage.tasks.ready.hiddenPaused', '{count} paused', { count: String(paused) })]),
   ];
   return (
     <Row

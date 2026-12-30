@@ -24,6 +24,12 @@ describe('a task row\'s Progress hint', () => {
     expect(readTriageTaskProgressV1({ blockedBy: [ref, other] }, text, nameOf, blocked)?.label).toBe('Blocked');
     expect(readTriageTaskProgressV1({ blockedBy: [other] }, text, nameOf, blocked)?.label).toBe('Blocked');
     expect(readTriageTaskProgressV1(null, text, nameOf, { ready: false, reason: 'blocker_unreadable' })?.label).toBe('Blocker unavailable');
+    const paused = { ready: false, reason: 'on_hold', taskId: 'job', hold: { at: 1, by: { kind: 'person', accountId: 'ann' } } } as const;
+    const job = { children: { total: 5, completed: 3 } };
+    expect(readTriageTaskProgressV1(job, text, nameOf, paused, { taskId: 'job', working: false }))
+      .toEqual({ label: 'New work paused', done: { completed: 3, total: 5 } });
+    expect(readTriageTaskProgressV1({ parent: ref }, text, nameOf, paused, { taskId: 'child', working: false })?.label).toBe('Paused');
+    expect(readTriageTaskProgressV1({ parent: ref }, text, nameOf, paused, { taskId: 'child', working: true })?.label).toBe('Sub-task');
     expect(readTriageTaskProgressV1({ children: { total: 5, completed: 3 } }, text)?.done).toEqual({ completed: 3, total: 5 });
     expect(readTriageTaskProgressV1({ children: { total: 4 } }, text)?.done).toBeUndefined();
   });

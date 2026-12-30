@@ -404,7 +404,8 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
         // PRs & Issues.
         const snapshot = row.content?.outcome.snapshot;
         const category = snapshot === undefined ? null : triageTaskStatusCategoryV1(snapshot.state);
-        const blocker = readTriageTaskBlockerLabelV1(text, snapshot?.taskReadiness);
+        const blocker = readTriageTaskBlockerLabelV1(text, snapshot?.taskReadiness, null,
+          { taskId: row.entryRef.entryId, working: category === 'started' });
         const due = readTriageTaskDueV1(snapshot?.dueDate, category, surfaceContext.locale, Date.now(), text);
         const loud = due !== null && due.tone !== null ? { detail: due.label, detailTone: due.tone }
           : blocker === null ? null : { detail: blocker };

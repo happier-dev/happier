@@ -8,7 +8,7 @@ import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import type { InternalTaskListProjection, TriageReleasedTaskClaimV1 } from '../../internalTasks/listProjection.js';
 import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from '../../internalTasks/failure.js';
-import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
+import { readTriageTaskClaimActivityV1, readTriageTaskClaimReleaseV1, type TriageTaskClaimActivityV1 } from '../../internalTasks/claimRelease.js';
 import type { TriageAgentStateV1 } from '../detail/agentState.js';
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksActionResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../../actions/sessionLinksProtocol.js';
 
@@ -137,6 +137,11 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   linkedSessions: LinksByEntry;
   sessionReads: TriageListSessionReads;
   releasedClaims: ReadonlyMap<string, TriageReleasedTaskClaimV1>;
+  /** Use only children from the caller's authorized relations. Undefined means no admitted claim observation. */
+  readClaimActivity(entryRef: TriageEntryRefV1): Readonly<{
+    claim: NonNullable<InternalTaskListProjection['entries'][number]['claim']>;
+    activity: TriageTaskClaimActivityV1;
+  }> | undefined;
   linksStatus: LinkRead['status'];
   incomplete: boolean;
   unavailable: boolean;
@@ -466,6 +471,11 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     [displayedSessionIds, observedClaims]);
   const { sessions, refresh: refreshSessions } = useSessionStates(input.active ? sessionIds : EMPTY_SESSION_IDS, { includeActivity: false,
     select: input.withSessionTitle === true ? selectAgentStateWithTitle : selectAgentState });
+  const readClaimActivity = useCallback((entryRef: TriageEntryRefV1) => {
+    const claim = observedClaims.get(triageEntryRowKey(entryRef));
+    if (claim === undefined) return undefined;
+    return { claim, activity: readTriageTaskClaimActivityV1(claim, sessions.get(claim.attemptBinding.sessionId)?.state ?? undefined) };
+  }, [observedClaims, sessions]);
   const previousReleased = useRef<ReadonlyMap<string, TriageReleasedTaskClaimV1>>(new Map());
   const releasedClaims = useMemo(() => {
     const released = new Map<string, TriageReleasedTaskClaimV1>();
@@ -523,10 +533,11 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     linkedSessions: currentRead.links,
     sessionReads: sessions,
     releasedClaims,
+    readClaimActivity,
     linksStatus: currentRead.status,
     incomplete,
     unavailable,
     unreachable,
     retry,
-  }), [agentStates, incomplete, currentRead.links, currentRead.status, releasedClaims, sessions, unavailable, unreachable, retry]);
+  }), [agentStates, incomplete, currentRead.links, currentRead.status, releasedClaims, readClaimActivity, sessions, unavailable, unreachable, retry]);
 }

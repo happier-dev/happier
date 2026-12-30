@@ -46,6 +46,7 @@ const NO_TASK_REREAD = async () => undefined;
 import type { TriageAgentStatusV1 } from '../detail/agentState.js';
 import { TRIAGE_ENTRY_DRAG_SOURCE_ID_V1, TRIAGE_ENTRY_SESSION_DROP_TARGET_ID_V1, TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1 } from './entryDragDropProtocol.js';
 import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { indexTriagePersonalTaskOrderV1 } from '../../internalTasks/listProjection.js';
 import { TriageSourceMark } from './sourceMark.js';
 import { TriageListPreviewBadge } from './previewBadges.js';
 import type { PersonalTaskOrder } from './usePersonalTaskOrder.js';
@@ -608,10 +609,10 @@ export function useTriageListAnatomyV1(input: Readonly<{
   const orderByGroup = React.useMemo(() => {
     const grouped = new Map<string | null, string[]>();
     if (!tasks || taskItems === undefined || taskItems.length === 0) return grouped;
-    const unfinished = new Set(personalTaskOrder?.undoneOrder ?? []);
+    const rankOf = indexTriagePersonalTaskOrderV1(personalTaskOrder?.undoneOrder ?? [], personalTaskOrder?.scope.accountId);
     const groupOf = taskGroupOf ?? ((item: TriageListItemV1) => item.group);
     for (const item of taskItems) {
-      if (!isPersonalTaskReferenceV1(item.row.entryRef, personalTaskOrder?.scope.accountId) || !unfinished.has(item.row.entryRef.entryId)) continue;
+      if (rankOf(item.row.entryRef) === undefined) continue;
       const groupId = groupOf(item);
       const group = grouped.get(groupId) ?? [];
       group.push(item.row.entryRef.entryId); grouped.set(groupId, group);

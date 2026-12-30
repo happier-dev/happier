@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_KV_MUTATION_BATCH_MAX } from '../account/accountJsonKv.js';
 import { createTodoLinkedEvidenceReaderV1 } from '../actions/executor/taskLinkedEvidence.js';
+import { createActionExecutorWithEmptyAutomationPort } from '../actions/executor/actionAutomationAdmission.testkit.js';
+import type { ActionExecutorContext } from '../actions/executor/types.js';
+import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { createDeploymentReceiptHeaderV1 } from '../testing/deploymentHeaderFixturesV1.js';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
-import { createTodoBlockerStateReaderV1, createTodoItemV1 } from './todoSessionLinkV1.js';
+import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
+import { createTodoBlockerStateReaderV1, createTodoItemV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
 import { getWorkflowStarterExamplesV1 } from '../workflows/builtins/catalog.js';
 import { collectWorkflowLeavesV1 } from '../workflows/workflowDestinationsV1.js';
 import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
@@ -32,6 +36,46 @@ describe('Internal Task Action revisions', () => {
     const cleared = await read();
     expect(cleared).toMatchObject({ status: 'applied' });
     expect(cleared).not.toHaveProperty('todo.discussion');
+  });
+
+  it('lets a Session pause its own Task and asks before the same Session allows it', async () => {
+    const f = planGraphFixture();
+    const task = createTodoItemV1({ id: 'phase', title: 'Review phase', group: true }, 1);
+    f.rows.set('todo.phase', { key: 'todo.phase', value: task, version: 1 });
+    let approval: ApprovalRequest | null = null;
+    const scope = { serverId: 'home', accountId: 'account' };
+    const executor = createActionExecutorWithEmptyAutomationPort({
+      sessionList: async () => ({ sessions: [] }),
+      isApprovalExecutionOriginCurrent: async () => true,
+      approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'allow-review' }; },
+      approvalsGet: async () => approval,
+      approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
+      sessionSendMessage: async input => ({ status: 'accepted', localId: input.localId }),
+      internalTaskAction: async ({ actionId, input, claimant }) => executeInternalTaskAction({
+        actionId, input, scope, claimant, port: f.port, requireCurrent() {}, createId: () => 'unused',
+      }),
+    });
+    const context = { serverId: 'home', serverIdentityId: 'home-identity', runtimeAccountId: 'account' };
+    const session: ActionExecutorContext = { ...context, surface: 'agent', authority: 'account_automation',
+      defaultSessionId: 'worker', actionCaller: { kind: 'session', sessionId: 'worker', starterDepth: 1, turnDepth: 2 } };
+
+    await expect(executor.execute('tasks.internal.edit', { taskId: task.id, expectedVersion: 1,
+      fields: { hold: { reason: 'Finish the review' } }, }, { ...session, actionRequestId: 'pause' }))
+      .resolves.toMatchObject({ ok: true, result: { status: 'applied', todo: {
+        hold: { by: { kind: 'session', sessionId: 'worker' }, reason: 'Finish the review' },
+      } } });
+
+    const allow = { taskId: task.id, expectedVersion: 2, fields: { hold: null } };
+    await expect(executor.execute('tasks.internal.edit', allow, { ...session, actionRequestId: 'allow' }))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'allow-review' } });
+    expect(f.rows.get('todo.phase')).toMatchObject({ version: 2, value: { hold: { by: { sessionId: 'worker' } } } });
+    expect(approval).toMatchObject({ status: 'open', actionArgs: allow, requestedSurface: 'agent', approval: { flow: 'deferred' } });
+
+    await expect(executor.execute('approval.request.decide', { artifactId: 'allow-review', decision: 'approve' }, {
+      ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+    })).resolves.toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(f.rows.get('todo.phase')).toMatchObject({ version: 3 });
+    expect(f.rows.get('todo.phase')?.value).not.toHaveProperty('hold');
   });
 
   it('uses visible open children as foreign phase evidence and requires owner completeness to settle it', () => {
@@ -103,7 +147,7 @@ describe('Internal Task Action revisions', () => {
     }
     const ownPhase = await edit('child', { blockedBy: ['phase'] });
     expect(ownPhase).toEqual({ status: 'refused', reason: 'task_dependency_cycle' });
-    expect(await edit('phase', { parentId: 'child' })).toEqual({ status: 'refused', reason: 'task_dependency_cycle' });
+    expect(await edit('phase', { parentId: 'child' })).toEqual({ status: 'refused', reason: 'task_parent_cycle' });
     expect(await edit('waiting', { blockedBy: ['phase'] })).toMatchObject({ status: 'applied' });
     expect(await edit('child', { blockedBy: ['waiting'] })).toEqual(ownPhase);
     expect(await edit('waiting', { blockedBy: null })).toMatchObject({ status: 'applied' });
@@ -297,6 +341,218 @@ describe('Internal Task Action revisions', () => {
     expect(readManySpy).toHaveBeenCalledTimes(1);
     expect(readManySpy).toHaveBeenCalledWith([TODO_LABEL_CATALOG_KEY_V1, 'todo.index']);
     expect(readSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it.each(['KV', 'resource'] as const)('reports only a direct hold cleared by the committed %s write', async writer => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const hold = { at: 2, by: { kind: 'session' as const, sessionId: 'worker' }, reason: 'Finish the review' };
+    const task = { ...createTodoItemV1({ id: 'phase', title: 'Review phase' }, 1), hold };
+    const row = { key: 'todo.phase', value: task, version: 1 };
+    rows.set(row.key, row);
+    let resource: TaskResourceV1 = { ownerAccountId: scope.accountId, taskId: task.id, version: 1, access: 'owner',
+      encryptionMode: 'plain', content: { t: 'plain', v: task }, encryptedDataKey: null };
+    let conflict = true;
+    const executor = createActionExecutorWithEmptyAutomationPort({
+      sessionList: async () => ({ sessions: [] }),
+      sessionSendMessage: async input => ({ status: 'accepted', localId: input.localId }),
+      internalTaskAction: async ({ actionId, input, claimant }) => executeInternalTaskAction({
+        actionId, input, scope, claimant, createId: () => 'unused', requireCurrent() {},
+        port: { ...port, mutate: mutations => {
+          if (writer === 'resource') throw new Error('Expected the resource writer');
+          return conflict ? Promise.resolve({ success: false, errors: [row] }) : port.mutate(mutations);
+        } },
+        resources: writer === 'KV' ? undefined : {
+          accountId: scope.accountId, requireCurrent() {},
+          request: async ({ method, body }) => {
+            if (method === 'GET') return { status: 200, body: resource };
+            if (method !== 'PUT') throw new Error('Expected a resource write');
+            const write = TaskResourceMutateRequestV1Schema.parse(body);
+            if (conflict || write.expectedVersion !== resource.version) {
+              return { status: 409, body: { error: 'task_version_conflict' } };
+            }
+            resource = { ...resource, version: resource.version + 1, content: write.content };
+            return { status: 200, body: resource };
+          },
+          crypto: { randomBytes: () => new Uint8Array(32), openKey: async () => null, open: async () => null,
+            openAccount: async () => ({ value: null }), seal: async () => '', sealAccount: async () => '' },
+        },
+      }),
+    });
+    const allow = (expectedVersion: number) => executor.execute('tasks.internal.edit', {
+      taskId: task.id, expectedVersion, fields: { hold: null },
+    }, { serverId: scope.serverId, serverIdentityId: 'home-identity', runtimeAccountId: scope.accountId,
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    const stored = () => writer === 'KV' ? rows.get(row.key)?.value : resource.content;
+
+    expect(await allow(1)).toEqual({ ok: false, errorCode: 'task_version_conflict', error: 'task_version_conflict' });
+    expect(stored()).toEqual(writer === 'KV' ? task : { t: 'plain', v: task });
+
+    conflict = false;
+    const cleared = await allow(1);
+    expect(cleared).toMatchObject({ ok: true, result: { status: 'applied', clearedHold: hold, todo: { version: 2 } } });
+    expect(cleared).not.toHaveProperty('result.todo.hold');
+    expect(stored()).not.toHaveProperty(writer === 'KV' ? 'hold' : 'v.hold');
+
+    const alreadyClear = await allow(2);
+    expect(alreadyClear).toMatchObject({ ok: true, result: { status: 'applied', todo: { version: 3 } } });
+    expect(alreadyClear).not.toHaveProperty('result.clearedHold');
+  });
+
+  it.each(['own', 'inherited', 'no'] as const)('checks a different Session replacement with %s hold', async holdKind => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const prior = { sessionId: 'ended-session', runId: 'ended-run' };
+    const replacement = { sessionId: 'new-session' };
+    const hold = { at: 2, by: { kind: 'person' as const, accountId: scope.accountId } };
+    const job = { ...createTodoItemV1({ id: 'job', title: 'Job' }, 1), group: true,
+      ...(holdKind === 'inherited' ? { hold } : {}) };
+    const task = { ...createTodoItemV1({ id: 'task', title: 'Task', parentId: job.id }, 1),
+      state: 'started' as const, attemptBinding: prior, claimedAt: 1, ...(holdKind === 'own' ? { hold } : {}) };
+    rows.set('todo.job', { key: 'todo.job', version: 1, value: job });
+    rows.set('todo.task', { key: 'todo.task', version: 1, value: task });
+    const take = (attemptBinding?: typeof replacement, claimant?: typeof replacement) =>
+      executeInternalTaskAction({ actionId: 'tasks.internal.transition', scope, port, requireCurrent() {}, claimant,
+        input: { taskId: task.id, expectedVersion: 1, state: 'started', claim: {
+          kind: 'take', replaceAttempt: prior, ...(attemptBinding === undefined ? {} : { attemptBinding }),
+        } }, createId: () => 'unused' });
+
+    if (holdKind === 'no') {
+      expect(await take(replacement)).toMatchObject({ status: 'applied', todo: { attemptBinding: replacement } });
+      return;
+    }
+    const refused = { status: 'refused', reason: 'task_not_ready' };
+    expect(await take(replacement)).toEqual(refused);
+    expect(await take(undefined, replacement)).toEqual(refused);
+    expect(await take(replacement, prior)).toEqual(refused);
+    expect(await take(prior, replacement)).toEqual(refused);
+    expect(rows.get('todo.task')).toMatchObject({ version: 1, value: { attemptBinding: prior } });
+  });
+
+  it('pauses new claims through a job, keeps admitted work, and clears only the edited hold', async () => {
+    const { port, rows, writes } = planGraphFixture();
+    for (const [id, parentId] of [['job', undefined], ['phase', 'job'], ['task', 'phase'], ['working', 'phase']] as const) {
+      const group = id === 'job' || id === 'phase';
+      const value = { ...createTodoItemV1({ id, title: id, parentId }, 1), ...(group ? { group: true } : {}) };
+      rows.set(`todo.${id}`, { key: `todo.${id}`, version: 1, value });
+    }
+    const scope = { serverId: 'home', accountId: 'account' };
+    const prior = { sessionId: 'worker', runId: 'first' };
+    const replacement = { sessionId: 'worker', runId: 'replacement' };
+    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, claimant?: typeof prior) =>
+      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused', claimant });
+    const pause = (taskId: string, hold: { reason?: string } | null, claimant?: typeof prior) =>
+      run('tasks.internal.edit', { taskId, fields: { hold } }, claimant);
+    const take = (taskId: string, expectedVersion: number, claimant = prior, replaceAttempt?: typeof prior) =>
+      run('tasks.internal.transition', { taskId, expectedVersion, state: 'started', claim: {
+        kind: 'take', ...(replaceAttempt === undefined ? {} : { replaceAttempt }),
+      } }, claimant);
+    const read = (taskId: string) => run('tasks.internal.read', { taskId });
+
+    expect(await take('working', 1)).toMatchObject({ status: 'applied' });
+    expect(await run('tasks.internal.create', { fields: { title: 'Forged hold', hold: {} } }))
+      .toEqual({ status: 'refused', reason: 'invalid_input' });
+    writes.length = 0;
+    const paused = await pause('job', { reason: 'Waiting for review' });
+    const jobHold = { at: expect.any(Number), by: { kind: 'person', accountId: scope.accountId }, reason: 'Waiting for review' };
+    expect(paused).toMatchObject({ status: 'applied', todo: { hold: jobHold } });
+    expect(writes).toEqual([[expect.objectContaining({ key: 'todo.job' })]]);
+    expect(await pause('job', { reason: 'Overwrite' }, prior)).toMatchObject({ status: 'applied', todo: { hold: jobHold } });
+
+    expect(await run('tasks.internal.edit', { taskId: 'job', fields: { title: 'Renamed by an older caller' } }))
+      .toMatchObject({ status: 'applied', todo: { title: 'Renamed by an older caller', hold: jobHold } });
+    const jobReadiness = { ready: false, reason: 'on_hold', taskId: 'job', hold: jobHold };
+    expect(await run('tasks.internal.list', {})).toMatchObject({ todos: expect.arrayContaining([
+      expect.objectContaining({ id: 'task', readiness: jobReadiness }),
+    ]) });
+    expect(await run('tasks.internal.list', { ready: true })).toMatchObject({ notReadyTasks: expect.arrayContaining([
+      expect.objectContaining({ taskId: 'task', reason: 'on_hold' }),
+    ]) });
+    expect(await read('task')).toMatchObject({ status: 'applied', todo: { readiness: jobReadiness } });
+    expect(await read('phase')).toMatchObject({ todo: { readiness: jobReadiness } });
+    const inheritedOnly = await pause('phase', null);
+    expect(inheritedOnly).toMatchObject({ status: 'applied' });
+    expect(inheritedOnly).not.toHaveProperty('clearedHold');
+    expect(await take('task', 1)).toEqual({ status: 'refused', reason: 'task_not_ready' });
+
+    expect(await pause('task', {}, prior)).toMatchObject({ status: 'applied', todo: {
+      hold: { by: { kind: 'session', sessionId: prior.sessionId } },
+    } });
+    expect(await read('task')).toMatchObject({ todo: { readiness: { reason: 'on_hold', taskId: 'task' } } });
+    expect(await pause('task', null)).toMatchObject({ status: 'applied' });
+    expect(await read('task')).toMatchObject({ todo: { readiness: jobReadiness } });
+
+    expect(await take('working', 2, replacement, prior)).toMatchObject({ status: 'applied', todo: { attemptBinding: replacement } });
+    expect(await run('tasks.internal.transition', { taskId: 'working', expectedVersion: 3, state: 'completed',
+      claim: { kind: 'result', report: 'Finished during pause' } }, replacement))
+      .toMatchObject({ status: 'applied', todo: { report: 'Finished during pause' } });
+    expect(await read('working')).toMatchObject({ todo: { readiness: { ready: false, reason: 'task_terminal' } } });
+    expect(await pause('job', null)).toMatchObject({ status: 'applied', clearedHold: jobHold });
+    expect(await read('phase')).toMatchObject({ todo: { readiness: { ready: false, reason: 'task_group' } } });
+    expect(await read('task')).toMatchObject({ todo: { readiness: { ready: true } } });
+    expect(await take('task', 3)).toMatchObject({ status: 'applied' });
+
+    for (const parentId of ['job', 'task']) {
+      expect(await run('tasks.internal.edit', { taskId: 'job', fields: { parentId } }))
+        .toEqual({ status: 'refused', reason: 'task_parent_cycle' });
+    }
+  });
+
+  it.each(['hidden', 'unopenable', 'read_failed', 'readable'] as const)('handles a %s parent consistently in list, read, edit and Take', async visibility => {
+    const scope = { serverId: 'home', accountId: 'guest' };
+    const ownerAccountId = 'owner';
+    const heldParent = { ...createTodoItemV1({ id: 'parent', title: 'Private parent' }, 1),
+      hold: { at: 2, by: { kind: 'person', accountId: ownerAccountId }, reason: 'Private reason' } };
+    const child = createTodoItemV1({ id: 'child', title: 'Shared child', parentId: heldParent.id }, 1);
+    let childRow = { ownerAccountId, taskId: child.id, version: 1, access: 'edit', encryptionMode: 'plain',
+      content: { t: 'plain', v: child }, encryptedDataKey: null };
+    const parentRow = { ...childRow, taskId: heldParent.id, content: { t: 'plain',
+      v: visibility === 'readable' ? heldParent : { ...heldParent, title: null } } };
+    const { port } = planGraphFixture();
+    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused',
+        claimant: { sessionId: 'guest-session' }, resources: {
+          accountId: scope.accountId, requireCurrent() {},
+          request: async ({ method, path, body }) => {
+            if (method === 'PUT' && body && typeof body === 'object' && 'content' in body) {
+              const write = TaskResourceMutateRequestV1Schema.parse(body);
+              if (write.expectedVersion !== childRow.version) return { status: 409, body: { error: 'task_version_conflict' } };
+              if (write.content.t !== 'plain') throw new Error('Expected plaintext Task content');
+              childRow = { ...childRow, version: childRow.version + 1, content: { t: 'plain', v: TodoItemV1Schema.parse(write.content.v) } };
+              return { status: 200, body: childRow };
+            }
+            const query = path.split('?selection=')[1];
+            if (query === undefined) return { status: 200, body: childRow };
+            const { tasks } = TaskResourceSelectionV1Schema.parse(JSON.parse(decodeURIComponent(query)));
+            if (tasks.some(task => task.taskId === child.id)) return { status: 200, body: { tasks: [childRow], selectionApplied: true } };
+            if (visibility === 'read_failed') throw new Error('Parent request failed');
+            return { status: 200, body: { tasks: visibility === 'hidden' ? [] : [parentRow], selectionApplied: true } };
+          },
+          crypto: { randomBytes: () => new Uint8Array(32), openKey: async () => null, open: async () => null,
+            openAccount: async () => ({ value: null }), seal: async () => '', sealAccount: async () => '' },
+        } });
+    const address = { ownerAccountId, taskId: child.id };
+    const listed = await run('tasks.internal.list', { selection: { kind: 'ids', tasks: [address] } });
+    const readiness = visibility === 'hidden' ? { ready: true }
+      : visibility === 'readable' ? { ready: false, reason: 'on_hold', taskId: heldParent.id, hold: heldParent.hold }
+      : { ready: false, reason: 'blocker_unreadable' };
+    expect(listed).toMatchObject({ status: 'ok', todos: [{ id: child.id, readiness }] });
+    const read = await run('tasks.internal.read', address);
+    expect(read).toMatchObject({ status: 'applied', todo: { readiness } });
+    const edit = await run('tasks.internal.edit', { ...address, expectedVersion: 1, fields: { title: 'Renamed child' } });
+    expect(edit).toMatchObject({ status: 'applied', todo: { title: 'Renamed child', version: 2 } });
+    if (visibility === 'readable') expect(edit).toHaveProperty('todo.parentId', heldParent.id);
+    else expect(edit).not.toHaveProperty('todo.parentId');
+    expect(childRow.content.v.parentId).toBe(heldParent.id);
+    const taken = await run('tasks.internal.transition', { ...address, expectedVersion: 2, state: 'started', claim: { kind: 'take' } });
+    if (visibility === 'hidden') {
+      expect(JSON.stringify(listed)).not.toContain('parent');
+      expect(JSON.stringify(read)).not.toContain('parent');
+      expect(taken).toMatchObject({ status: 'applied', todo: { state: 'started' } });
+      expect(JSON.stringify(taken)).not.toContain('parent');
+    } else {
+      expect(taken).toEqual({ status: 'refused', reason: 'task_not_ready' });
+    }
   });
 
   it('answers the same blocked fact for one Task as for the list', async () => {

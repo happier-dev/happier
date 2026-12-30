@@ -3,6 +3,7 @@ import type { TriageTransitionTaskActionInputV1Schema } from '../../actions/task
 import { TRIAGE_TASK_STATUS_DROP_TARGET_ID_V1 } from './entryDragDropProtocol.js';
 import type { TriageListItemV1, TriageListTaskFactsV1 } from './sections.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
+import { buildTriageTaskTransitionV1 } from '../../projection/taskTransitions.js';
 
 type TriageTaskStatusCategoryV1 = NonNullable<TriageListTaskFactsV1['category']>;
 type TriageTaskStatusGroupV1 = HappierCollectionGroup & Readonly<{ key: TriageTaskStatusCategoryV1 }>;
@@ -45,13 +46,11 @@ export function assignTriageTaskStatusGroups(
       // Transitions that ask for fields stay on the existing status menu.
       if (transition === null || (transition.requiredFields?.length ?? 0) > 0) continue;
       entryKey ??= triageEntryRowKey(row.entryRef);
-      candidatesByCategory.get(category)![entryKey] = {
-        v: 1,
+      candidatesByCategory.get(category)![entryKey] = buildTriageTaskTransitionV1({
         entryRef: row.entryRef,
         sourceInstanceId: row.sourceInstanceId,
-        transitionId: transition.id,
-        ...(item.locator == null ? {} : { lastKnownLocator: item.locator }),
-      };
+        lastKnownLocator: item.locator ?? undefined,
+      }, transition.id);
     }
   }
 
