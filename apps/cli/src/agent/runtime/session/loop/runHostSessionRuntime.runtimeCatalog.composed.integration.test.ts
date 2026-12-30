@@ -10989,22 +10989,24 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
-  it.each(['plugin_generation_stale', 'AGENT_RESUME_PROVIDER_STATE_MISSING', 'native_agent_session_mode_unavailable'])(
-    'retains retryable first input and startup cleanup for an unproven plugin refusal (%s)', async code => {
-      const { PluginError } = await import('@happier-dev/plugin-sdk');
-      const harness = createHarness();
-      harness.queue.pushIsolate({ text: 'Original request', localId: 'startup-original' }, { permissionMode: 'default' });
-      const failure = new PluginError({ code, message: 'Startup failed', retryable: false });
-      setSessionRuntimeFactory(harness.config, () => { throw failure; });
-      await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).rejects.toBe(failure);
-      expect(harness.session.close).toHaveBeenCalledOnce();
-      expect(harness.session.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
-        localId: 'startup-original', kind: 'rejected_before_effect', retryable: true,
-        reason: 'provider_unavailable_before_acceptance', diagnostic: expect.objectContaining({ severity: 'error' }),
-      }));
-      expect(harness.metrics.defaultReadyCalls).toBe(0);
-    },
-  );
+  it.each([
+    { code: 'plugin_generation_stale', retryable: true, reason: 'provider_unavailable_before_acceptance' },
+    { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING', retryable: false, reason: 'provider_rejected_before_acceptance' },
+    { code: 'native_agent_session_mode_unavailable', retryable: true, reason: 'provider_unavailable_before_acceptance' },
+  ])('settles first input and cleans up after a plugin startup refusal ($code)', async ({ code, retryable, reason }) => {
+    const { PluginError } = await import('@happier-dev/plugin-sdk');
+    const harness = createHarness();
+    harness.queue.pushIsolate({ text: 'Original request', localId: 'startup-original' }, { permissionMode: 'default' });
+    const failure = new PluginError({ code, message: 'Startup failed', retryable: false });
+    setSessionRuntimeFactory(harness.config, () => { throw failure; });
+    await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).rejects.toBe(failure);
+    expect(harness.session.close).toHaveBeenCalledOnce();
+    expect(harness.session.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+      localId: 'startup-original', kind: 'rejected_before_effect', retryable,
+      reason, diagnostic: expect.objectContaining({ severity: 'error' }),
+    }));
+    expect(harness.metrics.defaultReadyCalls).toBe(0);
+  });
 
   it.each(['native_agent_session_mode_unavailable', 'team_credential_provider_selection_not_current'] as const)('stops a hosted native startup refusal (%s) while preserving its Pending disposition', async code => {
     const harness = createHarness();
