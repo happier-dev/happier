@@ -2438,10 +2438,9 @@ async function readAutomaticLocatorRepairOccurrences(
 ): Promise<string[]> {
   const occurrences: string[] = [];
   for await (const { occurrence, insideFailedSetup, outerWorkflow } of currentWorkflowRows({ runId, deps: { store } }, 'failed')) {
-    if (insideFailedSetup) continue;
-    if (accepted.definition.purpose === 'suite' && (!outerWorkflow || readWorkflowTestOutcomeV1([{
+    if (insideFailedSetup || !outerWorkflow || readWorkflowTestOutcomeV1([{
       index: outerWorkflow, progress: outerWorkflow.reason ? { reason: { code: outerWorkflow.reason } } : {},
-    }]) !== 'failed')) continue;
+    }]) !== 'failed') continue;
     if (readWorkflowLocatorRepairTargetV1(accepted.authoredDefinition, accepted.frozenChildren, occurrence.path, occurrence.reason)) {
       occurrences.push(occurrence.recordId);
     }
@@ -3917,8 +3916,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (publicationRecovery && !publication) return result;
       const needsLocatorRepair = !publicationRecovery && run.workflowCustodyState === 'settled'
         && result.state === 'failed' && result.reason === WORKFLOW_TESTS_FAILED
-        && (accepted.definition.purpose === 'suite' || accepted.definition.purpose === 'test')
-        && accepted.definition.automaticLocatorRepair !== false
+        && accepted.definition.purpose === 'suite' && accepted.definition.automaticLocatorRepair !== false
         && isWorkflowLocatorRepairSourceEligible(accepted.source, 'executionSeed' in accepted && accepted.executionSeed !== undefined)
         && accepted.authorization.principal.kind !== 'api'
         && await allowsAutomaticLocatorRepair(store);

@@ -9148,7 +9148,9 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
     ...test, purpose: 'suite', defaults: { agentTarget }, blocks: [{ kind: 'workflow', id: 'test', workflowRef: testId, input: {} }],
   };
   const isApp = scenario.startsWith('App') || scenario === 'unbound inline';
-  const startedDefinitionId = scenario === 'App suite' || !isApp ? rootId : testId;
+  const startedDefinitionId = scenario === 'App test' || scenario === 'App saved step changed' ? testId : rootId;
+  // Only a suite looks by itself: the choice to turn that off belongs to suites.
+  const looksByItself = startedDefinitionId === rootId && scenario !== 'App repair off' && scenario !== 'unbound inline';
   const definitions = new Map(([[rootId, suite], [testId, test]] as const).map(([id, definition]) => [id, {
     definitionId: id, definition, revision: { headerVersion: 1, bodyVersion: 1 },
     metadata: { title: id }, access: 'owner' as const,
@@ -9273,7 +9275,7 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
   if (scenario === 'unbound inline' || scenario === 'App saved step changed') {
     expect(started).toMatchObject({ ok: false,
       errorCode: scenario === 'unbound inline' ? 'source_unavailable' : 'currentness_conflict' });
-    expect(automatic.occurrences).toEqual(scenario === 'unbound inline' ? undefined : [failure!.index.id]);
+    expect(automatic.occurrences).toBeUndefined();
     return;
   }
   if (scenario === 'Agent not installed') {
@@ -9285,7 +9287,7 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
     return;
   }
   expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { run: { id: searchRunId } } });
-  expect(automatic.occurrences).toEqual(scenario === 'App repair off' ? undefined : [failure!.index.id]);
+  expect(automatic.occurrences).toEqual(looksByItself ? [failure!.index.id] : undefined);
 
   await expect(executor.execute('workflow.run.list', { runId: searchRunId }, context))
     .resolves.toMatchObject({ ok: true, result: { runs: [{ id: searchRunId }] } });
