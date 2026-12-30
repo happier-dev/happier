@@ -1,5 +1,5 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { decodeStoredSessionMessage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
+import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import { type Fastify } from "../../types";
 import { z } from "zod/mini";
 import { artifactReviewOwnerPageQuerySchema, pageQueryShape } from '@/app/share/publicShareReviewPageQuery';
@@ -26,7 +26,10 @@ import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublic
 import { logPublicShareAccess, getUserAgent } from "@/app/share/accessLogger";
 import { consumePublicShareUse, publicShareMessagesMatchSessionMode } from "./registerPublicShareReadRoutes";
 import { tryParseEncryptedDataKeyV0Bytes } from "./encryptedDataKeyValidation";
-import { buildShareableSessionMessagePublicationWhere, isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
+import {
+    buildShareableSessionMessagePublicationWhere, isPublicLinkSessionMessageVisible, isSessionTranscriptShareable,
+    projectSessionDiagnosticContentForRecipient, readPublicLinkSessionMessagePage, SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+} from "@/app/session/sessionTranscriptPublicationPolicy";
 import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
 import { hashPublicShareGuestSecret, hasPublicShareGuestContinuationInTx, recordPublicShareGuestContinuationInTx, PUBLIC_SHARE_GUEST_SECRET_HEADER, createPublicShareMessagesAccessToken, validatePublicShareMessagesAccessToken, PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER } from "./publicShareMessageAccessGrant";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -258,7 +261,7 @@ async function admitPublicSessionMessageInTx(tx: Tx, request: PublicSessionMessa
     }), select: { contentBytes: true, id: true, content: true, surfaceItemReference: true,
         localId: true, authorAccountId: true, messageRole: true, inputAdmissionReceipt: true,
     } }).then(row => decodeStoredSessionMessage(row));
-    if (!message || !publicShareMessagesMatchSessionMode([message], session.encryptionMode)) return { type: 'missing' as const };
+    if (!message || !isPublicLinkSessionMessageVisible(message) || !publicShareMessagesMatchSessionMode([message], session.encryptionMode)) return { type: 'missing' as const };
     return { type: 'ok' as const, sessionId: share.sessionId, networkOff: share.networkOff, accountId: session.accountId,
         encryptionMode: session.encryptionMode === 'e2ee' ? 'e2ee' as const : 'plain' as const, message };
 }
@@ -470,27 +473,30 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                     if (!pageGrant) return { type: "missing" as const };
                 }
                 messagesAccessToken = createPublicShareMessagesAccessToken({ publicShareId: share.id, sessionId: share.sessionId, tokenHashHex: hash.toString("hex") });
-                const rows = await tx.sessionMessage.findMany({
-                    where: buildShareableSessionMessagePublicationWhere({ where: { sessionId: share.sessionId, sidechainId: null, ...(request.query.beforeSeq ? { seq: { lt: request.query.beforeSeq } } : {}) }, publication: session }),
-                    orderBy: { seq: "desc" },
-                    take: request.query.limit + 1,
-                    select: {
-                        id: true,
-                        seq: true,
-                        localId: true,
-                        content: true,
-                        contentBytes: true,
-                        surfaceItemReference: true,
-                        messageRole: true,
-                        createdAt: true,
-                        updatedAt: true,
-                    },
-                }).then(row => decodeStoredSessionMessages(row));
-                const hasMore = rows.length > request.query.limit;
-                if (!publicShareMessagesMatchSessionMode(rows.slice(0, request.query.limit), encryptionMode)) return { type: "missing" as const };
-                const messages = rows.slice(0, request.query.limit).map(row => {
+                const { messages: rows, hasMore } = await readPublicLinkSessionMessagePage({
+                    sessionId: share.sessionId,
+                    publication: session,
+                    limit: request.query.limit,
+                    beforeSeq: request.query.beforeSeq,
+                    readRows: query => tx.sessionMessage.findMany({
+                        ...query,
+                        select: {
+                            id: true,
+                            seq: true,
+                            localId: true,
+                            content: true,
+                            contentBytes: true,
+                            surfaceItemReference: true,
+                            messageRole: true,
+                            createdAt: true,
+                            updatedAt: true,
+                        },
+                    }),
+                });
+                if (!publicShareMessagesMatchSessionMode(rows, encryptionMode)) return { type: "missing" as const };
+                const messages = rows.map(row => {
                     const reference = SessionTranscriptSurfaceItemReferenceInputV1Schema.safeParse(row.surfaceItemReference);
-                    return { id: row.id, seq: row.seq, localId: row.localId, content: row.content,
+                    return { id: row.id, seq: row.seq, localId: row.localId, content: projectSessionDiagnosticContentForRecipient(row.content, false),
                         ...(reference.success ? { surfaceItemReference: reference.data } : {}),
                         ...(parseSessionMessageRole(row.messageRole) ? { messageRole: parseSessionMessageRole(row.messageRole)! } : {}), createdAt: row.createdAt.getTime(), updatedAt: row.updatedAt.getTime() };
                 });

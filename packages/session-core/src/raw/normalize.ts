@@ -258,6 +258,31 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+type RawTranscriptEventEnvelope = {
+    role: 'agent';
+    content: { type: 'event'; data?: unknown } | { type: 'acp'; data: { type: 'event'; data?: unknown } };
+};
+
+export function isRawTranscriptEventRecord(input: unknown): input is RawTranscriptEventEnvelope {
+    if (!isPlainRecord(input) || input.role !== 'agent' || !isPlainRecord(input.content)) return false;
+    const { content } = input;
+    return content.type === 'event'
+        || (content.type === 'acp' && isPlainRecord(content.data) && content.data.type === 'event');
+}
+
+export function readRawTranscriptEventPayload({ content }: RawTranscriptEventEnvelope): unknown {
+    return (content.type === 'event' ? content : content.data).data;
+}
+
+function readExplicitAgentEvent(raw: RawRecord) {
+    if (!isRawTranscriptEventRecord(raw)) return null;
+    const payload = readRawTranscriptEventPayload(raw);
+    const parsed = raw.content.type === 'event'
+        ? { success: true as const, data: payload as AgentEvent }
+        : storedAgentEventSchema.safeParse(payload);
+    return { payload, parsed };
+}
+
 function readRecordString(value: unknown, key: string): string | null {
     if (!isPlainRecord(value)) return null;
     const raw = value[key];
@@ -478,6 +503,24 @@ function normalizeRawMessageFromRaw(
             meta: raw?.meta as MessageMeta | undefined });
     }
     const raw = parsed.data as RawRecord;
+    const event = readExplicitAgentEvent(raw);
+    if (event) {
+        if (!event.parsed.success) {
+            if (isUnknownPresentationKind(event.payload, event.parsed.error.issues)) return null;
+            return unparsedRawMessage({ id, localId, createdAt, ...(seq !== undefined ? { seq } : {}),
+                role: 'agent', meta: raw.meta });
+        }
+        return {
+            id,
+            ...(seq !== undefined ? { seq } : {}),
+            localId,
+            createdAt,
+            role: 'event',
+            isSidechain: false,
+            content: event.parsed.data,
+            ...(raw.role === 'agent' && raw.content.type === 'acp' ? { meta: raw.meta } : {}),
+        } satisfies NormalizedMessage;
+    }
     if (raw.role === 'agent' && (raw.content.type === 'codex' || raw.content.type === 'acp')) {
         const data = raw.content.data;
         if (data.type === 'task_complete' || data.type === 'turn_cancelled'
@@ -848,17 +891,6 @@ function normalizeRawMessageFromRaw(
             // Future provider presentation records are skippable; they are not assistant text.
             return null;
         }
-          if (raw.content.type === 'event') {
-              return {
-                  id,
-                  ...(seq !== undefined ? { seq } : {}),
-                  localId,
-                  createdAt,
-                  role: 'event',
-                  content: raw.content.data,
-                  isSidechain: false,
-            };
-        }
         if (raw.content.type === 'codex') {
             const codexDataRecord = raw.content.data as unknown as Record<string, unknown>;
             const structuredSidechain = resolveStructuredContentSidechain(raw.content.data);
@@ -954,27 +986,6 @@ function normalizeRawMessageFromRaw(
           if (raw.content.type === 'acp') {
               const structuredSidechain = resolveStructuredContentSidechain(raw.content.data);
               const acpDataRecord = raw.content.data as unknown as Record<string, unknown>;
-
-              // The host's committed event writer uses this ACP carrier for every Agent.
-              // Decode its payload through the same event owner as top-level event records.
-              if (raw.content.data.type === 'event') {
-                  const event = storedAgentEventSchema.safeParse(acpDataRecord.data);
-                  if (!event.success) {
-                      if (isUnknownPresentationKind(acpDataRecord.data, event.error.issues)) return null;
-                      return unparsedRawMessage({ id, localId, createdAt, ...(seq !== undefined ? { seq } : {}),
-                          role: 'agent', meta: raw.meta });
-                  }
-                  return {
-                      id,
-                      ...(seq !== undefined ? { seq } : {}),
-                      localId,
-                      createdAt,
-                      role: 'event',
-                      isSidechain: false,
-                      content: event.data,
-                      meta: raw.meta,
-                  } satisfies NormalizedMessage;
-              }
 
               if (isContextCompactionAgentEvent(raw.content.data)) {
                   const agentId = typeof raw.content.data.agentId === 'string' && raw.content.data.agentId.trim().length > 0

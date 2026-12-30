@@ -1,3 +1,11 @@
+import { rawRecordSchema } from '@happier-dev/session-core/raw';
+import { resolveTranscriptBodySessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+import { SessionWorkEventV1Schema, SESSION_WORK_EVENT_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
+import { SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { buildSessionStopTranscriptEventV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import type { TranscriptRawAgentRecordV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { registerSessionMessageRoutes } from '../session/registerSessionMessageRoutes';
+import { isPublicLinkSessionMessageVisible } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { get as httpGet } from 'node:http';
 import { runInNewContext } from 'node:vm';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -53,6 +61,35 @@ import { createActionExecutor, createWorkflowActionExecutor, normalizeActionsSet
 import { createArtifactPublicLinkActionsV1, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol/artifacts/idScope';
+
+type KnownAcpBody<T> = T extends { type: infer Kind } ? string extends Kind ? never : T : never;
+type AcpBody = KnownAcpBody<Extract<TranscriptRawAgentRecordV1, { type: "acp" }>["data"]>;
+
+const acpRowFields = {
+    reasoning: { message: "Reasoning" },
+    message: { message: "An answer" },
+    thinking: { text: "Thinking" },
+    "tool-call": { callId: "call", name: "Read", input: { file_path: "example.txt" } },
+    "tool-result": { callId: "call", output: { text: "Read result" } },
+    "tool-call-result": { callId: "call", output: { text: "Read result" }, id: "result" },
+    "file-edit": { description: "Edit example", filePath: "example.txt", id: "edit", diff: "+line" },
+    "terminal-output": { callId: "call", data: "Terminal output" },
+    task_started: { id: "task" },
+    task_complete: { id: "task" },
+    turn_failed: { id: "task" },
+    turn_cancelled: { id: "task" },
+    turn_aborted: { id: "task" },
+    "permission-request": { permissionId: "question", toolName: "Read", description: "Read example.txt" },
+    token_count: {},
+    "context-compaction": { phase: "completed" },
+} satisfies { [Kind in AcpBody["type"]]: Omit<Extract<AcpBody, { type: Kind }>, "type"> };
+
+function acpRow(type: string, fields: object) {
+    return { role: "agent", content: { type: "acp", agentId: "codex", data: { type, ...fields } } };
+}
+
+const eventRecord = { type: "message", message: "Email helper finished" };
+const directEvent = { role: "agent", content: { type: "event", id: "notice", data: eventRecord } };
 
 function interruptedResponse(status: number, prefix: string): Response {
     const stream = new ReadableStream<Uint8Array>({
@@ -1772,6 +1809,148 @@ describe("stored-content public share owner (real SQLite)", () => {
         });
     });
 
+    it.each(["plain", "e2ee"] as const)("pages public transcript records in %s mode and preserves participant reads", async mode => {
+        const owner = await db.account.create({ data: { encryptionMode: mode, ...(mode === "e2ee" ? createSignedAccountContentBinding() : {}) } });
+        const member = await db.account.create({ data: { encryptionMode: "plain" } });
+        const key = new Uint8Array(32).fill(17);
+
+        const prompt = { role: "user", content: { type: "text", text: "A question" } };
+        const notice = { ...acpRow("message", { message: "Usage limit reached" }), meta: { source: "runtime", runtimeIssueV1: {
+            v: 1, scope: "primary_session", status: "failed", code: "usage_limit", source: "usage_limit", occurredAt: 200,
+            usageLimit: {
+                v: 1, resetAtMs: 1000, retryAfterMs: null, quotaScope: "account", recoverability: "manual",
+                connectedService: { serviceId: "happier.agent.codex/openai-codex", profileId: "private-profile", groupId: "private-pool", groupExhausted: true },
+                action: { kind: "open_url", url: "https://example.test/account/private-profile" },
+            },
+        } } };
+        const workerReport = { type: "worker-report", summary: "The result is ready" };
+        const workerUpdate = { type: "worker-update", update: {
+            v: 1, workerKind: "session", workerId: "helper-session", ownerState: "settled",
+            wake: "finished", headline: "Helper finished", result: "The work is complete", canInspect: false,
+        } };
+        const invocation = { type: "message", message: "Asked the helper", sessionMessageInvocationV1: {
+            v: 1, localId: "ask-helper", reply: "return", target: "helper-session", targets: [{
+                target: { serverId: "home", sessionId: "helper-session" }, localId: "helper-input", immediate: { status: "accepted" },
+            }],
+        } };
+        const workEvents = SessionWorkEventV1Schema.shape.kind.options.flatMap(kind => {
+            const event = { type: "message", message: `Helper activity: ${kind}`, [SESSION_WORK_EVENT_SIDECAR_KEY]:
+                SessionWorkEventV1Schema.parse({ v: 1, kind, accountId: owner.id, helpers: [{ name: "Helper" }] }) };
+            return kind === "answered" ? [{ event, withheld: true }, { event: invocation, withheld: false }]
+                : [{ event, withheld: true }];
+        });
+        const eventFixtures = [
+            { event: workerReport, withheld: false }, { event: workerUpdate, withheld: false },
+            ...workEvents,
+            ...[
+                eventRecord, { type: "future-event" }, { ...invocation, sessionMessageInvocationV1: { v: 1 } },
+                buildSessionStopTranscriptEventV1({ v: 1, at: 200, rule: "idle_sessions", status: "requested" }),
+                { type: "message", message: "Continued with another Agent", [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: {
+                    v: 1, fromAgentId: "happier.agent.codex/codex", toAgentId: "happier.agent.claude/claude", sourceCutoffSeqInclusive: 2,
+                } },
+                { type: "goal-changed" }, { type: "switch", mode: "local" }, { type: "limit-reached", endsAt: 1000 },
+                { type: "agent-quota-wait", serviceId: "happier.agent.codex/openai-codex", resetAtMs: 1000, reason: "quota" },
+            ].map(event => ({ event, withheld: true })),
+        ].flatMap(({ event, withheld }, index) => [
+            { role: "agent", content: { type: "event", id: `notice-${index}`, data: event } },
+            acpRow("event", { data: event }),
+        ].flatMap(value => [{ value, role: "event" as const, withheld }, { value, role: null, withheld }]));
+        const visible = [
+            { value: prompt, role: "user" as const },
+            ...Object.entries(acpRowFields).map(([type, fields]) => {
+                const value = acpRow(type, fields);
+                const role = resolveTranscriptBodySessionMessageRole({ protocol: "acp", body: value.content });
+                expect(role, type).not.toBe("unknown");
+                expect(rawRecordSchema.safeParse(value).success, type).toBe(true);
+                return { value, role };
+            }),
+        ].flatMap(({ value, role }) => [{ value, role, withheld: false }, { value, role: null, withheld: false }]);
+        const fixtures = [
+            { value: notice, role: "agent" as const, withheld: false },
+            ...visible.slice(0, -3),
+            ...eventFixtures,
+            ...visible.slice(-3),
+        ];
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: mode, seq: fixtures.length, metadataLayoutVersion: 1,
+            metadata: mode === "plain" ? '{"v":1}' : privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, key)),
+            ownerMetadata: JSON.stringify(mode === "plain" ? createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: {} })
+                : { t: "encrypted", c: "oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==" }),
+        } });
+        await db.sessionGrant.create({ data: {
+            principalKind: "account", sessionId: session.id, createdByAccountId: owner.id, accountId: member.id, accessLevel: "view",
+        } });
+        const rows = await Promise.all(fixtures.map(async ({ value, role }, index) => ({
+            sessionId: session.id, seq: index + 1, messageRole: role,
+            content: mode === "plain" ? { t: "plain" as const, v: value }
+                : { t: "encrypted" as const, c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key)) },
+        })));
+        await db.sessionMessage.createMany({ data: rows });
+        const expected = rows.filter((_, index) => mode === "e2ee" || !fixtures[index]!.withheld).reverse();
+        const storedRows = await db.sessionMessage.findMany({
+            where: { sessionId: session.id }, select: { seq: true, content: true }, orderBy: { seq: "desc" },
+        });
+        const visibleSeqs = storedRows.filter(isPublicLinkSessionMessageVisible).map(row => row.seq);
+        const lookupId = crypto.randomUUID();
+        const compatibilityHeaders = buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION);
+        await withAuthenticatedTestApp(app => { publicShareRoutes(app); registerSessionMessageRoutes(app); }, async app => {
+            const created = await app.inject({ method: "POST", url: "/v1/public-shares", headers: { ...compatibilityHeaders, "x-test-user-id": owner.id }, payload: {
+                subject: { kind: "session", id: session.id }, lookupId, keyDerivation: "fragment_v1",
+                ...(mode === "e2ee" ? { encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: key, secret: "A".repeat(43), randomBytes: size => new Uint8Array(size).fill(5) }) } : {}),
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const { viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+
+            for (const kind of ["stored", "legacy"] as const) {
+                if (kind === "legacy") {
+                    await db.publicSessionShare.update({ where: { id: created.json().publicShare.id }, data: { keyDerivation: "legacy_token_v1" } });
+                }
+                const stored = kind === "stored";
+                const url = stored ? `/v1/public-shares/${lookupId}/content` : `/v1/public-share/${lookupId}/messages`;
+                const headers: Record<string, string> = { host: stored ? new URL(viewerOrigin).host : "home.example.test" };
+                const returnedSeqs: number[] = [];
+                const pageSize = 3;
+                let beforeSeq: number | undefined;
+                for (let offset = 0; offset < expected.length; offset += pageSize) {
+                    const pageRows = expected.slice(offset, offset + pageSize);
+                    const query = beforeSeq === undefined ? "" : `&beforeSeq=${beforeSeq}`;
+                    const response = await app.inject({ method: "GET", url: url + "?limit=" + pageSize + query, headers });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const body = response.json();
+                    if (stored) headers["x-public-share-messages-access-token"] = body.messagesAccessToken;
+                    const page = stored ? body.content : body;
+                    const more = offset + pageSize < expected.length;
+                    const cursor = pageRows.at(-1)!.seq;
+                    const pageSeqs = page.messages.map((row: { seq: number }) => row.seq);
+                    returnedSeqs.push(...pageSeqs);
+                    expect.soft(pageSeqs, kind).toEqual(pageRows.map(row => row.seq));
+                    expect.soft(page, kind).toMatchObject({ hasMore: more, nextBeforeSeq: more ? cursor : null });
+                    for (const row of pageRows) {
+                        const actual = page.messages.find((message: { seq: number }) => message.seq === row.seq);
+                        if (mode === "plain" && fixtures[row.seq - 1]!.value === notice) {
+                            expect.soft(actual?.content.v.meta.runtimeIssueV1, kind).toMatchObject({ code: "usage_limit", usageLimit: { resetAtMs: 1000 } });
+                            for (const value of ["private-profile", "private-pool", "open_url"]) {
+                                expect.soft(response.body, kind).not.toContain(value);
+                            }
+                        } else {
+                            expect.soft(actual?.content, `${kind} seq ${row.seq}`).toEqual(row.content);
+                            expect.soft(actual?.messageRole, `${kind} seq ${row.seq}`).toBe(row.messageRole ?? undefined);
+                        }
+                    }
+                    beforeSeq = cursor;
+                }
+                expect.soft(returnedSeqs, kind).toEqual(visibleSeqs);
+            }
+
+            for (const accountId of [owner.id, member.id]) {
+                const authenticated = await app.inject({ method: "GET", url: `/v1/sessions/${session.id}/messages?limit=${rows.length}`,
+                    headers: { ...compatibilityHeaders, "x-test-user-id": accountId } });
+                expect(authenticated.statusCode, authenticated.body).toBe(200);
+                expect(authenticated.json().messages.map((row: { seq: number }) => row.seq)).toEqual(rows.map(row => row.seq).reverse());
+            }
+        });
+    });
+
     it.each([
         ['plain', 'isolated'], ['e2ee', 'isolated'], ['plain', 'main'], ['e2ee', 'main'],
     ] as const)('restricts lazy %s visuals on the %s origin to admitted message associations and the live share cutoff', async (mode, delivery) => {
@@ -1782,7 +1961,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             metadata: mode === 'plain' ? '{"v":1}' : privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, key)), metadataLayoutVersion: 1,
             ownerMetadata: mode === 'plain' ? JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: {} }))
                 : JSON.stringify({ t: 'encrypted', c: 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==' }),
-            seq: 3, currentStorageState: 'snapshot_complete', materializationPublicationId: crypto.randomUUID(), materializedThroughSourceAt: 1n, publishedThroughServerSeq: 1,
+            seq: 5, currentStorageState: 'snapshot_complete', materializationPublicationId: crypto.randomUUID(), materializedThroughSourceAt: 1n, publishedThroughServerSeq: 3,
         } });
         const envelope = async (value: Record<string, unknown>) => mode === 'plain' ? { t: 'plain' as const, v: value } : { t: 'encrypted' as const, c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key)) };
         const address = { ownerKind: 'host' as const, pluginId: null, namespace: 'surface', localId: 'visual' };
@@ -1793,9 +1972,11 @@ describe("stored-content public share owner (real SQLite)", () => {
             kind: 'item.v1', version: 1, content: await envelope(item) };
         await db.sessionSystemRecord.create({ data: { id: recordId, ...recordData } });
         const reference = { v: 1 as const, itemId: 'visual', itemRevision: encodeSessionSystemRecordRevision({ id: recordId, version: 1 }), sourceAddress: { serverId: 'home', sessionId: session.id } };
-        const admitted = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, content: await envelope({ text: 'Published' }), surfaceItemReference: reference } });
-        const unpublished = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 2, content: await envelope({ text: 'Not published' }), surfaceItemReference: reference } });
-        const sidechain = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 3, sidechainId: 'private', content: await envelope({ text: 'Private branch' }), surfaceItemReference: reference } });
+        const admitted = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 3, messageRole: 'event', content: await envelope(acpRow('tool-call', acpRowFields['tool-call'])), surfaceItemReference: reference } });
+        const unpublished = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 4, content: await envelope({ text: 'Not published' }), surfaceItemReference: reference } });
+        const sidechain = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 5, sidechainId: 'private', content: await envelope({ text: 'Private branch' }), surfaceItemReference: reference } });
+        const thinking = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 2, messageRole: 'event', content: await envelope(acpRow('thinking', acpRowFields.thinking)) } });
+        const event = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, messageRole: 'event', content: await envelope(directEvent), surfaceItemReference: reference } });
         const lookupId = crypto.randomUUID();
         const previousDomain = process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN;
         const previousOptIn = process.env.HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH;
@@ -1826,8 +2007,9 @@ describe("stored-content public share owner (real SQLite)", () => {
                 },
             });
             if (page.status !== 'ready' || !page.messagesAccessToken) throw new Error('Expected the admitted Session page');
-            expect(page.messages?.map(message => message.id)).toEqual([admitted.id]);
-            const loadVisual = page.messages?.[0]?.loadVisual;
+            const admittedIds = mode === 'plain' ? [thinking.id, admitted.id] : [event.id, thinking.id, admitted.id];
+            expect.soft(page.messages?.map(message => message.id)).toEqual(admittedIds);
+            const loadVisual = page.messages?.find(message => message.id === admitted.id)?.loadVisual;
             if (!loadVisual) throw new Error('Expected the admitted message to have a visual');
             expect(await loadVisual()).toMatchObject({ status: 'ready', item });
             visualBody = 'malformed';
@@ -1851,6 +2033,8 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(visual.json()).toMatchObject({ messageId: admitted.id, networkOff: true, record: { id: recordId, content: recordData.content } });
             expect(visual.json().record).not.toHaveProperty('contentWrittenByViewer');
             expect(visual.json().record).not.toHaveProperty('contentWriterAccountId');
+            const eventVisual = await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/visual/${event.id}?consent=true`, headers: grantHeaders });
+            expect.soft(eventVisual.statusCode).toBe(mode === 'plain' ? 404 : 200);
             for (const denied of [unpublished.id, sidechain.id, 'arbitrary-item-id']) {
                 expect((await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/visual/${denied}?consent=true`, headers: grantHeaders })).statusCode).toBe(404);
             }

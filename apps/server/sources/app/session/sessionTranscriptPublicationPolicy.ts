@@ -17,6 +17,10 @@ import {
     type SessionTurnStoredRow,
 } from "@/app/session/turns/parseSessionTurnState";
 import { db } from "@/storage/db";
+import { decodeStoredSessionMessage, type StoredSessionMessageContent } from "@/storage/sessionMessageContent";
+import { isRawTranscriptEventRecord, readRawTranscriptEventPayload } from '@happier-dev/session-core/raw';
+import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 
 const MAX_SERVER_TIMESTAMP = BigInt(Number.MAX_SAFE_INTEGER);
 
@@ -1031,6 +1035,62 @@ export function buildShareableSessionMessagePublicationWhere(params: Readonly<{
             }
             : createSessionTranscriptShareableWhere(),
     };
+}
+
+export function isPublicLinkSessionMessageVisible(row: Readonly<{
+    content: PrismaJson.SessionMessageContent;
+}>): boolean {
+    // The viewer's own filter applies to encrypted rows.
+    if (row.content?.t !== "plain" || !isRawTranscriptEventRecord(row.content.v)) return true;
+    const payload = readRawTranscriptEventPayload(row.content.v);
+    if (!isRecord(payload)) return false;
+    switch (payload.type) {
+        case 'message':
+            return readSessionMessageInvocationV1(payload) !== null && TranscriptRawAgentEventV1Schema.safeParse(payload).success;
+        case 'worker-report':
+        case 'worker-update':
+            return TranscriptRawAgentEventV1Schema.safeParse(payload).success;
+        default:
+            return false;
+    }
+}
+
+export async function readPublicLinkSessionMessagePage<Row extends StoredSessionMessageContent & {
+    seq: number;
+    messageRole: string | null;
+}>(params: Readonly<{
+    sessionId: string;
+    publication: object;
+    limit: number;
+    beforeSeq: number | undefined;
+    readRows: (query: {
+        where: Prisma.SessionMessageWhereInput;
+        orderBy: { seq: "desc" };
+        take: number;
+    }) => Promise<readonly Row[]>;
+}>) {
+    const { sessionId, publication, limit, readRows } = params;
+    const take = limit + 1;
+    const messages: NonNullable<ReturnType<typeof decodeStoredSessionMessage<Row>>>[] = [];
+    let beforeSeq = params.beforeSeq;
+    for (;;) {
+        const batch = await readRows({
+            where: buildShareableSessionMessagePublicationWhere({
+                where: { sessionId, sidechainId: null, ...(beforeSeq === undefined ? {} : { seq: { lt: beforeSeq } }) },
+                publication,
+            }),
+            orderBy: { seq: "desc" },
+            take,
+        });
+        for (const row of batch) {
+            const message = decodeStoredSessionMessage(row);
+            if (!isPublicLinkSessionMessageVisible(message)) continue;
+            if (messages.length === limit) return { messages, hasMore: true };
+            messages.push(message);
+        }
+        if (batch.length < take) return { messages, hasMore: false };
+        beforeSeq = batch.at(-1)!.seq;
+    }
 }
 
 export function buildSessionMessagesPublicationWhere(
