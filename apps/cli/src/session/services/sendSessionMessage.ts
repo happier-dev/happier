@@ -2255,16 +2255,12 @@ export async function sendSessionMessage(
         metadata: decryptedMetadata, named: modelResolution.selection.ref,
       }) : null;
   const startMetadata = namedModel?.metadata ?? decryptedMetadata;
-  const authoredRequestedAction = resolveSessionUserMessageRequestedAction({
+  const requestedAction = resolveSessionUserMessageRequestedAction({
     ...(params.recovery || receiverControlled || heldExplicitSend ? { requestedAction: { v: 1, kind: 'enqueue' } as const }
       : params.requestedAction ? { requestedAction: params.requestedAction } : {}),
   });
   const machineEqualityContext = requiresMachineAdmission && sessionTarget.mode === 'e2ee' ? sessionTarget.ctx : null;
-  // Home compares the wire action on replay. Only Machine E2EE admission carries the authored action separately in its tag.
-  const requestedAction = machineEqualityContext && shouldResumeInactiveSession && !params.recovery
-    ? resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap', requestedAction: authoredRequestedAction })
-    : authoredRequestedAction;
-  // FIFO and conditional steering need an explicit request to start the Session.
+  // Ask for startup separately so an unavailable existing Session keeps its delivery action.
   const queuedMessageStartsSession = messageStartsInactiveSession && !params.recovery
     && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active');
   const requestEqualityEvidenceV1 = machineEqualityContext
@@ -2279,9 +2275,7 @@ export async function sendSessionMessage(
             ...(params.pendingAdmissionMode ? { pendingAdmissionMode: params.pendingAdmissionMode } : {}),
             ...(params.recovery ? { recovery: params.recovery } : {}),
           }),
-          // A first delivery can bootstrap an idle runtime. That decision must
-          // not change the identity of the same authored input on a retry.
-          requestedAction: authoredRequestedAction,
+          requestedAction,
         }),
       }
     : undefined;

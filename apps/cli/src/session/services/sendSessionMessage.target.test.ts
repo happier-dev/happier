@@ -500,7 +500,7 @@ describe('target Session input authoring through HTTP', () => {
         expect(await execute('signed-cli-retry-2', changedAction)).toMatchObject({
           ok: true, result: { status: 'rejected', code: 'session_input_idempotency_conflict' },
         });
-        expect(admitted.map(({ requestedAction }) => requestedAction.kind)).toEqual(['steer_if_active', 'send_now', 'send_now']);
+        expect(admitted.map(({ requestedAction }) => requestedAction.kind)).toEqual(['steer_if_active', 'steer_if_active', 'send_now']);
         return;
       }
       expect(result, JSON.stringify(result)).toMatchObject(assertedCause

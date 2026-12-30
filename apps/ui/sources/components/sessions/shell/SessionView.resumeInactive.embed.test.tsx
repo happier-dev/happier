@@ -301,7 +301,7 @@ describe('inactive Session in the admitted frame realm', () => {
             if (computerOff || reconnectRequired || poolUnavailable || directoryMissing || signedOut || runtimeReloadRequired) {
                 // Only the owner can go on. Home keeps the message; the visitor reads no reason and finds no way into settings.
                 await vi.waitFor(() => expect(queue).toHaveLength(1));
-                expect(queue[0]).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' },
+                expect(queue[0]).toMatchObject({ requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true,
                     content: { t: 'plain', v: { content: { text: 'Continue this conversation' } } } });
                 await vi.waitFor(() => expect(readComposerText(inputs()[0]!)).toBe(''));
                 expect(modalState.current?.spies.alert).not.toHaveBeenCalled();
@@ -574,9 +574,10 @@ describe('inactive Session in the admitted frame realm', () => {
         }
     });
 
-    it.each(['open', 'send', 'encrypted'] as const)('leaves a message with Home when nobody can answer, and says only that (%s)', async refusedAt => {
+    it.each(['open', 'send', 'encrypted', 'encrypted-interrupt'] as const)('leaves a message with Home when nobody can answer, and says only that (%s)', async refusedAt => {
         const encryption = await createEmbedEncryption();
-        const encrypted = refusedAt === 'encrypted';
+        const interrupt = refusedAt === 'encrypted-interrupt';
+        const encrypted = refusedAt === 'encrypted' || interrupt;
         let sessionKey: string | null = null;
         if (encrypted) {
             const dataKey = new Uint8Array(32).fill(19);
@@ -614,15 +615,16 @@ describe('inactive Session in the admitted frame realm', () => {
             await flushHookEffects();
             const input = () => screen!.tree.findByType('AgentInput' as never);
             await act(async () => { input().props.onChangeText('Is anybody there?'); });
-            await act(async () => { input().props.onSend(); });
+            await act(async () => { input().props.onSend(interrupt ? { deliveryIntent: 'interrupt' } : undefined); });
             await vi.waitFor(() => expect(queue).toHaveLength(1));
-            expect(queue[0]).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' } });
+            expect(queue[0]).toMatchObject(interrupt
+                ? { requestedAction: { v: 1, kind: 'send_now' } }
+                : { requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true });
             if (encrypted) {
                 // Only its owner can resume an encrypted chat, so the frame doesn't ask for it, and Home reads no text.
                 expect(resumeAndSendActions()).toHaveLength(0);
                 expect(JSON.stringify(queue[0])).not.toContain('Is anybody there?');
             } else expect(queue[0]).toMatchObject({ content: { t: 'plain', v: { content: { text: 'Is anybody there?' } } } });
-            expect(queue[0]).not.toHaveProperty('resumeWhenAvailable', false);
             await vi.waitFor(() => expect(readComposerText(input())).toBe(''));
             expect(modalState.current?.spies.alert).not.toHaveBeenCalled();
             await act(async () => { await sync.fetchPendingMessages('s1'); });

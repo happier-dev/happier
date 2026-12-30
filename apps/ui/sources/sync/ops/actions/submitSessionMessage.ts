@@ -77,8 +77,11 @@ function readSendReceipt(result: ActionExecuteResult) {
 export async function submitUiSessionMessage(port: SessionSubmitPort, options: SubmitSessionUserMessageOptions): Promise<SubmitSessionUserMessageResult> {
     const embedded = isEmbedWindowContext();
     // The frame hands the message to Home's queue, which keeps it for the Session and asks the owner.
-    const keepAtHome = () => submitSessionUserMessage(port, { ...options, homeKeepsMessage: true, explicitMode: 'server_pending',
-        requestedAction: options.requestedAction ?? { v: 1, kind: 'send_now' } });
+    const keepAtHome = () => {
+        const interruptRequested = options.forceImmediate === true || (options.explicitMode ?? options.configuredMode) === 'interrupt';
+        return submitSessionUserMessage(port, { ...options, homeKeepsMessage: true, explicitMode: 'server_pending',
+            requestedAction: options.requestedAction ?? (interruptRequested ? { v: 1, kind: 'send_now' } : undefined) });
+    };
     if (embedded) {
         const { sync } = await import('@/sync/sync');
         const scope = sync.getEmbedSessionRequestContext();

@@ -616,8 +616,10 @@ async function enqueuePending(
         permissionOverride: opts.permissionOverride,
     }) : null;
 
+    // Home keeps a visitor's input and owns its start decision. Ordinary input stays in FIFO order.
+    const resumeEnqueueAtHome = opts.homeKeepsMessage === true && !isExecutionRun && requestedAction.kind === 'enqueue';
     // "Never automatically" also holds while the Session still looks running: its runner may already be gone.
-    const onlyQueues = !isExecutionRun && decision !== undefined && inactiveResumePolicy === null
+    const onlyQueues = !isExecutionRun && !resumeEnqueueAtHome && decision !== undefined && inactiveResumePolicy === null
         && (requestedAction.kind === 'enqueue' && !isSessionRuntimeRunning(opts.session)
             || opts.sessionInactiveResumePolicy === 'manual' && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active'));
 
@@ -644,7 +646,8 @@ async function enqueuePending(
                 ...(opts.allowedPermissionModes ? { allowedPermissionModes: opts.allowedPermissionModes } : {}),
                 ...(opts.inheritSessionExecutionOptions ? { inheritSessionExecutionOptions: true } : {}),
                 requestedAction,
-                ...(wakeFromUiForWhenAvailable === false ? { resumeWhenAvailable: true } : onlyQueues ? { resumeWhenAvailable: false } : {}),
+                ...(resumeEnqueueAtHome || wakeFromUiForWhenAvailable === false ? { resumeWhenAvailable: true }
+                    : onlyQueues ? { resumeWhenAvailable: false } : {}),
                 ...(inactiveResumePolicy ? { homeResume: inactiveResumePolicy === 'when_available'
                     ? 'when_available' as const : 'while_reachable' as const }
                     : onlyQueues ? { homeResume: 'queue_only' as const } : {}),

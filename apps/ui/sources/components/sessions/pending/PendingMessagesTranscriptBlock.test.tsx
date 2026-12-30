@@ -3406,12 +3406,12 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:malformed')?.props.children).toBe('Delivery action needs review');
     });
 
-    it('marks a message "Queued" once the Home says it waits for a person, while its Session still reads as running', async () => {
+    it.each(['enqueue', 'send_now'] as const)('marks %s "Queued" while Home waits for a person and the Session still looks running', async kind => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = { active: true, presence: 'online' };
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
-            pendingMessages: [{ ...queuedMessage('visitor', 0), pendingRequestedAction: { v: 1, kind: 'send_now' },
+            pendingMessages: [{ ...queuedMessage('visitor', 0), pendingRequestedAction: { v: 1, kind },
                 pendingActivationHoldReason: 'waits_for_person' }],
             discardedMessages: [],
         }));

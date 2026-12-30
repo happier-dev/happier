@@ -5,6 +5,7 @@ import { decodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { deriveAccountMachineKeyFromRecoverySecret, encodePlainMachineStoredContent, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER,
     SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineResponseV1Schema } from '@happier-dev/protocol';
+import type { PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { auth } from '@/app/auth/auth';
@@ -40,11 +41,20 @@ describe('a message that starts a stopped Session', () => {
     afterAll(async () => { await harness.close(); });
 
     // The App hands the message to the Session's computer, which gives it to the Home itself or through its Account.
-    it.each([
+    type DeliveryCase = readonly [
+        through: 'the computer' | 'the Account',
+        deliveryTiming: 'after_foreground_ready' | 'after_runtime_idle',
+        mode: 'plain' | 'e2ee',
+        foreground?: PendingForegroundState,
+    ];
+    it.each<DeliveryCase>([
         ['the computer', 'after_foreground_ready', 'plain'], ['the computer', 'after_runtime_idle', 'plain'],
         ['the Account', 'after_foreground_ready', 'plain'], ['the Account', 'after_runtime_idle', 'plain'],
         ['the computer', 'after_foreground_ready', 'e2ee'], ['the Account', 'after_foreground_ready', 'e2ee'],
-    ] as const)('goes behind the one that already waits, to an Agent that reports no activity (through %s, %s, %s)', async (through, deliveryTiming, mode) => {
+        ['the computer', 'after_foreground_ready', 'e2ee', 'ready'],
+        ['the computer', 'after_foreground_ready', 'e2ee', 'active_steerable'],
+        ['the computer', 'after_foreground_ready', 'e2ee', 'active_unsteerable'],
+    ])('starts or rejoins the Session with safe delivery (through %s, %s, %s, %s)', async (through, deliveryTiming, mode, foreground) => {
         const secret = new Uint8Array(32).fill(7);
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(
             tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey), encryptionMode: mode } });
@@ -96,7 +106,8 @@ describe('a message that starts a stopped Session', () => {
             let start: Awaited<ReturnType<typeof readStart>> | undefined;
             const sent = await runWithServerHttpBaseUrl(origin, () => sendSessionMessage({
                 credentials, idOrPrefix: sessionId, localId: 'later', message: 'The later one',
-                requestedAction: { v: 1, kind: 'enqueue' }, wait: false, timeoutMs: 5_000, explicitMessageSend: true,
+                ...(foreground === undefined ? { requestedAction: { v: 1, kind: 'enqueue' } as const } : {}),
+                wait: false, timeoutMs: 5_000, explicitMessageSend: true,
                 executionAuthority: 'present_user', targetMachineId: machine.id, serverIdentityId: homeId,
                 serverFeaturesSnapshot: FeaturesResponseSchema.parse({ features: {}, capabilities: {
                     serverIdentity: { serverIdentityId: homeId },
@@ -117,9 +128,8 @@ describe('a message that starts a stopped Session', () => {
                 },
             }));
             expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, admissionResult: { status: 'accepted', localId: 'later' } });
-            expect(start).toEqual({ pendingActivationRequestId: 'later', pendingActivationStatus: 'waiting' });
 
-            // The started runner reports what the host knows of an Agent that says nothing about background work.
+            // The started or returning runner reports what the host knows of an Agent that says nothing about background work.
             const activity = createHostRuntimeActivityProjection({ sessionId, agentRuntimeApplicability: 'not_applicable',
                 enqueueRegisteredSessionStateFieldMutation: () => {} });
             const binding = { accountId: owner.id, machineId: machine.id, sessionId };
@@ -127,16 +137,29 @@ describe('a message that starts a stopped Session', () => {
                 completeActivitySnapshot: activity.readSnapshot() });
             if (runner.status !== 'registered') throw new Error('Expected the started runner');
             const publisherAuthority = { ...binding, committedFence: runner.committedFence };
+            const claim = (foregroundState: PendingForegroundState) => materializeNextPendingMessage({
+                actorUserId: owner.id, sessionId, publisherAuthority, deliveryTiming,
+                deliveryState: 'provider', foregroundState,
+            });
             const taken: string[] = [];
-            for (let turn = 0; turn < 2; turn += 1) {
-                const next = await materializeNextPendingMessage({ actorUserId: owner.id, sessionId, publisherAuthority, deliveryTiming,
-                    deliveryState: 'provider', foregroundState: 'ready' });
+            if (foreground === 'active_steerable') {
+                const next = await claim(foreground);
+                expect(next).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'later', providerAction: 'steer' } });
+                expect(await resolveAcceptedPendingDelivery({ actorUserId: owner.id, sessionId, localId: 'later', publisherAuthority }))
+                    .toMatchObject({ ok: true });
+                taken.push('later');
+            } else if (foreground === 'active_unsteerable') {
+                expect(await claim(foreground)).toMatchObject({ ok: true, didMaterialize: false });
+            }
+            while (taken.length < 2) {
+                const next = await claim('ready');
                 if (!next.ok || !next.didMaterialize) throw new Error(`Nothing for the Agent: ${JSON.stringify(next)}`);
                 taken.push(next.message.localId!);
                 expect(await resolveAcceptedPendingDelivery({ actorUserId: owner.id, sessionId, localId: next.message.localId!, publisherAuthority }))
                     .toMatchObject({ ok: true });
             }
-            expect(taken).toEqual(['earlier', 'later']);
+            expect(start).toEqual({ pendingActivationRequestId: 'later', pendingActivationStatus: 'waiting' });
+            expect(taken).toEqual(foreground === 'active_steerable' ? ['later', 'earlier'] : ['earlier', 'later']);
         } finally {
             uninstall();
             await app.close();
