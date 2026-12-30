@@ -7,6 +7,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Typography } from '@/constants/Typography';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
+import { resolveSessionGoalFailurePresentation } from '@/sync/ops/sessionGoalOperationFailure';
 import { t } from '@/text';
 
 import type { SessionGoalStanding, SessionGoalStopReason } from './useSessionGoalStanding';
@@ -19,10 +20,23 @@ export function describeSessionGoalStopReason(reason: SessionGoalStopReason): st
         case 'budget': return t('goalControl.standing.budget');
         case 'secondOpinion': return t('goalControl.standing.secondOpinion');
         case 'goalChanged': return t('goalControl.standing.goalChanged');
+        case 'notTaken': return describeSessionGoalRefusal(reason).title;
         case 'agentFinished': return t('goalControl.standing.agentFinished');
         case 'interrupted': return t('goalControl.standing.interrupted');
         case 'failed': return t('goalControl.standing.failed');
     }
+}
+
+/**
+ * Why a goal kept for the agent didn't go through, as a refused save says it. The agent may have taken it all the
+ * same, when only Happier's record of it failed.
+ */
+function describeSessionGoalRefusal(reason: Extract<SessionGoalStopReason, { code: 'notTaken' }>): Readonly<{ title: string; message: string | null }> {
+    const { title, message } = resolveSessionGoalFailurePresentation({
+        ok: false, error: reason.cause, errorCode: reason.cause, ...(reason.failure ? { goalControlFailure: reason.failure } : {}),
+    });
+    const settled = reason.failure !== undefined && title !== t('common.error') && title !== t('session.workState.notChangedTitle');
+    return { title: settled ? title : t('goalControl.standing.notTaken'), message: message === t('errors.unknownError') ? null : message };
 }
 
 /**
@@ -37,9 +51,13 @@ export const SessionGoalStandingSection = React.memo(function SessionGoalStandin
     onStart: (() => void) | null;
     /** Null where the agent has no resume of its own. */
     onResume: (() => void) | null;
+    /** Gives the agent the same goal again. Null where this person can't change it. */
+    onSetAgain: (() => void) | null;
     /** Null where this goal has no budget to change. */
     onChangeBudget: (() => void) | null;
     onOpenRun: ((runId: string) => void) | null;
+    /** The conditions that aren't met or known yet, by name. */
+    missing?: readonly string[];
     starting: boolean;
     disabled: boolean;
     error: string | null;
@@ -49,12 +67,15 @@ export const SessionGoalStandingSection = React.memo(function SessionGoalStandin
     const reason = !props.paused && standing.kind === 'stopped' ? standing.reason : null;
     const runId = reason?.runId;
     const onOpenRun = props.onOpenRun;
+    const refusal = reason?.code === 'notTaken' ? describeSessionGoalRefusal(reason).message : null;
     // A spent budget stops the next round at once, so the way on is the budget, not another start.
     const action = props.paused
         ? { id: 'resume', label: t('session.workState.goal.resume'), run: props.onResume }
         : reason?.code === 'budget'
             ? { id: 'budget', label: t('goalControl.standing.changeBudget'), run: props.onChangeBudget }
-            : { id: 'start', label: reason ? t('common.continue') : t('goalControl.standing.start'), run: props.onStart };
+            : reason?.code === 'notTaken'
+                ? { id: 'set-again', label: t('common.retry'), run: props.onSetAgain }
+                : { id: 'start', label: reason ? t('common.continue') : t('goalControl.standing.start'), run: props.onStart };
     return (
         <View testID="session-goal-standing" style={styles.root}>
             <View style={styles.row}>
@@ -62,11 +83,13 @@ export const SessionGoalStandingSection = React.memo(function SessionGoalStandin
                     {reason ? (
                         <>
                             <Text testID="session-goal-standing-reason" style={styles.reason}>{describeSessionGoalStopReason(reason)}</Text>
-                            <Text style={styles.detail}>{t('goalControl.standing.stillOpen')}</Text>
+                            <Text testID="session-goal-standing-open" style={styles.detail}>{t('goalControl.standing.stillOpen')}</Text>
                         </>
                     ) : (
                         <Text style={styles.detail}>
-                            {t(props.paused ? 'goalControl.standing.paused' : 'goalControl.standing.notStarted')}
+                            {t(props.paused ? 'goalControl.standing.paused'
+                                : standing.kind === 'notStarted' && standing.waitsForStart ? 'goalControl.standing.waitsForStart'
+                                    : 'goalControl.standing.notStarted')}
                         </Text>
                     )}
                 </View>
@@ -81,9 +104,15 @@ export const SessionGoalStandingSection = React.memo(function SessionGoalStandin
                     />
                 ) : null}
             </View>
+            {reason && props.missing?.length ? (
+                <Text testID="session-goal-standing-missing" style={styles.detail}>
+                    {t('goalControl.conditions.missing', { names: props.missing.join(', ') })}
+                </Text>
+            ) : null}
             {reason?.code === 'failed' ? (
                 <Text style={styles.detail}>{formatWorkflowProblemMessage(reason.cause)}</Text>
             ) : null}
+            {refusal ? <Text testID="session-goal-standing-refusal" style={styles.detail}>{refusal}</Text> : null}
             {runId && onOpenRun ? (
                 <View style={styles.link}>
                     <TextLinkButton

@@ -1,17 +1,61 @@
 import { z } from '../../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { SessionWorkStateItemV1Schema, type SessionWorkStateV1, type SessionWorkStateWriteItemV1 } from './sessionWorkStateV1.js';
+import { sameStrictJsonValue } from '../../../json/strictJsonValue.js';
+import type { SessionGoalSetRequestV1 } from './sessionWorkStateRpc.js';
+import { SessionWorkStateItemV1Schema, type SessionWorkStateItemV1, type SessionWorkStateV1, type SessionWorkStateWriteItemV1 } from './sessionWorkStateV1.js';
 
 export const SESSION_GOAL_REVISION_CONFLICT = 'goal_revision_conflict';
+export const SESSION_GOAL_CONDITIONS_OPEN = 'goal_conditions_open';
 
 export function readSessionWorkStatePrimaryGoalV1(workState: SessionWorkStateV1 | null) {
   return workState ? readSessionWorkStatePrimaryItemV1(workState.items.filter(item => item.kind === 'goal'), workState.primaryItemId) : null;
 }
 
-export function matchesSessionGoalRevisionV1(workState: SessionWorkStateV1 | null, expectedRevision: string | null): boolean {
+function readSessionGoalAtRevisionV1(workState: SessionWorkStateV1 | null, expectedRevision: string | null) {
   const goal = readSessionWorkStatePrimaryGoalV1(workState);
-  return goal !== null && (goal.revision ?? null) === expectedRevision;
+  return goal !== null && (goal.revision ?? null) === expectedRevision ? goal : null;
+}
+
+export function matchesSessionGoalRevisionV1(workState: SessionWorkStateV1 | null, expectedRevision: string | null): boolean {
+  return readSessionGoalAtRevisionV1(workState, expectedRevision) !== null;
+}
+
+export function areSessionGoalConditionsMetV1(goal: SessionWorkStateItemV1): boolean {
+  if (!goal.conditions?.length) return true;
+  const met = new Set(goal.conditionAnswers?.filter(answer => answer.revision === goal.revision && answer.verdict === 'met')
+    .map(answer => answer.conditionId));
+  return goal.conditions.every(condition => met.has(condition.id));
+}
+
+export function readSessionGoalMutationRefusalV1(
+  workState: SessionWorkStateV1 | null,
+  expectedRevision: string | null | undefined,
+  request: Pick<SessionGoalSetRequestV1, 'status' | 'objective' | 'conditions'>,
+  authenticatedPresentPerson = false,
+): typeof SESSION_GOAL_REVISION_CONFLICT | typeof SESSION_GOAL_CONDITIONS_OPEN | undefined {
+  const goal = readSessionWorkStatePrimaryGoalV1(workState);
+  if (expectedRevision !== undefined && (!goal || (goal.revision ?? null) !== expectedRevision)) {
+    return SESSION_GOAL_REVISION_CONFLICT;
+  }
+  if (request.status !== 'complete') return undefined;
+  const conditioned = Boolean(goal?.conditions?.length || request.conditions?.length);
+  if (expectedRevision === undefined && !conditioned) return undefined;
+  if (expectedRevision === undefined && !authenticatedPresentPerson) return SESSION_GOAL_CONDITIONS_OPEN;
+  if (!goal || (request.objective !== undefined && request.objective !== goal.title)
+    || (request.conditions !== undefined && !sameStrictJsonValue(request.conditions, goal.conditions ?? []))) {
+    return SESSION_GOAL_REVISION_CONFLICT;
+  }
+  return authenticatedPresentPerson || areSessionGoalConditionsMetV1(goal) ? undefined : SESSION_GOAL_CONDITIONS_OPEN;
+}
+
+/** An admitted completion can reuse a native Goal that the owner already settled. */
+export function isSessionGoalCompletionAlreadyAppliedV1(
+  goal: SessionWorkStateItemV1 | null,
+  request: Pick<SessionGoalSetRequestV1, 'status' | 'tokenBudget'>,
+): boolean {
+  return request.status === 'complete' && goal?.status === 'complete' && goal.providerStatus === 'complete'
+    && (request.tokenBudget === undefined || request.tokenBudget === goal.tokenBudget);
 }
 
 export const SessionWorkDisplayItemV1Schema = lazyZodSchema(() => z.strictObject(z.pick(SessionWorkStateItemV1Schema, {

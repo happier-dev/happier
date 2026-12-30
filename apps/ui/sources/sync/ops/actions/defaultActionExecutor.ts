@@ -4270,11 +4270,15 @@ function deferActionPort<T>(create: () => T): () => T {
     },
     sessionGoalGet: async ({ sessionId, serverId, signal }) => await withAccountLifetime(signal,
       lifetime => sessionGoalGet(sessionId, { serverId, signal: lifetime })),
-    sessionGoalSet: async ({ sessionId, objective, status, tokenBudget, resumeInactiveWithInitialGoal, serverId, signal }) =>
+    sessionGoalSet: async ({ sessionId, objective, status, tokenBudget, resumeInactiveWithInitialGoal, serverId, signal,
+      conditions, conditionChangeReason, expectedRevision }) =>
       await withAccountLifetime(signal, lifetime => sessionGoalSet(sessionId, {
         ...(objective !== undefined ? { objective } : {}),
         ...(status !== undefined ? { status } : {}),
         ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+        ...(conditions === undefined ? {} : { conditions }),
+        ...(conditionChangeReason === undefined ? {} : { conditionChangeReason }),
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
         ...(resumeInactiveWithInitialGoal !== undefined ? { resumeInactiveWithInitialGoal } : {}),
       }, { serverId, signal: lifetime })),
     sessionGoalClear: async ({ sessionId, serverId, signal }) => await withAccountLifetime(signal,

@@ -68,6 +68,16 @@ describe('where a saved goal stands', () => {
         expect(screen.findByTestId('session-goal-objective-input')).not.toBeNull();
     });
 
+    it.each([
+        ['refused it', undefined, 'goalControl.standing.notTaken', 'session.workState.notChangedUnavailableMessage'],
+        ['has it, and only the record failed', { phase: 'host_publication_rejected' }, 'session.workState.notRecordedTitle', 'session.workState.notRecordedMessage'],
+    ] as const)('says that the agent %s', async (_name, failure, title, message) => {
+        const cause = failure ? 'session_goal_control_failed' : 'claude_goal_live_session_unavailable';
+        const { screen } = await renderGoal({ goal: { status: 'blocked' }, standing: { kind: 'stopped', reason: { code: 'notTaken', cause, ...(failure ? { failure } : {}) } } });
+        expect(screen.findByTestId('session-goal-standing-reason')?.props.children).toBe(title);
+        expect(screen.findByTestId('session-goal-standing-refusal')?.props.children).toBe(message);
+    });
+
     it('resumes a paused goal instead of starting it', async () => {
         const { screen, onResume, onStart } = await renderGoal({ goal: { status: 'paused' }, standing: { kind: 'stopped', reason: { code: 'interrupted' } } });
         await pressTestInstanceAsync(screen.findByTestId('session-goal-standing-resume'));

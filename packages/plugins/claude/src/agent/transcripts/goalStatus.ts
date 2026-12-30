@@ -124,6 +124,7 @@ export type ClaudeGoalStatusMapParams = Readonly<{
   backendId: string;
   agentId?: string;
   updatedAt: number;
+  goalCreatedAt?: number;
   /** When set, only accept events whose source session matches the active Claude session. */
   currentClaudeSessionId?: string | null;
   /** Whether the active runtime supports the `/goal` command (gates editable capabilities). */
@@ -162,6 +163,7 @@ export function mapClaudeGoalStatusEventToWorkStateItem(
     backendId: params.backendId,
     ...(params.agentId ? { agentId: params.agentId } : {}),
     vendorRef: event.sourceRevision,
+    ...(params.goalCreatedAt === undefined ? {} : { createdAt: params.goalCreatedAt }),
     updatedAt: params.updatedAt,
   } as const;
 
@@ -313,6 +315,7 @@ export function createClaudeGoalStatusWorkStateTracker(params: Readonly<{
   let goalCommandSupported = params.goalCommandSupported ?? false;
   let latestEvent: ClaudeGoalStatusTranscriptEvent | null = null;
   let latestCurrentClaudeSessionId: string | null | undefined;
+  let goalCreatedAt: number | undefined;
   // G-3/E live-usage accumulator for the ACTIVE goal. `accumulatedTokens` is a running total folded
   // across turn boundaries; `accumulatedTimeUsedSeconds` is the latest absolute elapsed wall-time.
   // Reset whenever a new active goal is set or the goal terminates (provider totals then win), so a
@@ -379,17 +382,28 @@ export function createClaudeGoalStatusWorkStateTracker(params: Readonly<{
         return null;
       }
 
-      latestEvent = event;
-      latestCurrentClaudeSessionId = opts.currentClaudeSessionId;
-
-      const item = mapClaudeGoalStatusEventToWorkStateItem(event, {
+      const observed = mapClaudeGoalStatusEventToWorkStateItem(event, {
         backendId: params.backendId,
         ...(params.agentId ? { agentId: params.agentId } : {}),
         updatedAt: opts.updatedAt,
         currentClaudeSessionId: opts.currentClaudeSessionId,
         goalCommandSupported,
       });
-      if (!item) return null;
+      if (!observed) return null;
+
+      const sameGoal = latestEvent?.sourceSessionId === event.sourceSessionId
+        && latestEvent.attachment.condition === event.attachment.condition;
+      const nativeSet = observed.status === 'active' && event.attachment.sentinel === true;
+      if (observed.status === 'active' && (nativeSet || !sameGoal || latestEvent?.attachment.met)) {
+        // The first active row or a native Set sentinel establishes this lifecycle's
+        // timestamp. Later re-evaluations cannot supply a missing activation time.
+        goalCreatedAt = timestampToMs(event.timestamp) ?? undefined;
+      } else if (!sameGoal) {
+        goalCreatedAt = undefined;
+      }
+      latestEvent = event;
+      latestCurrentClaudeSessionId = opts.currentClaudeSessionId;
+      const item = goalCreatedAt === undefined ? observed : { ...observed, createdAt: goalCreatedAt };
 
       // A native re-evaluation has a fresh observation UUID without changing
       // the Goal. Keep observation identity out of the projection comparison;
@@ -400,7 +414,7 @@ export function createClaudeGoalStatusWorkStateTracker(params: Readonly<{
       // new/changed active goal starts its own run. resetUsageAccumulator() below runs after the
       // no-change early return so unchanged re-derivations do not drop an in-progress accumulator.)
       const signature = goalStateSignature(item, event.sourceSessionId);
-      if (signature === latestItemSignature && !(item.status === 'active' && event.attachment.sentinel)) {
+      if (signature === latestItemSignature && !nativeSet) {
         // An exact command echo can follow its native Set sentinel. Its next
         // fresh attachment must still confirm canonical publication, preserving
         // accumulated usage because the Goal lifecycle has not changed.
@@ -434,6 +448,7 @@ export function createClaudeGoalStatusWorkStateTracker(params: Readonly<{
         updatedAt: opts.updatedAt,
         currentClaudeSessionId: opts.currentClaudeSessionId ?? latestCurrentClaudeSessionId ?? null,
         goalCommandSupported,
+        goalCreatedAt,
       });
       if (!item) return null;
       const signature = goalStateSignature(item, latestEvent.sourceSessionId);
@@ -454,6 +469,7 @@ export function createClaudeGoalStatusWorkStateTracker(params: Readonly<{
         updatedAt: opts.updatedAt,
         currentClaudeSessionId: opts.currentClaudeSessionId ?? latestCurrentClaudeSessionId ?? null,
         goalCommandSupported,
+        goalCreatedAt,
       });
       // Only an active goal accumulates: a terminal goal's provider totals already WIN, and a
       // foreign-session drop has no goal to fold into.
@@ -507,6 +523,7 @@ export function createClaudeGoalStatusWorkStateTracker(params: Readonly<{
       latestItemSignature = null;
       latestEvent = null;
       latestCurrentClaudeSessionId = undefined;
+      goalCreatedAt = undefined;
       // A clear/set intent starts a fresh goal lifecycle: prior live-usage accumulation (per-run
       // accumulator AND restart floors) must not carry into the next goal.
       resetUsageAccumulator();

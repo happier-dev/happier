@@ -21,7 +21,7 @@ describe('createClaudeGoalWorkStateSource', () => {
     const admitted: SessionWorkStateV1[] = [];
     const source = createClaudeGoalWorkStateSource({ backendId: 'claude',
       getCurrentClaudeSessionId: () => currentSessionId,
-      publishWorkStateSnapshot(snapshot, afterAdmission) { if (afterAdmission) admitted.push(snapshot); } });
+      publishWorkStateSnapshot(snapshot, control) { if (control === 'set') admitted.push(snapshot); } });
     source.observeTranscriptMessage({ type: 'user', uuid: 'old-input', sessionId: currentSessionId });
     source.beginGoalCommandObservation('idle-command');
     source.recordGoalSetIntent();
@@ -39,7 +39,7 @@ describe('createClaudeGoalWorkStateSource', () => {
   it.each([true, false])('joins the R58 pre-echo sentinel only through its native parent identity (matching: %s)', matching => {
     const admitted: SessionWorkStateV1[] = [];
     const source = createClaudeGoalWorkStateSource({ backendId: 'claude', getCurrentClaudeSessionId: () => 's1',
-      publishWorkStateSnapshot(snapshot, afterAdmission) { if (afterAdmission) admitted.push(snapshot); } });
+      publishWorkStateSnapshot(snapshot, control) { if (control === 'set') admitted.push(snapshot); } });
     source.beginGoalCommandObservation('sdk-command');
     source.recordGoalSetIntent();
     source.observeTranscriptMessage({ type: 'attachment', uuid: 'native-sentinel', sessionId: 's1',
@@ -52,10 +52,10 @@ describe('createClaudeGoalWorkStateSource', () => {
     })] })] : []);
   });
   it('publishes one fresh receipt after the exact command echo when its sentinel preceded that echo', () => {
-    const publications: Array<{ snapshot: SessionWorkStateV1; admitted: boolean }> = [];
+    const publications: Array<{ snapshot: SessionWorkStateV1; control: 'set' | 'clear' | undefined }> = [];
     const source = createClaudeGoalWorkStateSource({
       backendId: 'claude', getCurrentClaudeSessionId: () => 's1', now: () => 1000,
-      publishWorkStateSnapshot: (snapshot, admitted = false) => { publications.push({ snapshot, admitted }); },
+      publishWorkStateSnapshot: (snapshot, control) => { publications.push({ snapshot, control }); },
     });
     source.observeTranscriptMessage({ type: 'system', sessionId: 's1', slash_commands: ['goal'] });
     source.recordGoalSetIntent();
@@ -68,13 +68,13 @@ describe('createClaudeGoalWorkStateSource', () => {
     source.observeTranscriptMessage({ type: 'assistant', sessionId: 's1', message: { stop_reason: 'end_turn', usage: { output_tokens: 7 } } });
     source.observeTranscriptMessage({ type: 'user', sessionId: 's1', uuid: 'another-command' });
     source.observeTranscriptMessage(goalRow('before-exact-echo'));
-    expect(publications.some(publication => publication.admitted)).toBe(false);
+    expect(publications.some(publication => publication.control === 'set')).toBe(false);
     source.observeTranscriptMessage({ type: 'user', sessionId: 's1', uuid: 'this-command' });
     source.observeTranscriptMessage(goalRow('foreign-after-echo', 'other-session'));
     source.observeTranscriptMessage(goalRow('fresh-after-echo'));
     source.observeTranscriptMessage(goalRow('later-unchanged-check'));
-    expect(publications.filter(publication => publication.admitted)).toEqual([
-      { admitted: true, snapshot: expect.objectContaining({ items: [expect.objectContaining({
+    expect(publications.filter(publication => publication.control === 'set')).toEqual([
+      { control: 'set', snapshot: expect.objectContaining({ items: [expect.objectContaining({
         vendorRef: 'fresh-after-echo', status: 'active', title: 'Reach it', tokensUsed: 7,
       })] }) },
     ]);

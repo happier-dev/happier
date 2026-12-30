@@ -1,3 +1,4 @@
+import type { ClaudeGoalPublicationReceipt } from '../../goalControl/nativeControl.js';
 import { isClaudeProgressUpdate } from '../../../transcripts/thinkingDisplay.js';
 import { createClaudeRuntimeAuthIdentity } from '../../../auth/services/runtime/requestIdentity.js';
 import { readClaudeLaunchAuth, resolveClaudeRuntimeAuthEnvDiagnostic } from '../../../auth/services/runtime/env.js';
@@ -1009,7 +1010,8 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     /** Read whenever Claude becomes idle: the quiet period after which its process ends, or null to keep it. */
     readIdleReleaseMs?: () => Promise<number | null>;
     /** Native AgentRuntime work-state projection; omitting it preserves the legacy metadata owner. */
-    publishGoalWorkState?: (snapshot: SessionWorkStateV1) => void | Promise<void>;
+    publishGoalWorkState?: (snapshot: SessionWorkStateV1, goalControl?: 'set' | 'clear') =>
+        void | Promise<ClaudeGoalPublicationReceipt | void>;
 }>;
 
 export type ClaudeAgentSdkNativeOperations = ClaudeRuntimeTurnOperations & Readonly<{
@@ -1305,18 +1307,19 @@ export function createClaudeAgentSdkTurnOperations(
     // Centralized native `/goal` runtime. The SOURCE observes the live SDK stream (system-init
     // `slash_commands` => `/goal` capability) AND the file-only `goal_status` attachments via the
     // narrow JSONL tail below; the effector injects a literal `/goal …` user turn.
-    const goalControlObservations = new Set<(snapshot: SessionWorkStateV1, publication: Promise<void>, afterGoalCommandAdmission: boolean) => void>();
+    const goalControlObservations = new Set<(snapshot: SessionWorkStateV1,
+        publication: Promise<ClaudeGoalPublicationReceipt | void>, afterGoalCommandAdmission: boolean) => void>();
     const goalRuntime = sessionWorkStateEnabled
         ? createClaudeUnifiedGoalRuntime({
             backendId: 'claude',
             agentId: 'claude',
             getCurrentClaudeSessionId: () => providerSessionId,
             ...(params.publishGoalWorkState
-                ? { publishWorkStateSnapshot: (snapshot: SessionWorkStateV1, afterGoalCommandAdmission = false) => {
+                ? { publishWorkStateSnapshot: async (snapshot: SessionWorkStateV1, goalControl) => {
                     hasActiveGoal = snapshot.items.some(item => item.kind === 'goal' && item.status === 'active');
-                    const publication = Promise.resolve().then(() => params.publishGoalWorkState!(snapshot));
-                    for (const observe of goalControlObservations) observe(snapshot, publication, afterGoalCommandAdmission);
-                    return publication;
+                    const publication = Promise.resolve().then(() => params.publishGoalWorkState!(snapshot, goalControl));
+                    for (const observe of goalControlObservations) observe(snapshot, publication, goalControl === 'set');
+                    await publication;
                 } }
                 : {}),
             injectGoalCommand: async (message) => {
@@ -1343,7 +1346,7 @@ export function createClaudeAgentSdkTurnOperations(
         if (turnInFlight) return await effect();
         goalRuntime?.source.beginGoalCommandObservation(null);
         let observed = false;
-        let confirm!: () => void;
+        let confirm!: (receipt: ClaudeGoalPublicationReceipt | void) => void;
         let refuse!: (error: unknown) => void;
         class SettlementError extends Error {
             constructor(readonly phase: SessionGoalControlFailureV1['phase'], cause: unknown) {
@@ -1353,11 +1356,12 @@ export function createClaudeAgentSdkTurnOperations(
         const inPhase = async <T>(phase: SessionGoalControlFailureV1['phase'], run: () => Promise<T>): Promise<T> => {
             try { return await run(); } catch (cause) { throw new SettlementError(phase, cause); }
         };
-        const acknowledgement = new Promise<void>((resolve, reject) => { confirm = resolve; refuse = reject; });
+        const acknowledgement = new Promise<ClaudeGoalPublicationReceipt | void>((resolve, reject) => { confirm = resolve; refuse = reject; });
         // Native file evidence may arrive while the transport is still admitting
         // the command; retain its exact host publication receipt for this caller.
         acknowledgement.catch(() => undefined);
-        const observe = (snapshot: SessionWorkStateV1, publication: Promise<void>, afterGoalCommandAdmission: boolean) => {
+        const observe = (snapshot: SessionWorkStateV1,
+            publication: Promise<ClaudeGoalPublicationReceipt | void>, afterGoalCommandAdmission: boolean) => {
             if (observed || (!waitForNativeCompletion && !afterGoalCommandAdmission) || !matches(snapshot)) return;
             observed = true;
             void publication.then(confirm, cause => refuse(new SettlementError('host_publication_rejected', cause)));
@@ -1372,10 +1376,10 @@ export function createClaudeAgentSdkTurnOperations(
             const completion = inPhase('provider_completion', () => operations.waitForProviderTurnCompletion()).then(async () => {
                 if (!observed) await inPhase('tail_drain', async () => { await goalStatusTail?.drainNow(); });
                 if (!observed) throw new SettlementError('missing_matching_publication', new Error('Native Goal state was not published'));
-                await acknowledgement;
+                return await acknowledgement;
             });
-            await (waitForNativeCompletion ? completion : Promise.race([acknowledgement, completion]));
-            return result;
+            const receipt = await (waitForNativeCompletion ? completion : Promise.race([acknowledgement, completion]));
+            return receipt ?? result;
         } catch (cause) {
             return { ok: false, errorCode: 'session_goal_control_work_state_unavailable', error: 'session_goal_control_work_state_unavailable',
                 goalControlFailure: { phase: cause instanceof SettlementError ? cause.phase : 'native_effect' } satisfies SessionGoalControlFailureV1 };

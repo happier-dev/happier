@@ -1,6 +1,7 @@
 import type {
     SessionWorkStateItemKindV1,
     SessionWorkStateItemOriginV1,
+    SessionWorkStateItemV1,
     SessionWorkStateStatusReasonV1,
     SessionWorkStateStatusV1,
 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -43,7 +44,7 @@ export type SessionWorkStateItem = Readonly<{
     startedSeq?: number;
     completedSeq?: number;
     updatedAt: number;
-}>;
+}> & Pick<SessionWorkStateItemV1, 'revision' | 'conditions' | 'conditionAnswers' | 'conditionHistory' | 'goalApplication' | 'providerStatus'>;
 
 export type SessionWorkStateSnapshot = Readonly<{
     v: 1;

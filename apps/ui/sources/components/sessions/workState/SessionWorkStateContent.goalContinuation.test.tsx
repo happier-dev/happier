@@ -2,7 +2,9 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import { renderScreen } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import type { SessionWorkStateSnapshot } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -489,5 +491,71 @@ describe('the Goal control: one continuation owner (FIN 04 §5.5, 07 S16c)', () 
         expect(hasTestId(tree, 'session-goal-continuation-failure')).toBe(true);
         expect(hasTestId(tree, 'session-goal-keep-going-switch')).toBe(false);
 
+    });
+
+    it.each([
+        ['changed meanwhile', 'goal_revision_conflict', 'session.workState.notChangedTitle', 'goalControl.conditions.changedMeanwhile'],
+        ['an older computer', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, 'session.workState.unsupportedTitle', 'session.staleRunner.banner.updateDaemonBody'],
+    ])('sends the changed lines against the Goal the person saw, and keeps them when the save is refused (%s)', async (_name, code, title, message) => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const condition = { id: 'offer', name: 'Offer', kind: 'qualitative' as const, words: 'The same everywhere', mustStay: false, proof: 'self' as const };
+        const at = (revision: string): SessionWorkStateSnapshot => ({ ...base, items: [{ ...base.items[0]!, revision, conditions: [condition] }] });
+        const onSetGoal = vi.fn(async () => ({ ok: false as const, error: code, errorCode: code }));
+        const tree = await renderGoalControl({ nativeGoalOwner: false, snapshot: at('r1'), onSetGoal });
+        const press = (testID: string) => act(async () => { await findByTestId(tree, testID, 'onPress').props.onPress(); });
+        const target = () => findByTestId(tree, 'session-goal-condition-edit-offer-target', 'onChangeText').props;
+        await press('session-goal-edit-button');
+        await act(async () => { target().onChangeText('10% off everywhere'); });
+        await act(async () => { tree.update(goalControlElement({ nativeGoalOwner: false, snapshot: at('r2'), onSetGoal })); });
+        await press('session-goal-save-button');
+        expect(onSetGoal).toHaveBeenCalledWith({
+            conditions: [{ ...condition, words: '10% off everywhere' }], expectedRevision: 'r1', resumeInactiveWithInitialGoal: false,
+        }, expect.anything());
+        expect(alert).toHaveBeenCalledWith(title, message);
+        expect(target().value).toBe('10% off everywhere');
+        await press('session-goal-cancel-edit-button');
+        await press('session-goal-edit-button');
+        expect(target().value).toBe('The same everywhere');
+    });
+
+    it('opens the pressed line to change it, and leaves a condition nobody can answer out only after asking', async () => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const known = { id: 'offer', name: 'Offer', kind: 'qualitative' as const, words: 'The same everywhere', mustStay: false, proof: 'self' as const };
+        const phone = { ...known, id: 'phone', name: 'It works on an old iPhone', words: 'Every page' };
+        const invocation = { runId: 'run', invocationId: 'check' } as never;
+        const answer = { conditionId: 'phone', revision: 'r1', verdict: 'not_known' as const, invocation,
+            condition: { kind: 'qualitative' as const, name: phone.name, words: phone.words } } as never;
+        const snapshot: SessionWorkStateSnapshot = { ...base, items: [{ ...base.items[0]!, revision: 'r1', conditions: [known, phone], conditionAnswers: [answer] }] };
+        const onSetGoal = vi.fn(async () => ({ ok: false as const, error: 'goal_revision_conflict', errorCode: 'goal_revision_conflict' }));
+        const tree = await renderGoalControl({ nativeGoalOwner: false, snapshot, onSetGoal });
+        const press = (testID: string) => act(async () => { await findByTestId(tree, testID, 'onPress').props.onPress(); });
+
+        // Only the line that was looked at and couldn't be answered offers it.
+        expect(hasTestId(tree, 'session-goal-condition-offer-leave-out')).toBe(false);
+        await press('session-goal-condition-phone-leave-out');
+        expect(onSetGoal).not.toHaveBeenCalled();
+        await press('session-goal-condition-phone-leave-out-yes');
+        expect(onSetGoal).toHaveBeenCalledWith({ conditions: [known], expectedRevision: 'r1', resumeInactiveWithInitialGoal: false }, expect.anything());
+        expect(alert).toHaveBeenCalledWith('session.workState.notChangedTitle', 'goalControl.conditions.leaveOutNotSaved');
+
+        await press('session-goal-condition-offer-edit');
+        expect(findByTestId(tree, 'session-goal-condition-edit-offer-target', 'autoFocus').props.autoFocus).toBe(true);
+        expect(findByTestId(tree, 'session-goal-condition-edit-phone-target', 'autoFocus').props.autoFocus).toBe(false);
+    });
+
+    it('gives a Goal the agent refused to it again, with the same sentence', async () => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const refused: SessionWorkStateSnapshot = { ...base, items: [{ ...base.items[0]!, status: 'blocked',
+            goalApplication: { status: 'refused', errorCode: 'native_goal_refused' } }] };
+        const onSetGoal = vi.fn(async () => ({ ok: true as const }));
+        storage.setState({ sessions: { [SESSION_ID]: createSessionFixture({ id: SESSION_ID, serverId: getActiveServerSnapshot().serverId }) } });
+        const tree = await renderGoalControl({ nativeGoalOwner: true, snapshot: refused, onSetGoal });
+        await act(async () => { await findByTestId(tree, 'session-goal-standing-set-again', 'onPress').props.onPress(); });
+        expect(onSetGoal).toHaveBeenCalledWith({
+            objective: 'Every retry state has customer copy', status: 'active', resumeInactiveWithInitialGoal: false,
+        }, expect.anything());
     });
 });

@@ -8,6 +8,7 @@ import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automation
 import { buildExistingSessionMessageActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
 import { readWorkflowFinalLoopOutcome } from '@/components/workflows/presentation/workflowTriggerRunFoldPresentation';
 import { projectWorkflowInvocationStructure } from '@/components/workflows/run/workflowInvocationStructure';
@@ -38,11 +39,11 @@ import { KEEP_GOING_DEFAULT_INPUTS, KEEP_GOING_WORKFLOW_REF } from './sessionGoa
 export type SessionGoalStopReason = (
     | { code: 'rounds'; rounds: number } | { code: 'noProgress'; checks: number }
     | { code: 'budget' } | { code: 'secondOpinion' } | { code: 'goalChanged' }
-    | { code: 'agentFinished' } | { code: 'interrupted' } | { code: 'failed'; cause: unknown }
+    | { code: 'notTaken'; cause: string; failure?: SessionGoalControlFailureV1 } | { code: 'agentFinished' } | { code: 'interrupted' } | { code: 'failed'; cause: unknown }
 ) & { runId?: string };
 
 export type SessionGoalStanding =
-    | { kind: 'notStarted' } | { kind: 'working' } | { kind: 'reached' }
+    | { kind: 'notStarted'; /** The agent is given the goal once its Session runs. */ waitsForStart?: true } | { kind: 'working' } | { kind: 'reached' }
     | { kind: 'stopped'; reason: SessionGoalStopReason } | { kind: 'unknown' };
 
 const UNKNOWN: SessionGoalStanding = { kind: 'unknown' };
@@ -235,12 +236,22 @@ export function useSessionGoalStanding(params: Readonly<{
     let standing = UNKNOWN;
     if (reading && facts && goal !== null) {
         const completionFailure = completion?.reason;
-        // Usage, a budget and a pause move updatedAt; createdAt stays with the sentence.
+        // Usage, a budget and a pause move updatedAt; createdAt stays with the sentence. Without it nothing
+        // says whether a finished turn worked on this Goal, so the turn says nothing about it.
         const turnAt = facts.turn?.terminalAt ?? facts.observedAt ?? facts.completedAt;
-        const turnEndedSinceGoal = turnAt !== null && turnAt !== undefined && turnAt >= (goal.createdAt ?? goal.updatedAt);
-        if (runId && completionFailure) {
+        const turnEnded = turnAt !== null && turnAt !== undefined;
+        const turnEndedSinceGoal = turnEnded && goal.createdAt !== undefined && turnAt >= goal.createdAt;
+        const turnUntied = turnEnded && goal.createdAt === undefined;
+        const application = goal.goalApplication;
+        if (application?.status === 'refused') {
+            standing = stopped({ code: 'notTaken', cause: application.errorCode,
+                ...(application.goalControlFailure ? { failure: application.goalControlFailure } : {}) });
+        } else if (application?.status === 'pending' && !hasProjectedActiveTurnV1(facts.status)) standing = { kind: 'notStarted', waitsForStart: true };
+        else if (runId && completionFailure && !turnUntied) {
             standing = completionFailure.code === 'goal_revision_conflict' || completionFailure.code === 'currentness_conflict'
                 ? stopped({ code: 'goalChanged', runId })
+                // The agent said it was done; the Goal's own conditions say it isn't yet.
+                : completionFailure.code === 'goal_conditions_open' ? stopped({ code: 'agentFinished', runId })
                 : stopped({ code: 'failed', cause: completionFailure.failureCause ?? completionFailure.code, runId });
         } else if (reportedDone && !completion && !disagreed) standing = UNKNOWN;
         else if (goal.status === 'complete') standing = detailToRead === undefined ? { kind: 'reached' } : UNKNOWN;
@@ -248,11 +259,13 @@ export function useSessionGoalStanding(params: Readonly<{
         else if (goal.statusReason === 'interrupted' || goal.status === 'paused' || goal.status === 'cancelled') {
             standing = stopped({ code: 'interrupted', ...(runId ? { runId } : {}) });
         } else if (hasProjectedActiveTurnV1(facts.status)) standing = { kind: 'working' };
+        // The agent's own goal says it is done while a condition is still open: the Goal stays open.
+        else if (goal.providerStatus === 'complete') standing = stopped({ code: 'agentFinished', ...(runId ? { runId } : {}) });
         else if (run && detail && turnEndedSinceGoal) standing = readRunStanding(run, detail, outcome, disagreed === true);
         else if (facts.status === 'cancelled' && turnEndedSinceGoal) standing = stopped({ code: 'interrupted' });
         else if (facts.status === 'failed' && turnEndedSinceGoal) standing = stopped({ code: 'failed', cause: facts.issue ?? facts.status });
         else if (goal.status === 'unknown' || goal.status === 'blocked') standing = UNKNOWN;
-        else if (!turnEndedSinceGoal) standing = { kind: 'notStarted' };
+        else if (!turnEndedSinceGoal) standing = turnUntied ? UNKNOWN : { kind: 'notStarted' };
         else if (unreadRunId === undefined && window?.loaded === true) standing = stopped({ code: 'agentFinished' });
     }
     return { standing, othersHere, start };

@@ -112,6 +112,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   initiallyMaterialized?: boolean;
   goalFailure?: Readonly<{ code: number; message: string }>;
   goalRead?: () => Record<string, unknown> | null | undefined;
+  goalSetEcho?: boolean;
+  publishWorkState?: ReturnType<AgentSessionRuntimeContext['workState']['publisher']>['publish'];
   goalThreadsVisibleOnlyWhenLoaded?: boolean;
   turnStartsOnNotification?: boolean;
   onTurnStart?: (input: Readonly<{
@@ -394,6 +396,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       if (message.method !== 'turn/start' || error || !options.dropSuccessfulTurnStartResponse) {
         socket.send(JSON.stringify({ id: message.id, ...(error ? { error } : { result }) }));
         if (message.method === 'turn/steer') options.onTurnSteerResponse?.();
+        // Pinned App Server sends the exact Goal response, then broadcasts it.
+        if (options.goalSetEcho && message.method === 'thread/goal/set' && !error && goal) {
+          emitNotification('thread/goal/updated', { threadId: params.threadId, goal });
+        }
       }
       if (message.method === 'turn/start' && !error) await options.onTurnStart?.({ socket, params, turnId, emitNotification });
       if (message.method === 'turn/interrupt' && !error && !options.onTurnInterrupt?.(params)) {
@@ -565,7 +571,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
           ...(options.activeInput ? { activeInput: options.activeInput } : {}),
           ...(options.publishSessionEvent ? { transcripts: { publishSessionEvent: options.publishSessionEvent } } : {}),
         } },
-        workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-goal' }) }) },
+        workState: { publisher: () => ({ publish: options.publishWorkState ?? (async () => ({ status: 'applied', revision: 'fixture-goal' })) }) },
         ui: { title: { set: async () => undefined } },
       } as unknown as AgentSessionRuntimeContext;
       const openSession = options.sessionFactory?.open ?? openCodexNativeAppServerConversation;

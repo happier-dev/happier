@@ -26,6 +26,7 @@ import { RuntimeDescriptorV1Schema as SessionStateRuntimeDescriptorValueSchema }
 import { SessionStateTitleValueSchema } from '@happier-dev/protocol/sessions/state/valueSchemas/title';
 import { SessionStateUsageLimitRecoveryValueSchema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionTurnProgressV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
+import { AdmittedSessionGoalEditV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { SessionWorkStateV1Schema as SessionStateWorkStateValueSchema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionTranscriptObservationProvenanceV1Schema, SessionTranscriptSurfaceItemReferenceInputV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -720,8 +721,15 @@ function parseRegisteredSessionStateFieldPayload(value: unknown, stored: boolean
             return null;
         }
         if (value.op.previousFingerprint !== undefined
-            && (fieldId.data !== 'runtime.usageLimitRecovery' || value.source !== 'daemon'
+            && ((fieldId.data !== 'runtime.usageLimitRecovery' && fieldId.data !== 'runtime.workState') || value.source !== 'daemon'
                 || typeof value.op.previousFingerprint !== 'string')) return null;
+        let goalEdit: Extract<RegisteredSessionStateFieldMutationV1['op'], { kind: 'set' }>['goalEdit'];
+        if (value.op.goalEdit !== undefined) {
+            if (fieldId.data !== 'runtime.workState' || value.source !== 'daemon') return null;
+            const parsed = AdmittedSessionGoalEditV1Schema.safeParse(value.op.goalEdit);
+            if (!parsed.success) return null;
+            goalEdit = parsed.data;
+        }
         let storedValue = value.op.value;
         if (fieldId.data === 'intent.sessionRoles') {
             try {
@@ -739,6 +747,7 @@ function parseRegisteredSessionStateFieldPayload(value: unknown, stored: boolean
         op = {
             kind: 'set',
             value: parsedValue.value,
+            ...(goalEdit === undefined ? {} : { goalEdit }),
             ...(typeof value.op.valueFingerprint === 'string'
                 ? { valueFingerprint: value.op.valueFingerprint }
                 : {}),

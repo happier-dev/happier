@@ -23,8 +23,10 @@ const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, p
 
 const goal: SessionWorkStateItem = {
     id: 'goal-1', kind: 'goal', origin: 'vendor', title: 'Prove the exit condition',
-    status: 'active', updatedAt: 50,
+    status: 'active', createdAt: 50, updatedAt: 50,
 };
+/** A Goal of an older runner: only when it was read is known, never when it was set. */
+const { createdAt: _createdAt, ...undatedGoal } = { ...goal, updatedAt: 90 };
 const sessionId = 'session-1';
 const scope = { serverId: 'goal-home', accountId: 'goal-owner' };
 let previous = getStorage().getState();
@@ -63,7 +65,7 @@ function activateGoalHome() {
     publishAppliedActiveServerSnapshot({ ...scope, serverUrl: 'https://goal-home.test', generation: 1 });
 }
 
-function publishKeepGoing(result: unknown, outcome?: 'disagreed' | 'goal_revision_conflict' | 'currentness_conflict' | 'target_unavailable',
+function publishKeepGoing(result: unknown, outcome?: 'disagreed' | 'goal_revision_conflict' | 'currentness_conflict' | 'target_unavailable' | 'goal_conditions_open',
     state: 'succeeded' | 'failed' = 'succeeded') {
     activateGoalHome();
     const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: scope.accountId,
@@ -111,6 +113,17 @@ describe('the open saved Goal standing', () => {
         expect(hook.getCurrent().standing).toEqual({ kind: 'notStarted' });
     });
 
+    it.each(['failed', 'cancelled', 'completed'] as const)('says nothing of an undated Goal after a %s turn, which may be older', async (latestTurnStatus) => {
+        activateGoalHome();
+        const hook = await readStanding({ latestTurnStatus, latestTurnStatusObservedAt: 60 }, undatedGoal);
+        expect(hook.getCurrent().standing).toEqual({ kind: 'unknown' });
+    });
+
+    it('says not started of an undated Goal when no turn has finished', async () => {
+        const hook = await readStanding({ latestTurnStatus: null, latestTurnStatusObservedAt: null }, undatedGoal);
+        expect(hook.getCurrent().standing).toEqual({ kind: 'notStarted' });
+    });
+
     it('keeps a finished turn finished when usage or a budget change touches the Goal later', async () => {
         activateGoalHome();
         const hook = await readStanding({ latestTurnStatus: 'completed', latestTurnStatusObservedAt: 60 },
@@ -127,6 +140,26 @@ describe('the open saved Goal standing', () => {
     it('shows a live turn working even while its first response is pending', async () => {
         const hook = await readStanding({ active: true, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: 60 });
         expect(hook.getCurrent().standing).toEqual({ kind: 'working' });
+    });
+
+    it.each([
+        [{ status: 'pending' }, { kind: 'notStarted', waitsForStart: true }],
+        [{ status: 'refused', errorCode: 'claude_goal_live_session_unavailable' },
+            { kind: 'stopped', reason: { code: 'notTaken', cause: 'claude_goal_live_session_unavailable' } }],
+        [{ status: 'refused', errorCode: 'session_goal_control_failed', goalControlFailure: { phase: 'host_publication_rejected' } },
+            { kind: 'stopped', reason: { code: 'notTaken', cause: 'session_goal_control_failed', failure: { phase: 'host_publication_rejected' } } }],
+    ] as const)('says where a Goal saved for a stopped Agent stands (%j)', async (goalApplication, standing) => {
+        const hook = await readStanding({ latestTurnStatus: 'completed', latestTurnStatusObservedAt: 60 },
+            { ...goal, status: goalApplication.status === 'pending' ? 'pending' : 'blocked', goalApplication });
+        expect(hook.getCurrent().standing).toEqual(standing);
+    });
+
+    it.each([
+        ['stays open', {}, { kind: 'stopped', reason: { code: 'agentFinished' } }],
+        ['is worked on again', { active: true, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: 60 }, { kind: 'working' }],
+    ] as const)('a Goal whose agent says it is done, with a condition open, %s', async (_name, session, standing) => {
+        const hook = await readStanding(session, { ...goal, providerStatus: 'complete' });
+        expect(hook.getCurrent().standing).toEqual(standing);
     });
 
     it('shows reached when the Goal owner records completion', async () => {
@@ -191,6 +224,12 @@ describe('the open saved Goal standing', () => {
         publishKeepGoing({ kind: 'stop_condition', arm: 0 }, 'target_unavailable');
         const hook = await readStanding(finishedTurn);
         expect(hook.getCurrent().standing).toEqual({ kind: 'stopped', reason: { code: 'failed', cause: 'target_unavailable', runId } });
+    });
+
+    it('says the agent finished, not that its run failed, when a condition kept the Goal open', async () => {
+        publishKeepGoing({ kind: 'stop_condition', arm: 0 }, 'goal_conditions_open');
+        const hook = await readStanding(finishedTurn);
+        expect(hook.getCurrent().standing).toEqual({ kind: 'stopped', reason: { code: 'agentFinished', runId } });
     });
 
     it('joins a second Start to the first pending Action', async () => {

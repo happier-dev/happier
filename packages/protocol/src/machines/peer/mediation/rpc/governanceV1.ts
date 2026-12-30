@@ -82,6 +82,7 @@ const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
   'machines.agentIsolation.set': 'machines.agentIsolation.set',
   [RPC_METHODS.MACHINES_VITALS_HISTORY_GET]: 'machines.vitals.history.get',
   [RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2]: 'session.goal.set',
+  [RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS]: 'session.goal.set',
   [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE]: 'session.usageLimit.waitResume.enable',
   [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL]: 'session.usageLimit.waitResume.cancel',
   [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW]: 'session.usageLimit.checkNow',

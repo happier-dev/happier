@@ -5,7 +5,8 @@ import { SelectedMcpFactsSchema } from './selectedSessionMcpFacts';
 import { AccountRoleOverridesReadV1Schema } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { z } from 'zod/mini';
 import { ConfiguredAcpLaunchMaterialV1Schema } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
-import { SessionOwnerRuntimeFactsSchema } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { SessionGoalConditionsWriteResultSchema, SessionOwnerRuntimeFactsSchema } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { DeferredNativeGoalHandoffSchema } from '@/session/goalControls/deferredNativeGoal';
 import { CapabilitySelectionOwnerMetadataSchema } from '@/agent/runtime/capabilitySelectionApply';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { AgentSessionConnectedAccountIdentityObservedEventV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -230,7 +231,7 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session_settings'), minimumVersion: z.nullable(z.int().check(z.gte(0))) }),
   z.strictObject({ kind: z.literal('execution_run_settings') }),
   /** The tracked Session's capability selection and its apply and restart markers. */
-  z.strictObject({ kind: z.literal('capability_selection') }),
+  z.strictObject({ kind: z.literal('capability_selection'), includePendingGoal: z.optional(z.literal(true)) }),
   z.strictObject({ kind: z.literal('widget_references'),
     references: z.array(z.strictObject({ ref: OpaqueIdSchema, opaque: OpaqueIdSchema })) }),
   z.strictObject({ kind: z.literal('crew_starts') }),
@@ -279,7 +280,11 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
     destinationLabel: z.optional(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('session_settings'), settings: ProtectedSessionLiveSettingsSchema }),
   z.strictObject({ kind: z.literal('execution_run_settings'), settings: ProtectedSessionRunSettingsSchema }),
-  z.strictObject({ kind: z.literal('capability_selection'), metadata: CapabilitySelectionOwnerMetadataSchema }),
+  z.strictObject({
+    kind: z.literal('capability_selection'),
+    metadata: CapabilitySelectionOwnerMetadataSchema,
+    pendingGoal: z.optional(DeferredNativeGoalHandoffSchema),
+  }),
   z.strictObject({ kind: z.literal('widget_references'), references: z.array(z.strictObject({
     ref: OpaqueIdSchema, available: z.boolean(), label: z.optional(z.string()),
     readAction: z.optional(z.string()), unavailableCode: z.optional(z.string()),
@@ -668,6 +673,7 @@ function createSessionTurnResultSchemas() {
     z.strictObject({
       kind: z.literal('session.open.attestation'),
       status: z.enum(['accepted', 'recorded']),
+      goalConditions: z.optional(SessionGoalConditionsWriteResultSchema),
       /** Only for a published model intent: whether the owner's compare-and-set took it, and its order. */
       modelIntent: z.optional(z.strictObject({
         accepted: z.boolean(),

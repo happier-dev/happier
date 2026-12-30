@@ -88,6 +88,7 @@ import { isRetryableMcpServerCatalogUnavailableError } from '@/mcp/servers/readM
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
 import { HomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
 import { clearInitialGoalFromEnv, readInitialGoalFromEnv } from '@/daemon/spawn/initialGoal';
+import { readPendingNativeGoalHandoff, readNativeGoalApplicationRefusal, refuseDeferredNativeGoal } from '@/session/goalControls/deferredNativeGoal';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { ApiClient } from '@/api/api';
@@ -4691,32 +4692,6 @@ async function runHostedSessionRuntime(
     modelTransitionRpc.settle(modelTransitionCoordinator);
   }
   recordStartupPhase('model_authority_publication');
-  const initialGoal = readInitialGoalFromEnv();
-  if (initialGoal) {
-    startupCoordinatorStart = async () => {
-      if (typeof nativeRuntime?.setGoal !== 'function') {
-        throw new Error('Initial goal control is unavailable for the opened Agent runtime');
-      }
-      const goalOptions = {
-        ...(initialGoal.status && initialGoal.status !== 'active' && initialGoal.status !== 'pending'
-          ? { status: initialGoal.status }
-          : {}),
-        ...('tokenBudget' in initialGoal ? { tokenBudget: initialGoal.tokenBudget } : {}),
-      };
-      turnRequester.goalSet();
-      const result = await nativeRuntime.setGoal(
-        initialGoal.objective,
-        Object.keys(goalOptions).length > 0 ? goalOptions : undefined,
-      );
-      if (result && typeof result === 'object' && (
-        ('ok' in result && result.ok === false)
-        || ('status' in result && ['unavailable', 'unsupported', 'rejected'].includes(String(result.status)))
-      )) {
-        throw new Error('Initial goal was refused by the opened Agent runtime');
-      }
-      clearInitialGoalFromEnv();
-    };
-  }
 
   let runtimeReplacementEpoch = 0;
   let activeRuntimeReplacementEpoch: string | null = null;
@@ -4840,18 +4815,61 @@ async function runHostedSessionRuntime(
   const readCapabilitySelectionFacts = !currentLifecycleSession.canWriteOwnerMetadata() && publishOwnerRuntimeFacts
     && protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
     ? daemonTurnContributionsBridge?.readAdmittedFacts : undefined;
-  const readCapabilitySelectionOwnerMetadata = readCapabilitySelectionFacts
-    ? async (signal: AbortSignal) => {
-      const facts = await readCapabilitySelectionFacts({ kind: 'capability_selection' }, signal)
-        .catch((error: unknown) => {
-          signal.throwIfAborted();
-          logger.debug('[HostSessionRuntime] Capability selection read unavailable', { error: String(error) });
-          return null;
-        });
-      return facts?.kind === 'capability_selection' ? facts.metadata : null;
+  const initialGoal = readInitialGoalFromEnv();
+  const readOwnerStartupFacts = readCapabilitySelectionFacts
+    ? async (signal: AbortSignal, includePendingGoal?: true) => {
+      const facts = await readCapabilitySelectionFacts({
+        kind: 'capability_selection', ...(includePendingGoal ? { includePendingGoal } : {}),
+      }, signal).catch((error: unknown) => {
+        signal.throwIfAborted();
+        logger.debug('[HostSessionRuntime] Owner startup facts unavailable', { error: String(error) });
+        return null;
+      });
+      return facts?.kind === 'capability_selection' ? facts : null;
     } : undefined;
-  const capabilitySelectionInitialOwnerMetadata = readCapabilitySelectionOwnerMetadata
-    ? await readCapabilitySelectionOwnerMetadata(startupRegistrationLifetime.signal) : null;
+  const readCapabilitySelectionOwnerMetadata = readOwnerStartupFacts
+    ? async (signal: AbortSignal) => (await readOwnerStartupFacts(signal))?.metadata ?? null
+    : undefined;
+  const startupSignal = startupRegistrationLifetime.signal;
+  const ownerStartupFacts = initialGoal
+    ? await readOwnerStartupFacts?.(startupSignal)
+    : await readOwnerStartupFacts?.(startupSignal, true) ?? await readOwnerStartupFacts?.(startupSignal);
+  const capabilitySelectionInitialOwnerMetadata = ownerStartupFacts?.metadata ?? null;
+  const pendingGoal = !initialGoal && currentLifecycleSession.hasOwnerMetadataAuthority()
+    ? ownerStartupFacts?.pendingGoal
+      ?? readPendingNativeGoalHandoff(currentLifecycleSession.getMetadataSnapshot())
+    : undefined;
+  const startupGoal = initialGoal ?? pendingGoal;
+  if (startupGoal) {
+    startupCoordinatorStart = async () => {
+      const goalOptions = {
+        ...(initialGoal?.status && initialGoal.status !== 'active' && initialGoal.status !== 'pending'
+          ? { status: initialGoal.status } : {}),
+        ...(startupGoal.tokenBudget === undefined ? {} : { tokenBudget: startupGoal.tokenBudget }),
+      };
+      turnRequester.goalSet();
+      if (initialGoal && typeof nativeRuntime?.setGoal !== 'function') {
+        throw new Error('Initial goal control is unavailable for the opened Agent runtime');
+      }
+      const applicationFailure = typeof nativeRuntime?.setGoal === 'function'
+        ? readNativeGoalApplicationRefusal(await nativeRuntime.setGoal(
+          startupGoal.objective, Object.keys(goalOptions).length > 0 ? goalOptions : undefined,
+        ))
+        : { errorCode: 'session_goal_control_unsupported' };
+      if (initialGoal) {
+        if (applicationFailure) throw new Error('Initial goal was refused by the opened Agent runtime');
+        clearInitialGoalFromEnv();
+      } else if (pendingGoal && applicationFailure) {
+        const refusal = { goalId: pendingGoal.id, revision: pendingGoal.revision, ...applicationFailure, updatedAt: Date.now() };
+        await writeSessionOwnerRuntimeFacts({
+          session: currentLifecycleSession, facts: { deferredGoalRefusal: refusal },
+          writeLocally: () => currentLifecycleSession.updateMetadataAsCurrentPublisher(current =>
+            refuseDeferredNativeGoal(current, refusal)),
+          publishToDaemon: publishOwnerRuntimeFacts,
+        });
+      }
+    };
+  }
   const capabilitySelectionAgentFacts = (await capabilityApplyAgentFacts)(
     { runtimeDescriptorV1: openedRuntimeDescriptor ?? runtimeOpts.runtimeDescriptorV1 });
   const unsubscribeRuntimePublication = subscribeSessionRuntimePublicationToMetadata({

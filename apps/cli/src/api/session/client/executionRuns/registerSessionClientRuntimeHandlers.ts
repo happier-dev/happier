@@ -1371,6 +1371,7 @@ export function registerSessionClientRuntimeHandlers(
             ? { createCapabilitiesApiClient: params.createCapabilitiesApiClient }
             : {}),
         getSessionMetadata: () => params.getSessionMetadata(),
+        goalConditionWriter: params.session,
         isUsageLimitRecoveryEnabled: () => resolveUsageLimitRecoveryEnabled({ serverUrl: params.serverUrl }),
         sessionRuntimeControls: params.sessionRuntimeControls ?? null,
         revalidateExplicitUserRequest: params.revalidateExplicitUserRequest,

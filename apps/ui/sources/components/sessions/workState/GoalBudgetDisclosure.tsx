@@ -37,7 +37,7 @@ export function GoalBudgetDisclosure(props: Readonly<{
                 disabled={props.busy}
                 style={styles.disclosureRow}
             >
-                <Text style={[styles.disclosureText, { color: theme.colors.button.primary.background }]}>
+                <Text style={[styles.disclosureText, { color: theme.colors.text.secondary }]}>
                     {t('session.workState.goal.addBudget')}
                 </Text>
             </HappierPressable>

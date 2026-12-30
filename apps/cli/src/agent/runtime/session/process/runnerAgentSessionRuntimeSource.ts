@@ -2155,7 +2155,8 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 ...(params.ownerRuntimeFacts ? { ownerRuntimeFacts: params.ownerRuntimeFacts } : {}),
                 signal: params.signal,
             });
-            return attested.modelIntent ? { modelIntent: attested.modelIntent } : undefined;
+            const { modelIntent, goalConditions } = attested;
+            return modelIntent || goalConditions ? { modelIntent, goalConditions } : undefined;
         },
         managedProviderRunServices: createCurrentRunnerManagedProviderRunServices(expectedAuthority),
         async prepareTeamCredentialProviderBinding(params) {

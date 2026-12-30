@@ -75,7 +75,7 @@ export function SessionGoalContinuationSection(props: Readonly<{
                     <View style={styles.rowText}>
                         <Text style={[styles.title, titleColor]}>{t('goalControl.keepGoing.title')}</Text>
                         <Text style={[styles.description, descriptionColor]}>
-                            {t('goalControl.keepGoing.nativeDescription', { agent: props.agentLabel })}
+                            {t(props.nativeActive ? 'goalControl.keepGoing.nativeDescription' : 'goalControl.keepGoing.nativePaused', { agent: props.agentLabel })}
                         </Text>
                     </View>
                     <Switch

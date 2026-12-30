@@ -3590,6 +3590,8 @@ export type ActionExecutorDeps = Readonly<{
     objective?: string;
     status?: SessionGoalSetRequestV1['status'];
     expectedRevision?: SessionGoalSetRequestV1['expectedRevision'];
+    conditions?: SessionGoalSetRequestV1['conditions'];
+    conditionChangeReason?: SessionGoalSetRequestV1['conditionChangeReason'];
     tokenBudget?: number | null;
     serverId?: string | null;
     resumeInactiveWithInitialGoal?: boolean;

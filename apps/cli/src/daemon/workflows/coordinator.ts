@@ -1372,7 +1372,7 @@ class WorkflowReviewHolds {
   close(): void { this.closed = true; if (this.scheduled) clearImmediate(this.scheduled); this.onActivityChanged(); }
 }
 
-type WorkflowCoordinatorDependencies = Readonly<{
+export type WorkflowCoordinatorDependencies = Readonly<{
   serverId?: string;
   /** Owner of the admitted Run, including starts without an originating Session. */
   browserAccountId?: string;
@@ -1383,6 +1383,13 @@ type WorkflowCoordinatorDependencies = Readonly<{
   sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>;
   executeStep: WorkflowStepExecutor;
   prepareStep?: WorkflowStepPreparer;
+  /** Settle host-owned facts from this admitted Step's validated result before it feeds another block. */
+  settleStepResult?: (params: Readonly<{
+    step: WorkflowStep;
+    invocation: WorkflowCoordinatorInvocation;
+    execution: Parameters<WorkflowStepExecutor>[0];
+    result: WorkflowJsonValue;
+  }>) => Promise<WorkflowJsonValue>;
   action?: WorkflowActionExecutor;
   createReviewPermissionRequestStore?: (invocationKey: string) => ActionExecutorContext['executionRunPermissionRequestStore'];
   settleActionObservation?: (execution: Extract<NonNullable<WorkflowCoordinatorInvocation['execution']>, { kind: 'action' }>,
@@ -5968,6 +5975,11 @@ async function executeStepBlock(
         });
         await awaitReviewedInvocation(row, context);
         return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
+      }
+      if (context.deps.settleStepResult && !context.seed && !context.selectedTestScopes) {
+        result = await context.holds.track(() => context.deps.settleStepResult!({
+          step, invocation: admitted, execution: stepExecution, result,
+        }));
       }
       const advances = !isReviewGeneration && canAdvanceCompletedFrontier(step, scope, context, parentKey, memberOrdinal);
       await context.deps.store.commitFact({

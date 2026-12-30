@@ -158,7 +158,8 @@ function isCompletedTurnBoundaryRow(message: unknown): boolean {
 export function createClaudeGoalWorkStateSource(params: Readonly<{
   backendId: string;
   agentId?: string;
-  publishWorkStateSnapshot: (snapshot: SessionWorkStateV1, afterGoalCommandAdmission?: boolean) => void | Promise<void>;
+  observeTerminalGoalAdmission?: boolean;
+  publishWorkStateSnapshot: (snapshot: SessionWorkStateV1, goalControl?: 'set' | 'clear') => void | Promise<void>;
   /**
    * Optional seed for the active CLAUDE transcript session id used by the cross-session guard
    * (mirrors happy's `metadata.claudeSessionId`). This MUST be the Claude session id (the transcript
@@ -222,7 +223,7 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
     return item.status === 'active' ? 'active' : 'other';
   };
 
-  const publish = (snapshot: SessionWorkStateV1 | null, afterGoalCommandAdmission = false): void => {
+  const publish = (snapshot: SessionWorkStateV1 | null, goalControl?: 'set' | 'clear'): void => {
     if (!snapshot) return;
     // Track the active-goal lifecycle so live usage folds only during an active goal and elapsed is
     // measured from when THIS goal was set. A published active goal (re)starts the wall-time basis on
@@ -238,7 +239,7 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
       reseedBasisMs = null;
     }
     try {
-      void params.publishWorkStateSnapshot(snapshot, afterGoalCommandAdmission)?.catch((error) => {
+      void params.publishWorkStateSnapshot(snapshot, goalControl)?.catch((error) => {
         params.logError?.('failed to publish Claude goal work-state snapshot (non-fatal)', error);
       });
     } catch (error) {
@@ -296,6 +297,7 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
     }));
   };
 
+  let terminalGoalAdmission = false;
   return {
     beginGoalCommandObservation(nativeUserMessageId) {
       goalCommandUserMessageId = nativeUserMessageId;
@@ -328,7 +330,7 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
         // further active attachment arrives before native completion (R58).
         if (preEchoGoal && record.parentUuid === preEchoGoal.uuid) {
           goalCommandEvidencePublished = true;
-          publish(preEchoGoal.snapshot, true);
+          publish(preEchoGoal.snapshot, 'set');
         }
         preEchoGoal = null;
       }
@@ -346,7 +348,10 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
           && snapshot?.items.some(item => item.kind === 'goal' && item.status === 'active')
           ? { uuid: event.uuid, snapshot } : null;
         if (snapshot && goalCommandObserved) goalCommandEvidencePublished = true;
-        publish(snapshot, goalCommandObserved);
+        const observedSet = (goalCommandObserved || terminalGoalAdmission)
+          && snapshot?.items.some(item => item.kind === 'goal' && item.status === 'active');
+        if (observedSet) terminalGoalAdmission = false;
+        publish(snapshot, observedSet ? 'set' : undefined);
       }
       // The system/init record carries the `slash_commands` list on the same
       // transcript stream; gate `/goal` capability (fail-closed) from it.
@@ -357,14 +362,16 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
       foldTurnUsageOnBoundary(message);
     },
     clearGoalWorkState() {
+      terminalGoalAdmission = false;
       tracker.recordGoalControlIntent({ kind: 'clear' });
       publish(buildEmptyClaudeGoalWorkStateSnapshot({
         backendId: params.backendId,
         ...(params.agentId ? { agentId: params.agentId } : {}),
         updatedAt: Date.now(),
-      }));
+      }), 'clear');
     },
     recordGoalSetIntent() {
+      terminalGoalAdmission = params.observeTerminalGoalAdmission === true;
       tracker.recordGoalControlIntent({ kind: 'set' });
     },
     reseedActiveGoalUsageFromPublishedItem(item) {

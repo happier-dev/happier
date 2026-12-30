@@ -1562,9 +1562,7 @@ export async function bootstrapMachineSyncRuntime(
               stageUsageLimitRecoveryMutation: async (input) => {
                 await usageLimitRecoveryMutationCustody.stage(input);
               },
-              stageWorkStateMutation: async (input) => {
-                await usageLimitRecoveryMutationCustody.stageWorkState(input);
-              },
+              stageWorkStateMutation: usageLimitRecoveryMutationCustody.stageWorkState,
             }
           : {}),
         resumeInactiveSessionWhenUsageLimitReady: async ({ sessionId, rawSession, metadata, readiness, account }) =>

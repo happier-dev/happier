@@ -7,7 +7,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
-import { DaemonSessionGoalSetRequestV2Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { DaemonSessionGoalSetConditionsRequestV1Schema, DaemonSessionGoalSetRequestV2Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 
@@ -99,7 +99,7 @@ type RegisterMachineSessionGoalRpcHandlersDeps = Readonly<{
     mutation: DaemonWorkStateFieldMutation;
     rawSession: RawSessionRecord;
     signal?: AbortSignal;
-  }>) => Promise<void>;
+  }>) => Promise<import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').DaemonWorkStateWriteResult | void>;
   /** Machine core's Session custody: work that outlives a guest's request runs as their Session's own Account. */
   withSessionAccountContext?: RequesterSessionAccountContextCustody['withSessionAccountContext'];
 }>;
@@ -399,6 +399,7 @@ async function executeGoalControl(params: Readonly<{
   raw: unknown;
   deps?: RegisterMachineSessionGoalRpcHandlersDeps;
   wakeEpoch?: boolean;
+  conditionsEpoch?: boolean;
   guarded?: boolean;
   context?: RpcHandlerContext;
 }>): Promise<unknown> {
@@ -420,10 +421,11 @@ async function executeGoalControl(params: Readonly<{
       : { ok: false, errorCode: 'action_not_supported', error: 'action_not_supported' });
   }
 
-  const parsed = params.wakeEpoch
-    ? DaemonSessionGoalSetRequestV2Schema.safeParse(params.raw)
-    : DaemonSessionGoalSetRequestV1Schema.safeParse(params.raw);
+  const parsedConditions = params.conditionsEpoch ? DaemonSessionGoalSetConditionsRequestV1Schema.safeParse(params.raw) : null;
+  const parsed = parsedConditions ?? (params.wakeEpoch ? DaemonSessionGoalSetRequestV2Schema.safeParse(params.raw)
+    : DaemonSessionGoalSetRequestV1Schema.safeParse(params.raw));
   if (!parsed.success) return invalidParameters();
+  const conditionRequest = parsedConditions?.success ? parsedConditions.data : undefined;
   const expectedRevision = 'expectedRevision' in parsed.data ? parsed.data.expectedRevision : undefined;
   if (params.guarded && expectedRevision === undefined) return invalidParameters();
   return await withActionDeps({ sessionId: parsed.data.sessionId, access: 'control', deps: params.deps, context: params.context }, async resolved => {
@@ -436,7 +438,9 @@ async function executeGoalControl(params: Readonly<{
       ...(typeof parsed.data.status === 'string' ? { status: parsed.data.status } : {}),
       ...(expectedRevision === undefined ? {} : { expectedRevision }),
       ...(Object.prototype.hasOwnProperty.call(parsed.data, 'tokenBudget') ? { tokenBudget: parsed.data.tokenBudget } : {}),
-      resumeInactiveWithInitialGoal: params.wakeEpoch === true,
+      ...(conditionRequest?.conditions === undefined ? {} : { conditions: conditionRequest.conditions }),
+      ...(conditionRequest?.conditionChangeReason === undefined ? {} : { conditionChangeReason: conditionRequest.conditionChangeReason }),
+      resumeInactiveWithInitialGoal: params.wakeEpoch === true || conditionRequest?.resumeInactiveWithInitialGoal === true,
     };
     if (params.context) {
       const context = buildActionExecutorContextForRpc({ ...params.context, actionId: 'session.goal.set',
@@ -738,6 +742,9 @@ export function registerMachineSessionGoalRpcHandlers(params: Readonly<{
   ));
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2, async (raw: unknown, context) => (
     await executeGoalControl({ operation: 'set', raw, deps: params.deps, wakeEpoch: true, context })
+  ));
+  params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS, async (raw: unknown, context) => (
+    await executeGoalControl({ operation: 'set', raw, deps: params.deps, conditionsEpoch: true, context })
   ));
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_GOAL_SET_IF_CURRENT, async (raw: unknown, context) => (
     await executeGoalControl({ operation: 'set', raw, deps: params.deps, guarded: true, context })

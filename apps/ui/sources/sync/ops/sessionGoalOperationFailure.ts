@@ -1,15 +1,11 @@
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc';
-import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
-export type SessionGoalFailureResult = Readonly<{
-    ok: false;
-    error: string;
-    errorCode?: string;
-    goalControlFailure?: SessionGoalControlFailureV1;
-}>;
+import type { SessionGoalOperationResult } from './sessionGoalOperationResult';
+
+export type SessionGoalFailureResult = Extract<SessionGoalOperationResult, { ok: false }>;
 
 export type SessionGoalFailurePresentation = Readonly<{
     title: string;
@@ -24,8 +20,6 @@ const GOAL_CONTROL_NOT_READY_ERROR_CODES: ReadonlySet<string> = new Set([
 const GOAL_CONTROL_UNSUPPORTED_ERROR_CODES: ReadonlySet<string> = new Set([
     'session_goal_control_unsupported',
     'codex_goals_disabled',
-    RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-    RPC_ERROR_CODES.METHOD_NOT_FOUND,
 ]);
 
 /** Refused before anything was sent: the Agent doesn't take this change. */
@@ -49,16 +43,16 @@ function isGoalControlNotReadyResult(result: SessionGoalFailureResult): boolean 
         || result.error.startsWith('unsupported_session_runtime_method:');
 }
 
-function isGoalControlUnsupportedResult(result: SessionGoalFailureResult): boolean {
-    if (result.errorCode && GOAL_CONTROL_UNSUPPORTED_ERROR_CODES.has(result.errorCode)) return true;
-    return result.error === 'session_goal_control_unsupported'
+function isGoalControlMethodUnavailable(result: SessionGoalFailureResult): boolean {
+    return result.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+        || result.errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND
         || result.error === RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE
         || result.error === RPC_ERROR_MESSAGES.METHOD_NOT_FOUND;
 }
 
 export function resolveSessionGoalFailurePresentation(
     result: SessionGoalFailureResult,
-    options?: Readonly<{ statusOnly?: boolean }>,
+    options?: Readonly<{ statusOnly?: boolean; conditionEdit?: boolean }>,
 ): SessionGoalFailurePresentation {
     if (
         options?.statusOnly === true
@@ -80,13 +74,24 @@ export function resolveSessionGoalFailurePresentation(
             message: t('session.workState.notReadyMessage'),
         };
     }
+    if (result.failureCause?.errorCode === 'session_runner_unavailable') {
+        return {
+            title: t('session.workState.notReadyTitle'),
+            message: t('errors.sessionRunnerUnavailable'),
+        };
+    }
+    const methodUnavailable = isGoalControlMethodUnavailable(result);
     if (
-        isGoalControlUnsupportedResult(result)
+        methodUnavailable
+        || (result.errorCode && GOAL_CONTROL_UNSUPPORTED_ERROR_CODES.has(result.errorCode))
+        || result.error === 'session_goal_control_unsupported'
         || /goals?\s+feature\s+is\s+disabled/i.test(result.error)
     ) {
         return {
             title: t('session.workState.unsupportedTitle'),
-            message: t('session.workState.unsupportedMessage'),
+            message: options?.conditionEdit === true && methodUnavailable
+                ? t('session.staleRunner.banner.updateDaemonBody')
+                : t('session.workState.unsupportedMessage'),
         };
     }
     // The Agent already took the change; only Happier's own record of it failed, for a cause this phase doesn't name.
@@ -101,6 +106,12 @@ export function resolveSessionGoalFailurePresentation(
         return {
             title: t('session.workState.notChangedTitle'),
             message: t('goalControl.standing.resumeFirst'),
+        };
+    }
+    if (result.errorCode === 'goal_revision_conflict') {
+        return {
+            title: t('session.workState.notChangedTitle'),
+            message: t('goalControl.conditions.changedMeanwhile'),
         };
     }
     if (result.errorCode && GOAL_CHANGE_UNSUPPORTED_ERROR_CODES.has(result.errorCode)) {
@@ -118,7 +129,7 @@ export function resolveSessionGoalFailurePresentation(
     const knownMessage = resolveActionExecutionErrorMessage(result, '');
     if (knownMessage) return { title: t('common.error'), message: knownMessage };
     // Any other settlement phase leaves open whether the Agent made the change.
-    if (result.goalControlFailure) {
+    if (result.goalControlFailure || result.errorCode === 'session_goal_completion_unconfirmed') {
         return {
             title: t('session.workState.notConfirmedTitle'),
             message: t('session.workState.notConfirmedMessage'),

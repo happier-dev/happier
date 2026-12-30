@@ -112,6 +112,7 @@ export type NativeAgentSessionDirectFacets = Readonly<{
     goalTurnAuthority?: Readonly<{
         readSetter: () => string | undefined;
         beginWrite: (setter?: NativeSessionGoalOptions['setter']) => () => void;
+        beginEdit?: (goalEdit: NonNullable<NativeSessionGoalOptions['goalEdit']>) => () => void;
     }>;
     prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
     catalog?: AgentSessionCatalogControl;
@@ -1770,9 +1771,22 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         const result = await runGoalMutation({ mutation, setter: options?.setter,
                             checkCurrentGoal: options?.checkCurrentGoal }, options?.onWaitsForTurn, async (goal, context) => {
                             const confirmSetter = directFacets.goalTurnAuthority?.beginWrite(goal.setter);
-                            const result = await liveGoals.set(goal.mutation ?? mutation, context, { signal: context.signal });
-                            if (result.status === 'applied' || result.status === 'unchanged') confirmSetter?.();
-                            return result;
+                            const endEdit = options?.goalEdit && directFacets.goalTurnAuthority?.beginEdit?.(options.goalEdit);
+                            try {
+                                const result = await liveGoals.set(goal.mutation ?? mutation, context, { signal: context.signal });
+                                const committed = options?.goalEdit?.readCommitted();
+                                if (committed?.ok === false || (options?.goalEdit && !committed
+                                    && (result.status === 'applied' || result.status === 'unchanged'
+                                        || result.status === 'pending' || result.status === 'scheduledForResume'))) {
+                                    // The original RPC may already have returned its turn-end acceptance.
+                                    return { status: 'rejected', diagnostic: { code: committed?.errorCode
+                                        ?? 'session_goal_completion_unconfirmed', severity: 'error' }, retryable: false };
+                                }
+                                if (result.status === 'applied' || result.status === 'unchanged') confirmSetter?.();
+                                return result;
+                            } finally {
+                                endEdit?.();
+                            }
                         });
                         return result.status === 'applied'
                             || result.status === 'unchanged'

@@ -1,20 +1,22 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import * as z from 'zod/mini';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import type { Credentials, StoredCredentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { buildTestCodexRuntimeDescriptorV1 as buildCodexAgentRuntimeDescriptor } from '@/testkit/runtimeDescriptorFixtures';
-import { SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { SessionWorkStateItemV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { SessionWorkStateGetResponseV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { rebaseSessionWorkStateGoalConditionsV1, settleSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { SessionWorkStateItemV1Schema, SessionWorkStateV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 
 const mocks = vi.hoisted(() => ({
   fetchAccountMachineReplacements: vi.fn(),
   callMachineRpc: vi.fn(),
   updateSessionMetadataWithRetry: vi.fn(async (params: {
-    updater: (metadata: Record<string, unknown>) => Record<string, unknown>;
+    updater: (metadata: Record<string, unknown>) => Record<string, unknown> | Promise<Record<string, unknown>>;
   }) => ({
     version: 2,
-    metadata: params.updater({ concurrent: 'preserved' }),
+    metadata: await params.updater({ concurrent: 'preserved' }),
   })),
 }));
 
@@ -78,14 +80,22 @@ describe('routeSessionGoalControl', () => {
       runtimeDescriptorV1: { v: 1, agentId: 'custom-acp', agent: { definitionId: 'configured-test' } },
       acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'configured-test', title: 'Configured Agent' },
     };
+    let active = true;
     const route = (operation: 'get' | 'set' | 'clear',
-      request?: { objective?: string; status?: 'complete'; tokenBudget?: number; expectedRevision?: string }) => routeSessionGoalControl({
+      request?: SessionGoalSetRequestV1, executionAuthority?: 'present_user') => routeSessionGoalControl({
       token: 'token', credentials: createTokenOnlyCredentials(), sessionId: 'sess_1',
-      rawSession: createRawSession({ active: true }), metadata, currentMachineId: 'machine-local',
-      operation, ...(request ? { request } : {}),
+      rawSession: createRawSession({ active }), metadata, currentMachineId: 'machine-local',
+      operation, ...(request ? { request } : {}), ...(executionAuthority ? { executionAuthority } : {}),
       callLiveSessionRpc: async () => ({ ok: false, errorCode: 'unsupported_session_runtime_method' }),
-      stageWorkStateMutation: async mutation => {
-        metadata = { ...metadata, sessionWorkStateV1: mutation.op.kind === 'set' ? mutation.op.value : null };
+      stageWorkStateMutation: async ({ op }) => {
+        if (op.kind === 'set' && op.goalEdit) {
+          const candidate = SessionWorkStateV1Schema.parse(op.value);
+          const settled = settleSessionGoalEditV1(metadata, op.goalEdit,
+            (current, edit) => rebaseSessionWorkStateGoalConditionsV1(candidate, current, { edit }));
+          metadata = settled.metadata;
+          return settled.result;
+        }
+        metadata = { ...metadata, sessionWorkStateV1: op.kind === 'set' ? op.value : null };
       },
     });
     await expect(route('set', { objective: 'Finish the work' })).resolves.toMatchObject({
@@ -107,13 +117,77 @@ describe('routeSessionGoalControl', () => {
       workState: { items: [expect.objectContaining({ revision, status: 'complete', completedAt: expect.any(Number) })] },
     });
     await expect(route('clear')).resolves.toMatchObject({ workState: { items: [] } });
-    await route('set', { objective: 'Finish the work' });
+    active = false;
+    const revised = SessionWorkStateGetResponseV1Schema.parse(await route('set', {
+      objective: 'Finish the work',
+      conditions: [{ kind: 'qualitative', id: 'review', name: 'Checkout review', words: 'Checkout was reviewed.',
+        mustStay: false, proof: 'self' }],
+    })).workState?.items[0];
+    if (!revised?.revision) throw new Error('Goal revision unavailable');
+    await expect(route('set', { status: 'complete' })).resolves.toMatchObject({
+      ok: false, errorCode: 'goal_conditions_open',
+    });
     await expect(route('set', { status: 'complete', expectedRevision: revision })).resolves.toMatchObject({
       ok: false, errorCode: 'goal_revision_conflict',
+    });
+    await expect(route('set', { status: 'complete', expectedRevision: revised.revision })).resolves.toMatchObject({
+      ok: false, errorCode: 'goal_conditions_open',
+    });
+    const suppliedReceipt = { expectedRevision: revised.revision, conditionAnswer: {
+      conditionId: 'review', revision: revised.revision, verdict: 'met',
+      invocation: { runId: 'caller-supplied', invocationRecordId: 'invented', invocationAttempt: '0' },
+      reason: 'Caller-supplied proof.',
+    } };
+    await expect(route('set', suppliedReceipt)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    await expect(route('set', { status: 'complete', expectedRevision: revised.revision })).resolves.toMatchObject({
+      ok: false, errorCode: 'goal_conditions_open',
     });
     await expect(route('get')).resolves.toMatchObject({
       workState: { items: [{ title: 'Finish the work', status: 'active' }] },
     });
+    mocks.updateSessionMetadataWithRetry.mockImplementationOnce(async ({ updater }) => ({
+      version: 2, metadata: metadata = await updater(metadata),
+    }));
+    await expect(route('set', { conditions: revised.conditions, expectedRevision: revised.revision,
+      completeByPerson: true })).resolves.toMatchObject({
+      workState: { items: [{ status: 'active', revision: revised.revision }] },
+    });
+    mocks.updateSessionMetadataWithRetry.mockImplementationOnce(async ({ updater }) => ({
+      version: 3, metadata: metadata = await updater(metadata),
+    }));
+    await expect(route('set', { status: 'complete' }, 'present_user')).resolves.toMatchObject({
+      workState: { items: [{ status: 'complete', revision: revised.revision, conditions: revised.conditions }] },
+    });
+    await expect(route('get')).resolves.toMatchObject({
+      workState: { items: [expect.not.objectContaining({ conditionAnswers: expect.anything() })] },
+    });
+  });
+
+  it('leaves a newer Goal open when the guarded inactive completion races an edit', async () => {
+    const condition = { kind: 'qualitative', id: 'review', name: 'Checkout review',
+      words: 'Checkout was reviewed.', mustStay: false, proof: 'self' } as const;
+    const goal = { id: 'goal', kind: 'goal', origin: 'happier', title: 'Finish the work', status: 'active',
+      updatedAt: 1, revision: 'checked', conditions: [condition], conditionAnswers: [
+        { conditionId: condition.id, revision: 'checked', verdict: 'met', condition,
+          invocation: { runId: 'run', invocationRecordId: 'check', invocationAttempt: '0' }, reason: 'Reviewed' },
+      ] };
+    const metadata = { machineId: 'machine-local', path: '/repo',
+      sessionWorkStateV1: { v: 1, backendId: 'happier', updatedAt: 1, primaryItemId: goal.id, items: [goal] } };
+    let current = { ...metadata, sessionWorkStateV1: { ...metadata.sessionWorkStateV1,
+      items: [{ ...goal, revision: 'revised', conditions: [{ ...condition, words: 'Everything was reviewed.' }], conditionAnswers: [] }],
+    } };
+    mocks.updateSessionMetadataWithRetry.mockImplementationOnce(async ({ updater }) => ({
+      version: 2, metadata: current = await updater(current) as typeof current,
+    }));
+    const detachedWrite = vi.fn();
+    await expect(routeSessionGoalControl({
+      token: 'token', credentials: createTokenOnlyCredentials(), sessionId: 'sess_1',
+      rawSession: createRawSession(), metadata, currentMachineId: 'machine-local',
+      operation: 'set', request: { status: 'complete', expectedRevision: 'checked' },
+      callLiveSessionRpc: vi.fn(), stageWorkStateMutation: detachedWrite,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'goal_revision_conflict' });
+    expect(current.sessionWorkStateV1.items[0]).toMatchObject({ revision: 'revised', status: 'active' });
+    expect(detachedWrite).not.toHaveBeenCalled();
   });
 
   it('dates a Goal by its sentence, not by a budget change or pause', async () => {
@@ -138,6 +212,21 @@ describe('routeSessionGoalControl', () => {
       expect(await setAt(300, { status: 'paused' })).toBe(100);
       expect(await setAt(400, { objective: 'Finish the other work' })).toBe(400);
     } finally { clock.mockRestore(); }
+  });
+
+  it('uses the live writer for a condition edit and preserves an older Computer’s typed refusal', async () => {
+    const request = { conditions: [], expectedRevision: 'goal-2' };
+    const stage = vi.fn();
+    const callLiveSessionRpc = vi.fn<() => Promise<unknown>>(async () => ({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }));
+    const route = () => routeSessionGoalControl({
+      token: 'token', sessionId: 'sess_1', rawSession: createRawSession({ active: true }),
+      metadata: createMetadata(), currentMachineId: 'machine-local', operation: 'set', request,
+      callLiveSessionRpc, stageWorkStateMutation: stage,
+    });
+    await expect(route()).resolves.toEqual({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+    callLiveSessionRpc.mockResolvedValueOnce({ workState: null });
+    await expect(route()).resolves.toEqual({ workState: null });
+    expect(stage).not.toHaveBeenCalled();
   });
 
   it('FIX75 refuses a host Goal write without durable work-state wiring', async () => {

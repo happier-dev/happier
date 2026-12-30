@@ -333,7 +333,7 @@ export type CliActionDepsParams = Readonly<{
   projectDefinitionAction?: ActionExecutorDeps['projectDefinitionAction'];
   /** Account row/policy ports share the family with exact-Machine status and retirement. */
   projectWorkerAccountAction?: ActionExecutorDeps['projectWorkerAction'];
-  stageWorkStateMutation?: (mutation: import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').DaemonWorkStateFieldMutation, options?: Readonly<{ signal?: AbortSignal }>) => Promise<void>;
+  stageWorkStateMutation?: (mutation: import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').DaemonWorkStateFieldMutation, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').DaemonWorkStateWriteResult | void>;
   stageSessionStateMutation?: (mutation: import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').RegisteredSessionStateFieldMutationV1) => Promise<void>;
   postSessionUpdate?: (report: SessionWorkerReportV1, eventId?: string) => Promise<Readonly<{ persisted: boolean; localId?: string }>>;
   sessionId: string;
@@ -343,7 +343,8 @@ export type CliActionDepsParams = Readonly<{
   postAgentDiscussionMessage?: Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage'];
   postWorkflowDiscussionMessage?: Parameters<typeof createDiscussionActionDeps>[0]['postWorkflowMessage'];
   /** Exact live RPC owner for this bound Session; absent on Account/daemon action hosts. */
-  invokeBoundSessionRpc?: (method: string, input: unknown, signal?: AbortSignal, origin?: SessionActionRpcOriginV1) => Promise<unknown>;
+  invokeBoundSessionRpc?: (method: string, input: unknown, signal?: AbortSignal, origin?: SessionActionRpcOriginV1,
+    authorityCeiling?: 'account_automation') => Promise<unknown>;
   /** One-use transport already resolved by this Goal RPC's admission owner. */
   initialSessionGoalTransport?: Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, { ok: true }>;
   rawSession?: Readonly<{

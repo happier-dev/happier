@@ -9,7 +9,7 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { bindToHostedSessionScope, onHostedSessionHandover, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings, SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
-import { applySessionOwnerRuntimeFacts, applySessionRoleChange, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { applySessionOwnerRuntimeFacts, applySessionRoleChange, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts, type SessionGoalConditionsWriteResult } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
@@ -47,6 +47,7 @@ import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActi
 import type { SessionPersonalFollowCommit, SessionProviderInputConsumer } from './sessionClientPort';
 import type { CommittedTranscriptOriginal } from './transcriptPort';
 import { captureSessionFollowRuleSourceEvidence, captureSemanticSessionFollowRuleSourceEvidence, readSessionFollowSemanticSourceEvent } from '@/agent/runtime/session/follow/sessionFollowRuleSourceEvidence';
+import { completeSessionGoalByPersonV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { hasEffectiveSessionGoalChange } from '@/session/goalControls/commitGoalFollowOccurrence';
 import { projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -3330,6 +3331,37 @@ export class ApiSessionClient extends EventEmitter {
         void opening.then(() => {
             if (this.ownerRuntimeFactsPublisher === afterOpening) this.ownerRuntimeFactsPublisher = publish;
         });
+    }
+
+    canWriteGoalConditions(): boolean {
+        return this.hasOwnerMetadataAuthority() && (this.canWriteOwnerMetadata() || this.ownerRuntimeFactsPublisher !== undefined);
+    }
+
+    async updateGoalConditions(
+        request: NonNullable<SessionOwnerRuntimeFacts['goalConditions']>,
+        signal?: AbortSignal,
+    ): Promise<SessionGoalConditionsWriteResult | undefined> {
+        if (!this.canWriteGoalConditions()) return undefined;
+        signal?.throwIfAborted();
+        let reply: SessionGoalConditionsWriteResult | undefined;
+        const now = Date.now();
+        const publishToDaemon = this.ownerRuntimeFactsPublisher;
+        await writeSessionOwnerRuntimeFacts({
+            session: this,
+            facts: { goalConditions: request },
+            writeLocally: () => this.updateMetadata(metadata => {
+                signal?.throwIfAborted();
+                const result = 'completeByPerson' in request
+                    ? completeSessionGoalByPersonV1(metadata, request.expectedRevision, now)
+                    : writeSessionGoalConditionFieldsV1(metadata, request, now);
+                reply = result.ok ? { workState: result.workState } : result;
+                return result.ok && result.metadata !== metadata ? { ...metadata, ...result.metadata } : metadata;
+            }),
+            publishToDaemon: publishToDaemon && (async facts => {
+                reply = (await publishToDaemon(facts))?.goalConditions;
+            }),
+        });
+        return reply;
     }
 
     async publishRunHelperActivity(

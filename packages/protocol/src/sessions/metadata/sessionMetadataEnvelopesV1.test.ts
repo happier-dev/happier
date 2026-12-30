@@ -4,6 +4,7 @@ import { projectSessionMetadataForWire } from './terminalMetadata.js';
 import { readSessionTitleInMetadata } from './sessionTitle.js';
 import { readSessionRoleIdV1, readSessionRolesV1, writeSessionRoleIdV1ToMetadata } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { z } from 'zod/mini';
+import { withCheckedCondition } from '../work/state/sessionWorkStateMerge.js';
 import { SessionWorkStateItemV1Schema, writeSessionWorkStateV1ToMetadata, type SessionWorkStateItemV1 } from '../work/state/sessionWorkStateV1.js';
 import { SessionPublisherGenerationV1Schema } from '../control/machineSessionTerminalV1.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
@@ -144,11 +145,24 @@ describe('metadata schema consumer contracts', () => {
   it('stores every field of the work-state item shape through the private owner envelope', () => {
     // Required<> makes this fixture stop compiling when the work-state owner gains a field, and
     // the envelope must then accept it: the stored form may not drift from the item shape.
+    const condition = { id: 'restore-service', name: 'Restore service', kind: 'qualitative', words: 'The service responds.',
+      mustStay: false, proof: 'self' } as const;
+    const answer = withCheckedCondition({ conditionId: condition.id, revision: 'goal-revision',
+      invocation: { runId: 'run-1', invocationRecordId: 'check-1', invocationAttempt: '0' }, verdict: 'met' }, condition);
     const item: Required<SessionWorkStateItemV1> = {
-      id: 'todo:fixture', kind: 'todo', origin: 'vendor', status: 'complete', title: 'Fixture step',
+      id: 'goal:fixture', kind: 'goal', origin: 'vendor', status: 'complete', title: 'Fixture Goal',
       summary: 'Summary', backendId: 'agent', agentId: 'agent', vendorRef: 'vendor-1', order: 0,
       parentId: 'todo:parent', priority: 'high', progress: 1, statusReason: 'interrupted',
       goalCapabilities: { canEdit: true, canStop: true, canClear: true }, tokenBudget: 10, tokensUsed: 2,
+      providerStatus: 'complete',
+      goalApplication: { status: 'pending' },
+      conditions: [condition],
+      conditionAnswers: [answer],
+      conditionHistory: [
+        { answer: { ...answer, revision: 'previous-revision' }, changedAt: 2 },
+        { conditionId: 'replica', condition: { kind: 'qualitative', name: 'Restore the replica', words: 'The replica accepts writes.' },
+          changedAt: 2, reason: 'Remove the retired replica.' },
+      ],
       timeUsedSeconds: 3, createdAt: 1, startedAt: 2, completedAt: 3, startedSeq: 4, completedSeq: 9, updatedAt: 3, revision: 'goal-revision',
     };
     const shapeKeys = Object.keys(SessionWorkStateItemV1Schema.shape).sort();

@@ -401,10 +401,10 @@ async function runSdkStreamUntilEof() {
   let stagedTriageCurrentUiCommand = null;
   let turnUserMessageUuids = [];
 
-  function emitSdk(obj) {
+  function emitSdk(obj, { persist = true } = {}) {
     process.stdout.write(`${JSON.stringify(obj)}\n`);
     // Claude's partial SDK packets are live-only. The assembled assistant message is durable.
-    if (obj?.type !== 'stream_event') safeAppendTranscriptJsonl(obj);
+    if (persist && obj?.type !== 'stream_event') safeAppendTranscriptJsonl(obj);
     safeAppendJsonl(logPath, {
       type: 'sdk_stdout',
       invocationId,
@@ -513,7 +513,7 @@ async function runSdkStreamUntilEof() {
       mcp_servers: mcpServers,
       model: sdkModel,
       permissionMode: 'default',
-      slash_commands: ['/help'],
+      slash_commands: scenario === 'echo-user-text' ? ['/help', 'goal'] : ['/help'],
       output_style: 'default',
       skills: [],
       plugins: [],
@@ -828,13 +828,31 @@ async function runSdkStreamUntilEof() {
       emitSdk(createSystemInitMessage());
     }
 
+    const timestamp = new Date().toISOString();
+    const goalObjective = scenario === 'echo-user-text' && !promptBlocked
+      ? /^\/goal[ \t]+(.+)$/u.exec(submittedPrompt)?.[1]?.trim()
+      : undefined;
+    const goalSet = Boolean(goalObjective && goalObjective !== 'clear');
+    if (goalSet) {
+      // Claude Code 2.1.358 saves the Set sentinel and its child command before the SDK replay.
+      const parentUuid = randomUUID();
+      const transcriptFields = { sessionId, timestamp, cwd: process.cwd(), isSidechain: false };
+      safeAppendTranscriptJsonl({
+        ...transcriptFields, type: 'attachment', uuid: parentUuid,
+        attachment: { type: 'goal_status', met: false, sentinel: true, condition: goalObjective },
+      });
+      safeAppendTranscriptJsonl({
+        ...transcriptFields, type: 'user', uuid: submittedUuid ?? randomUUID(), parentUuid,
+        message: { role: 'user', content: `<command-name>/goal</command-name>\n            <command-message>goal</command-message>\n            <command-args>${goalObjective}</command-args>` },
+      });
+    }
     if (replayUserMessages && submittedUuid) {
       emitSdk({ type: 'user', message: msg.message, parent_tool_use_id: null, session_id: sessionId, uuid: submittedUuid,
-        timestamp: new Date().toISOString(), cwd: process.cwd(), isReplay: true });
-    } else {
+        timestamp, cwd: process.cwd(), isReplay: true }, { persist: !goalSet });
+    } else if (!goalSet) {
       // The real CLI persists every accepted prompt as a transcript user row, replayed or not.
       safeAppendTranscriptJsonl({ type: 'user', message: msg.message, parent_tool_use_id: null, session_id: sessionId,
-        uuid: submittedUuid ?? randomUUID(), timestamp: new Date().toISOString(), cwd: process.cwd() });
+        uuid: submittedUuid ?? randomUUID(), timestamp, cwd: process.cwd() });
     }
     if (promptBlocked) {
       // Assumed shape: a hook that returns continue:false stops this prompt before generation; the turn still settles.

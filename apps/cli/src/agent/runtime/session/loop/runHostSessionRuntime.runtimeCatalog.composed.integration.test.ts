@@ -6422,6 +6422,68 @@ describe('runHostSessionRuntime', () => {
   });
 
 
+  it.each(['applied', 'refused', 'diagnostic-refusal', 'removed'] as const)('consumes only the latest deferred Goal on the next runtime start (%s)', async outcome => {
+    const { applySessionWorkStateSourcePublication } = await import('@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkStateMerge');
+    const { readSessionWorkStateV1FromMetadata } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateV1');
+    const harness = createHarness();
+    harness.opts.existingSessionId = harness.session.sessionId;
+    const objective = 'Finish the revised review';
+    const item = { id: 'deferred-native-goal', kind: 'goal', origin: 'happier', status: 'pending',
+      title: objective, revision: 'saved-revision', updatedAt: 1, goalApplication: { status: 'pending' } };
+    const field = { v: 1, backendId: 'claude', updatedAt: 1, items: outcome === 'removed' ? [] : [item] };
+    await harness.session.updateMetadata((current: Metadata) => ({ ...current, sessionWorkStateV1: field }));
+    const publication = {
+      sourceFamily: 'native:claude:goals', sourceKey: 'native/claude/goals', itemKinds: ['goal'],
+      agentId: 'claude', observedAtMs: 2, primaryItemId: 'native-goal',
+      items: [{ id: 'native-goal', kind: 'goal', origin: 'vendor', status: 'active', title: objective, updatedAt: 2 }],
+    } as const;
+    if (outcome !== 'removed') {
+      await harness.session.updateMetadata((current: Metadata) => applySessionWorkStateSourcePublication(current, publication));
+      expect(readSessionWorkStateV1FromMetadata(harness.session.getMetadataSnapshot())?.items[0]?.goalApplication)
+        .toEqual({ status: 'pending' });
+    }
+    const goalControlFailure = { phase: 'host_publication_rejected' } as const;
+    const setGoal = vi.fn(async () => {
+      if (outcome === 'refused') return { ok: false, errorCode: 'native_goal_refused', goalControlFailure };
+      if (outcome === 'diagnostic-refusal') {
+        return { status: 'rejected', diagnostic: { code: 'native_publication_refused', severity: 'error' }, retryable: false, goalControlFailure };
+      }
+      await harness.session.updateMetadata((current: Metadata) => applySessionWorkStateSourcePublication(current, {
+        ...publication, goalControl: 'set',
+      }));
+      return { status: 'applied' };
+    });
+    harness.runtime.setGoal = setGoal;
+    setSessionRuntimeFactory(harness.config, async () => ({ operations: harness.runtime, nativeRuntime: harness.runtime }));
+    harness.deps.runSessionLoopLifecycleFn = async (params: Readonly<{
+      startupCoordinator?: Readonly<{ start?: () => Promise<void> }> | null;
+    }>) => {
+      await params.startupCoordinator?.start?.();
+      const items = readSessionWorkStateV1FromMetadata(harness.session.getMetadataSnapshot())?.items;
+      if (outcome === 'removed') {
+        expect(setGoal).not.toHaveBeenCalled();
+        expect(items).toEqual([]);
+      } else {
+        expect(setGoal).toHaveBeenCalledExactlyOnceWith(objective, undefined);
+        expect(items).toHaveLength(1);
+        if (outcome === 'refused' || outcome === 'diagnostic-refusal') {
+          expect(items?.[0]).toMatchObject({
+            title: objective, status: 'blocked',
+            goalApplication: {
+              status: 'refused',
+              errorCode: outcome === 'refused' ? 'native_goal_refused' : 'native_publication_refused',
+              goalControlFailure,
+            },
+          });
+        } else {
+          expect(items?.[0]).toMatchObject({ title: objective, status: 'active', origin: 'vendor' });
+        }
+        if (outcome === 'applied') expect(items?.[0]?.goalApplication).toBeUndefined();
+      }
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+  });
+
   it.each(['supported', 'not_applicable'] as const)('preserves eager provider startup through the actual host launch (%s Activity)', async applicability => {
     const { createNativeAgentSessionOperations } = await import('@/agent/runtime/registry/engineRegistry/nativeAgentSession');
     const { AgentSessionRuntimeEventV1Schema } = await import('@happier-dev/protocol');

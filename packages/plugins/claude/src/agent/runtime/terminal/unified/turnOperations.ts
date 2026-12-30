@@ -488,7 +488,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
     turnEndProbeDelaysMs?: readonly number[];
   }>;
   /** Native AgentRuntime work-state projection; omitting it preserves the legacy metadata owner. */
-  publishGoalWorkState?: (snapshot: SessionWorkStateV1) => void;
+  publishGoalWorkState?: (snapshot: SessionWorkStateV1, goalControl?: 'set' | 'clear') => void;
   observeTodoWrite?: (row: unknown) => void;
 }>;
 
@@ -858,6 +858,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   // terminal-local `/goal …` control through the same arbiter as prompts, but without provider-turn
   // custody (late-bound below, since the arbiter is created further down).
   const goalRuntime = createClaudeUnifiedGoalRuntime({
+    observeTerminalGoalAdmission: true,
     backendId: 'claude',
     agentId: 'claude',
     getCurrentClaudeSessionId: () => state.providerSessionId ?? null,

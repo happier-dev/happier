@@ -168,6 +168,9 @@ import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { StoredCredentials } from '@/persistence';
 import type { AgentState } from '@/api/types';
 import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
+import { createWorkflowGoalCheckSettlement } from './workflowGoalChecks';
+import { readWorkflowOriginRequester } from './workflowOriginRequester';
+import { publishWorkflowGoalCheck } from '@/session/goalControls/publishWorkflowGoalCheck';
 import { createProductionWorkflowDiscussionContextReader, resolveWorkflowDiscussionOrigin } from './workflowDiscussion';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { createWorkflowDiscussionResultPublisher, WorkflowDiscussionPublicationUnavailable } from './workflowDiscussionPublication';
@@ -4596,6 +4599,16 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ...(params.execution.serverIdentityId ? { serverIdentityId: params.execution.serverIdentityId } : {}) } });
       } } : {}),
       ...(publishDiscussionResult ? { onInvocationSettled: publishDiscussionResult } : {}),
+      settleStepResult: createWorkflowGoalCheckSettlement(async input => {
+        if (input.originSessionId !== accepted.origin?.originSessionId || params.execution.credentials.token !== params.token) {
+          return false;
+        }
+        const requester = readWorkflowOriginRequester(accepted.origin)?.requester;
+        if (requester && requester.accountId !== params.accountId) return false;
+        return await publishWorkflowGoalCheck({
+          ...input, credentials: params.execution.credentials, machineId: params.machineId,
+        });
+      }),
       sessionContext: { ...createProductionWorkflowSessionContextReader({
         credentials: params.execution.credentials,
         machineId: params.machineId,

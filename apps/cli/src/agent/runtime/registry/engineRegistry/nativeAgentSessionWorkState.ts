@@ -9,7 +9,8 @@ import type {
     WorkStateTruncation,
 } from '@happier-dev/plugin-sdk/sessions/work-state';
 
-import type { NativeSessionGoalOptions } from '@happier-dev/agent-session-host/nativeSessionOperationTypes';
+import { settleSessionGoalEditV1, type CommittedSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import type { NativeSessionGoalEdit, NativeSessionGoalOptions } from '@happier-dev/agent-session-host/nativeSessionOperationTypes';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
@@ -147,12 +148,17 @@ function validateAndNormalizePublication(params: Readonly<{
         items.push(normalized);
     }
 
+    if (request.goalControl !== undefined && (!params.declaration.itemKinds.includes('goal')
+        || (request.goalControl === 'set' && !items.some(item => item.kind === 'goal'))
+        || (request.goalControl === 'clear' && items.some(item => item.kind === 'goal'))
+        || (request.goalControl !== 'set' && request.goalControl !== 'clear'))) return null;
     const primaryLocalId = request.primaryLocalId?.trim() || null;
     if (primaryLocalId && !localIds.has(primaryLocalId)) return null;
     const truncation = normalizeTruncation(request.truncation);
     const normalizedForFingerprint = {
         sourceSequence: request.sourceSequence,
         observedAtMs: request.observedAtMs,
+        ...(request.goalControl === undefined ? {} : { goalControl: request.goalControl }),
         items,
         primaryItemId: primaryLocalId
             ? qualifiedItemId({
@@ -202,6 +208,7 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
     goalTurnAuthority: Readonly<{
         readSetter: () => string | undefined;
         beginWrite: (setter?: NativeSessionGoalOptions['setter']) => () => void;
+        beginEdit: (goalEdit: NativeSessionGoalEdit) => () => void;
     }>;
 }> {
     const declarations = new Map(params.declarations.map((declaration) => [declaration.id, declaration]));
@@ -209,9 +216,14 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
     let revisionOrdinal = 0;
     let nativeGoal: Readonly<{ objective: string; active: boolean }> | null = null;
     let goalSetter: string | undefined;
+    let pendingGoalEdit: NativeSessionGoalEdit | undefined;
 
     return Object.freeze({
         goalTurnAuthority: {
+            beginEdit(goalEdit: NativeSessionGoalEdit) {
+                pendingGoalEdit = goalEdit;
+                return () => { if (pendingGoalEdit === goalEdit) pendingGoalEdit = undefined; };
+            },
             readSetter: () => nativeGoal?.active && params.isCurrent() ? goalSetter : undefined,
             beginWrite(setter?: NativeSessionGoalOptions['setter']) {
                 // A missing actor or an attempted replacement immediately withdraws the old proof.
@@ -253,6 +265,8 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                     request: Parameters<WorkStatePublisher['publish']>[0],
                     options?: Parameters<WorkStatePublisher['publish']>[1],
                 ) {
+                    const goalEdit = declaredSourceId === params.nativeGoalSourceId && request.goalControl === 'set'
+                        ? pendingGoalEdit : undefined;
                     // Order steps by the transcript position at publication, not by when the queued write lands.
                     const transcriptSeq = readStepSeq(params.session.getLastObservedMessageSeq?.());
                     let resolveResult!: (result: Awaited<ReturnType<WorkStatePublisher['publish']>>) => void;
@@ -332,6 +346,7 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                         }
 
                         let retiredDuringMerge = false;
+                        let committedGoalEdit: CommittedSessionGoalEditV1 | undefined;
                         try {
                             const publication: SessionWorkStateSourcePublication = {
                                 sourceKey,
@@ -339,6 +354,7 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                                 itemKinds: [...declaration.itemKinds],
                                 agentId: params.agentId,
                                 observedAtMs: request.observedAtMs,
+                                ...(request.goalControl === undefined ? {} : { goalControl: request.goalControl }),
                                 items: normalized.items,
                                 primaryItemId: normalized.primaryItemId,
                                 ...(normalized.truncation ? { truncation: normalized.truncation } : {}),
@@ -355,17 +371,27 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                                         retiredDuringMerge = true;
                                         return metadata;
                                     }
-                                    const merged = mergeSessionWorkStateSourcePublication(
-                                        readSessionWorkStateV1FromMetadata(metadata), publication);
+                                    let merged: SessionWorkStateV1 | null;
+                                    let nextMetadata: typeof metadata;
+                                    if (goalEdit) {
+                                        const settled = settleSessionGoalEditV1(metadata, goalEdit.edit,
+                                            (current, accepted) => mergeSessionWorkStateSourcePublication(current, publication, accepted));
+                                        committedGoalEdit = settled.result;
+                                        nextMetadata = settled.metadata;
+                                        merged = readSessionWorkStateV1FromMetadata(nextMetadata);
+                                    } else {
+                                        merged = mergeSessionWorkStateSourcePublication(readSessionWorkStateV1FromMetadata(metadata), publication);
+                                        nextMetadata = writeSessionWorkStateV1ToMetadata(metadata, merged);
+                                    }
                                     params.recordRuntimeLimitMeasurement?.({
                                         family: 'native-work-state-aggregate',
                                         decodedBytes: Buffer.byteLength(
                                             JSON.stringify(merged),
                                             'utf8',
                                         ),
-                                        itemCount: merged.items.length,
+                                        itemCount: merged?.items.length ?? 0,
                                     });
-                                    return writeSessionWorkStateV1ToMetadata(metadata, merged);
+                                    return nextMetadata;
                                 }),
                             });
                         } catch {
@@ -382,6 +408,7 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                             });
                             return;
                         }
+                        if (goalEdit && committedGoalEdit) goalEdit.onCommitted(committedGoalEdit);
                         state.sourceSequence = request.sourceSequence;
                         state.fingerprint = normalized.fingerprint;
                         state.revision = `${params.occurrenceId}:${++revisionOrdinal}`;

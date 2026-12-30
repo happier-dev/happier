@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { createJiti } from 'jiti';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { readEffectiveAgentSessionCompactionCapability } from '@happier-dev/agents';
 import { applyModelIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
@@ -188,6 +189,7 @@ import { isRuntimeTurnFailureAlreadySurfaced, nativePendingVerifiedPresentOwner,
 import { createPluginTerminalHostService } from '@/plugins/runtime/context/terminalHost';
 import type { SessionClientPort } from '@/api/session/sessionClientPort';
 import { ApiSessionClient } from '@/api/session/sessionClient';
+import { answerGoalDuringTurn } from '@/session/goalControls/answerGoalDuringTurn';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { resolveCurrentSessionUiBinding } from '@/session/presentation/currentSessionUiBindings';
 import {
@@ -1421,7 +1423,7 @@ describe('native Agent session host adapter', () => {
             }
         }));
     });
-    it.skipIf(process.platform === 'win32').each(['unified', 'sdk', 'sdk-goal-first', 'sdk-goal-first-failed', 'sdk-goal-first-stop', 'sdk-startup-goal-replacement', 'sdk-startup-goal-stop', 'sdk-inflight-goal', 'sdk-inflight-goal-stop', 'sdk-inflight-goal-wrong-echo', 'sdk-sentinel-before-echo',
+    it.skipIf(process.platform === 'win32').each(['unified', 'sdk', 'sdk-goal-first', 'sdk-goal-first-failed', 'sdk-goal-first-stop', 'sdk-startup-goal-replacement', 'sdk-startup-goal-stop', 'sdk-compound-goal', 'sdk-inflight-compound-goal', 'sdk-inflight-conflicting-compound-goal', 'sdk-revision-checked-goal', 'sdk-inflight-goal', 'sdk-inflight-goal-stop', 'sdk-inflight-goal-wrong-echo', 'sdk-sentinel-before-echo',
         'sdk-history-active', 'sdk-history-cancelled', 'sdk-history-complete', 'sdk-history-failed', 'sdk-history-wrong-echo'] as const)('prepares the captured Claude Session through its real host owner (%s)', async scenario => {
         const selectedMode = scenario === 'unified' ? 'unified' : 'sdk';
         await withTempDir('native-selected-claude-host-', async directory => await withHerdrApi(async api => {
@@ -1679,9 +1681,19 @@ describe('native Agent session host adapter', () => {
                 stopRuntimeEvents = created.operations.subscribeRuntimeEvents(event => { claudeEvents.push(event); });
                 const goalControls: SessionRuntimeControls = {};
                 applySessionRuntimeControls(goalControls, created.nativeRuntime ?? null);
+                const setNativeGoal = goalControls.setGoal;
+                const lateGoalFailures = vi.fn();
+                if (setNativeGoal && scenario.endsWith('compound-goal')) {
+                    goalControls.setGoal = (objective, options) => answerGoalDuringTurn(
+                        onWaitsForTurn => setNativeGoal(objective, { ...options, onWaitsForTurn }), lateGoalFailures);
+                }
                 registerSessionControlHandlers(session.rpcHandlerManager, {
                     sessionRuntimeControls: goalControls,
                     getSessionMetadata: () => session.getMetadataSnapshot(),
+                    goalConditionWriter: Object.assign(session, {
+                        canWriteGoalConditions: ApiSessionClient.prototype.canWriteGoalConditions,
+                        updateGoalConditions: ApiSessionClient.prototype.updateGoalConditions,
+                    }),
                 });
                 await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_GET,
                     { capabilitiesOnly: true })).resolves.toMatchObject({ nativeGoalOwner: true });
@@ -1702,6 +1714,88 @@ describe('native Agent session host adapter', () => {
                         await created.operations.waitForTurnCompletion();
                         expect(created.operations.readSessionIdentity()).toEqual({ sessionId: 'exact-sdk-native-conversation' });
                         expect(claudeEvents).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: 'exact-sdk-native-conversation' }));
+                    }
+                    const conflictingCompoundEdit = scenario === 'sdk-inflight-conflicting-compound-goal';
+                    if (scenario === 'sdk-revision-checked-goal' || conflictingCompoundEdit) {
+                        const earlierGoal = { id: 'goal:baseline', kind: 'goal', origin: 'vendor', status: 'active',
+                            title: 'Previous native objective', revision: 'previous-revision', updatedAt: 1 } as const;
+                        await session.updateMetadata(current => ({ ...current, sessionWorkStateV1: {
+                            v: 1, backendId: 'claude', updatedAt: 1, primaryItemId: earlierGoal.id, items: [earlierGoal],
+                        } }));
+                        if (!conflictingCompoundEdit) {
+                            const objective = 'Keep the native objective';
+                            const response = session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT,
+                                { objective, expectedRevision: earlierGoal.revision });
+                            const reply = SessionWorkStateGetResponseV1Schema.parse(await response);
+                            expect(readSessionWorkStatePrimaryGoalV1(reply.workState)).toMatchObject({
+                                title: objective, status: 'active',
+                            });
+                            expect(pendingSdkGoalResults).toHaveLength(1);
+                            await pendingSdkGoalResults.shift()!();
+                            return;
+                        }
+                    }
+                    if (scenario.endsWith('compound-goal')) {
+                        const duringTurn = scenario.startsWith('sdk-inflight-');
+                        if (duringTurn) {
+                            await created.operations.sendTurnPrompt('The first person turn is still streaming', {
+                                localId: 'compound-first-input', turnId: 'compound-first-turn', userMessageSeq: 1,
+                            });
+                            await vi.waitFor(() => expect(pendingSdkPersonResults).toHaveLength(1));
+                        }
+                        const objective = 'Keep the native objective';
+                        const conditions = [{ id: 'scope', name: 'Scope', kind: 'qualitative', words: 'Inspect the result',
+                            mustStay: false, proof: 'self' }] as const;
+                        const expectedGoal = { title: objective, conditions, status: 'active' };
+                        const storedGoal = () => SessionWorkStateGetResponseV1Schema.parse({
+                            workState: session.getMetadataSnapshot()?.sessionWorkStateV1 ?? null,
+                        }).workState;
+                        let previous = session.getMetadataSnapshot()?.sessionWorkStateV1;
+                        const compoundWrites: unknown[] = [];
+                        session.on('metadata-updated', () => {
+                            const next = session.getMetadataSnapshot()?.sessionWorkStateV1;
+                            if (next !== previous) {
+                                previous = next;
+                                const goal = storedGoal()?.items.find(item => item.kind === 'goal');
+                                if (goal?.conditions) compoundWrites.push(goal);
+                            }
+                        });
+                        const response = session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS,
+                            { objective, conditions }, { verifiedPeerAuthority: 'present_user' });
+                        const accepted = duringTurn ? await response : undefined;
+                        if (conflictingCompoundEdit) {
+                            expect(accepted).toMatchObject({ appliesAfterTurn: true });
+                            const winningConditions = [{ ...conditions[0], words: 'Inspect the winning result' }];
+                            await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS,
+                                { conditions: winningConditions }, { verifiedPeerAuthority: 'present_user' }))
+                                .resolves.toMatchObject({ workState: { items: [{ conditions: winningConditions }] } });
+                            await pendingSdkPersonResults.shift()!();
+                            await vi.waitFor(() => expect(pendingSdkGoalResults).toHaveLength(1));
+                            await pendingSdkGoalResults.shift()!();
+                            await vi.waitFor(() => expect(lateGoalFailures).toHaveBeenCalledWith(
+                                expect.stringContaining('goal_revision_conflict')));
+                            expect(storedGoal()?.items).toMatchObject([{ title: 'Previous native objective',
+                                conditions: winningConditions }]);
+                            return;
+                        }
+                        if (duringTurn) {
+                            expect(storedGoal()).toBeNull();
+                            await pendingSdkPersonResults.shift()!();
+                        }
+                        await vi.waitFor(() => expect(storedGoal()?.items).toMatchObject([expectedGoal]));
+                        // A reply may be produced while Claude is still working on the Goal.
+                        if (duringTurn) expect(accepted).toMatchObject({ workState: null, appliesAfterTurn: true });
+                        else await expect(response).resolves.toMatchObject({ workState: { items: [expectedGoal] } });
+                        await vi.waitFor(() => expect(pendingSdkGoalResults).toHaveLength(1));
+                        await pendingSdkGoalResults.shift()!();
+                        await vi.waitFor(() => expect(claudeEvents).toContainEqual(expect.objectContaining({
+                            kind: 'transcript-message-committed', text: 'Native Goal Set completed',
+                        })));
+                        expect(compoundWrites).toMatchObject([expectedGoal]);
+                        expect(sdkUserPrompts.filter(record => isProtocolJsonObject(record) && isProtocolJsonObject(record.message)
+                            && record.message.content === `/goal ${objective}`)).toHaveLength(1);
+                        expect(lateGoalFailures).not.toHaveBeenCalled();
+                        return;
                     }
                     if (scenario.startsWith('sdk-inflight-')) {
                         await created.operations.sendTurnPrompt('The first person turn is still streaming', {

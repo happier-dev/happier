@@ -1,5 +1,9 @@
 import { z } from 'zod/mini';
 
+import { refuseDeferredNativeGoal } from '@/session/goalControls/deferredNativeGoal';
+
+import { SessionGoalConditionMutationV1Schema, SessionGoalExpectedRevisionV1Schema, SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { readSessionModesMetadata, SessionOwnerModeCatalogV2Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { applySessionRuntimeModes } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import { applySessionControlsMetadata } from '@/agent/runtime/controls/publishSessionControlsMetadataBestEffort';
@@ -10,6 +14,7 @@ import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/pr
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { SessionStateAcpConfigOptionValueSchema } from '@happier-dev/protocol/sessions/state/valueSchemas/acpConfigOption';
 import {
+  SessionGoalApplicationFailureV1Schema,
   SessionWorkStateItemKindV1Schema,
   SessionWorkStateItemV1Schema,
   SessionWorkStateTruncationV1Schema,
@@ -78,7 +83,24 @@ import {
 } from '@happier-dev/protocol/sessions/work/sessionActivityHeadlineBundleV1';
 
 const runtime = SessionOwnerMetadataV1Schema.shape.runtime._zod.def.innerType.shape;
+export const SessionGoalConditionsWriteResultSchema = z.union([
+  asHostProtocolZod(SessionWorkStateGetResponseV1Schema),
+  z.strictObject({ ok: z.literal(false), errorCode: z.enum([SESSION_GOAL_REVISION_CONFLICT, 'goal_objective_required', 'invalid_parameters']) }),
+]);
+export type SessionGoalConditionsWriteResult = z.infer<typeof SessionGoalConditionsWriteResultSchema>;
+
 export const SessionOwnerRuntimeFactsSchema = z.strictObject({
+  goalConditions: z.optional(z.union([
+    z.strictObject({
+      completeByPerson: z.literal(true),
+      expectedRevision: asHostProtocolZod(SessionGoalExpectedRevisionV1Schema),
+    }),
+    z.strictObject({
+      conditions: asHostProtocolZod(SessionGoalConditionMutationV1Schema.shape.conditions),
+      conditionChangeReason: asHostProtocolZod(SessionGoalConditionMutationV1Schema.shape.conditionChangeReason),
+      expectedRevision: z.optional(asHostProtocolZod(SessionGoalExpectedRevisionV1Schema)),
+    }),
+  ])),
   /** The same facts an owner-capable runner writes through applyActiveModelFacts. */
   activeModel: z.optional(z.strictObject({
     modelId: z.string().check(z.minLength(1)),
@@ -109,6 +131,7 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   workState: z.optional(z.strictObject({
     sourceKey: z.string().check(z.minLength(1)),
     sourceFamily: z.string().check(z.minLength(1)),
+    goalControl: z.optional(z.enum(['set', 'clear'])),
     itemKinds: z.readonly(z.array(asHostProtocolZod(SessionWorkStateItemKindV1Schema)).check(z.minLength(1))),
     agentId: z.string().check(z.minLength(1)),
     observedAtMs: z.number().check(z.int(), z.nonnegative()),
@@ -116,6 +139,14 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
     primaryItemId: z.nullable(z.string().check(z.minLength(1))),
     truncation: z.optional(asHostProtocolZod(SessionWorkStateTruncationV1Schema)),
     transcriptSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
+  })),
+  /** A refused attempt to apply the persisted native Goal, keyed to its saved revision. */
+  deferredGoalRefusal: z.optional(z.strictObject({
+    goalId: asHostProtocolZod(SessionWorkStateItemV1Schema.shape.id),
+    revision: asHostProtocolZod(SessionWorkStateItemV1Schema.shape.revision),
+    errorCode: asHostProtocolZod(SessionGoalApplicationFailureV1Schema.shape.errorCode),
+    goalControlFailure: asHostProtocolZod(SessionGoalApplicationFailureV1Schema.shape.goalControlFailure),
+    updatedAt: z.number().check(z.int(), z.nonnegative()),
   })),
   /** The wait this runner's limit started, or the new turn that ends one; the daemon keeps the wait. */
   usageLimitRecovery: z.optional(z.discriminatedUnion('kind', [
@@ -204,8 +235,10 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
 /** The work state is the merge input itself, so a runner hands over its readonly publication unchanged. */
 export type SessionOwnerRuntimeFacts = Omit<z.infer<typeof SessionOwnerRuntimeFactsSchema>, 'workState'>
   & Readonly<{ workState?: SessionWorkStateSourcePublication | undefined }>;
-/** What the daemon reports back: only whether a model intent was accepted, and its order. */
-export type SessionOwnerRuntimeFactsReceipt = Readonly<{ modelIntent?: Readonly<{ accepted: boolean; updatedAt: number | null }> }>;
+export type SessionOwnerRuntimeFactsReceipt = Readonly<{
+  modelIntent?: Readonly<{ accepted: boolean; updatedAt: number | null }>;
+  goalConditions?: SessionGoalConditionsWriteResult;
+}>;
 export type PublishSessionOwnerRuntimeFacts = (facts: SessionOwnerRuntimeFacts) => Promise<SessionOwnerRuntimeFactsReceipt | void>;
 
 type ModelMutationScope = NonNullable<Parameters<typeof createModelIntentMetadataCasCandidate>[0]['ownerScope']>;
@@ -395,6 +428,7 @@ export function applySessionOwnerRuntimeFacts(
   if (sessionConfigOptionsV1) next = applySessionControlsMetadata(next, { sessionConfigOptionsState: sessionConfigOptionsV1 });
   if (facts.nativeModes) next = applySessionRuntimeModes(next, facts.nativeModes.agentId, facts.nativeModes);
   if (facts.workState) next = applySessionWorkStateSourcePublication(next, facts.workState);
+  if (facts.deferredGoalRefusal) next = refuseDeferredNativeGoal(next, facts.deferredGoalRefusal);
   if (facts.usageLimitRecovery) next = applyUsageLimitRecoveryFact(next, facts.usageLimitRecovery, publishedTurn);
   if (facts.rollbackRanges) next = appendSessionRollbackRanges(next, facts.rollbackRanges.ranges);
   if (facts.activityHeadline || facts.runHelperActivity) {

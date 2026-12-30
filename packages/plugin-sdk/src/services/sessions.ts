@@ -568,7 +568,15 @@ export type WorkStateTruncation =
     | Readonly<{ reason: 'itemLimit'; omittedCount: number }>
     | Readonly<{ reason: 'providerLimit' | 'byteLimit'; omittedCount?: number }>;
 export interface WorkStatePublisher {
-    publish(request: { sourceSequence: number; observedAtMs: number; items: readonly WorkStateItem[]; primaryLocalId?: string | null; truncation?: WorkStateTruncation }, options?: { signal?: AbortSignal }): Promise<
+    publish(request: {
+        sourceSequence: number;
+        observedAtMs: number;
+        items: readonly WorkStateItem[];
+        primaryLocalId?: string | null;
+        truncation?: WorkStateTruncation;
+        /** Provider-confirmed Goal control, distinct from an ordinary snapshot or replay. */
+        goalControl?: 'set' | 'clear';
+    }, options?: { signal?: AbortSignal }): Promise<
         | { status: 'applied' | 'unchanged'; revision: string; sourceSequence: number }
         | { status: 'ignoredStale'; revision: string; currentSourceSequence: number }
         | { status: 'conflict' | 'unavailable'; diagnostic: PluginDiagnosticData }

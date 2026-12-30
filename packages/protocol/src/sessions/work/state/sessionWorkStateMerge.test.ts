@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import { mergeSessionWorkStateMetadataV1, mergeSessionWorkStateV1 } from './sessionWorkStateMerge.js';
+import { readSessionWorkStateV1FromMetadata } from './sessionWorkStateV1.js';
+
+import {
+  completeSessionGoalByPersonV1,
+  mergeSessionWorkStateMetadataV1,
+  mergeSessionWorkStateV1,
+  rebaseSessionWorkStateGoalConditionsV1,
+  withCheckedCondition,
+  writeSessionGoalCheckAnswersV1,
+  writeSessionGoalConditionFieldsV1,
+} from './sessionWorkStateMerge.js';
 
 function readItems(value: unknown): readonly unknown[] {
   if (!value || typeof value !== 'object' || !('items' in value)) {
@@ -196,5 +206,331 @@ describe('mergeSessionWorkStateMetadataV1', () => {
     expect(mergeSessionWorkStateV1({ existing, nextOwned: { ...nextOwned, truncated: other, sourceTruncations: { goals: other } } }).truncated)
       .toEqual(other);
     expect(mergeSessionWorkStateV1({ existing, nextOwned }).truncated).toEqual(existing.truncated);
+  });
+});
+
+describe('Happier Goal conditions on native Goals', () => {
+  const condition = {
+    id: 'check',
+    name: 'Restore service',
+    kind: 'qualitative',
+    words: 'The service returns a successful response.',
+    mustStay: false,
+    proof: 'self',
+  } as const;
+  const goal = {
+    id: 'goal:codex:main',
+    kind: 'goal',
+    origin: 'vendor',
+    status: 'active',
+    title: 'Restore service',
+    updatedAt: 1,
+  } as const;
+  const snapshot = { v: 1, backendId: 'codex', updatedAt: 1 } as const;
+
+  it('keeps Happier conditions when a native writer pauses or changes the sentence', () => {
+    const saved = mergeSessionWorkStateV1({
+      existing: undefined,
+      nextOwned: { ...snapshot, items: [{ ...goal, conditions: [condition] }] },
+    });
+    const paused = mergeSessionWorkStateV1({
+      existing: saved,
+      nextOwned: { ...snapshot, items: [{ ...goal, status: 'paused', updatedAt: 2 }] },
+    });
+    const edited = mergeSessionWorkStateV1({
+      existing: paused,
+      nextOwned: { ...snapshot, items: [{ ...goal, title: 'Restore both services', updatedAt: 3 }] },
+    });
+    expect(paused.items[0]).toMatchObject({ conditions: [condition], revision: saved.items[0]?.revision });
+    expect(edited.items[0]?.conditions).toEqual([condition]);
+    expect(edited.items[0]?.revision).not.toEqual(saved.items[0]?.revision);
+    const cleared = mergeSessionWorkStateV1({
+      existing: edited,
+      nextOwned: { ...snapshot, items: [] },
+      ownedItemIds: [goal.id],
+    });
+    expect(cleared.items).toEqual([]);
+  });
+
+  it('accepts a conditionless native completion of a new sentence and reopens it on a rebase', () => {
+    const initial = mergeSessionWorkStateMetadataV1({
+      metadata: {},
+      nextOwned: { ...snapshot, items: [{ ...goal, status: 'complete', completedAt: 1 }] },
+    });
+    const native = mergeSessionWorkStateMetadataV1({
+      metadata: initial,
+      nextOwned: { ...snapshot, updatedAt: 2, items: [
+        { ...goal, title: 'Restore both services', status: 'complete', completedAt: 2, updatedAt: 2 },
+      ] },
+    });
+    const changed = native.sessionWorkStateV1.items[0];
+    expect(changed).toMatchObject({ title: 'Restore both services', status: 'complete', completedAt: 2 });
+    expect(changed?.revision).not.toBe(initial.sessionWorkStateV1.items[0]?.revision);
+    const candidate = readSessionWorkStateV1FromMetadata(native);
+    if (!candidate) throw new Error('Native publication was not merged');
+    const rebased = rebaseSessionWorkStateGoalConditionsV1(candidate, readSessionWorkStateV1FromMetadata(initial));
+    expect(rebased.items[0]).toMatchObject({ title: 'Restore both services', status: 'active' });
+    expect(rebased.items[0]).not.toHaveProperty('completedAt');
+    const resumed = mergeSessionWorkStateMetadataV1({
+      metadata: native,
+      nextOwned: { ...snapshot, updatedAt: 3, items: [{ ...goal, title: 'Restore both services', updatedAt: 3 }] },
+    });
+    expect(resumed.sessionWorkStateV1.items[0]).toMatchObject({ status: 'active' });
+  });
+
+  it.each([{ conditions: [] }, { conditions: [condition] }])(
+    'reopens a completed managed Goal when its sentence changes with conditions $conditions',
+    ({ conditions }) => {
+      const managed = { ...goal, origin: 'happier', conditions } as const;
+      const initial = mergeSessionWorkStateMetadataV1({ metadata: {}, nextOwned: { ...snapshot, items: [managed] } });
+      const manual = completeSessionGoalByPersonV1(initial, initial.sessionWorkStateV1.items[0]?.revision ?? null, 2);
+      if (!manual.ok || !manual.workState) throw new Error('Manual Goal completion failed');
+      const completed = manual.workState.items[0]!;
+      const changed = mergeSessionWorkStateMetadataV1({
+        metadata: manual.metadata,
+        nextOwned: { ...snapshot, updatedAt: 3, items: [{ ...completed, title: 'Restore both services', updatedAt: 3 }] },
+      }).sessionWorkStateV1.items[0];
+      expect(changed).toMatchObject({ title: 'Restore both services', status: 'active', conditions });
+      expect(changed).not.toHaveProperty('completedAt');
+      expect(changed?.revision).not.toBe(completed.revision);
+    },
+  );
+
+  it('holds an unattended managed completion rebased onto newly saved conditions', () => {
+    const managed = { ...goal, origin: 'happier' } as const;
+    const initial = mergeSessionWorkStateMetadataV1({ metadata: {}, nextOwned: { ...snapshot, items: [managed] } });
+    const candidate = mergeSessionWorkStateV1({ existing: initial.sessionWorkStateV1,
+      nextOwned: { ...snapshot, updatedAt: 2, items: [{ ...managed, status: 'complete', completedAt: 2, updatedAt: 2 }] },
+    });
+    expect(candidate.items[0]).toMatchObject({ status: 'complete' });
+    const edited = writeSessionGoalConditionFieldsV1(initial, { conditions: [condition] }, 3);
+    if (!edited.ok) throw new Error('Goal scope edit failed');
+    const replayed = rebaseSessionWorkStateGoalConditionsV1(candidate, edited.workState);
+    expect(replayed.items[0]).toMatchObject({ status: 'active', conditions: [condition], revision: edited.workState?.items[0]?.revision });
+    expect(replayed.items[0]).not.toHaveProperty('completedAt');
+    expect(replayed.items[0]).not.toHaveProperty('providerStatus');
+  });
+
+  it('holds a provider claim open until current evidence settles the Goal', () => {
+    const initial = mergeSessionWorkStateMetadataV1({
+      metadata: {}, nextOwned: { ...snapshot, items: [{ ...goal, conditions: [condition], status: 'paused' }] },
+    });
+    const providerComplete = { ...goal, updatedAt: 2, status: 'complete', completedAt: 2 } as const;
+    const claimed = mergeSessionWorkStateMetadataV1({
+      metadata: initial, nextOwned: { ...snapshot, updatedAt: 2, items: [providerComplete] },
+    });
+    const item = claimed.sessionWorkStateV1.items[0]!;
+    expect(item).toMatchObject({ status: 'paused', providerStatus: 'complete' });
+    expect(item).not.toHaveProperty('completedAt');
+    const revision = item.revision;
+    if (typeof revision !== 'string') throw new Error('Goal without a revision');
+    const answer = withCheckedCondition({ conditionId: condition.id, revision,
+      invocation: { runId: 'run', invocationRecordId: 'check', invocationAttempt: '0' }, verdict: 'met' }, condition);
+    const batch = { goalId: goal.id, revision, answers: [answer] };
+    const resumed = mergeSessionWorkStateMetadataV1({
+      metadata: claimed, nextOwned: { ...snapshot, updatedAt: 3, items: [{ ...goal, updatedAt: 3 }] },
+    });
+    expect(resumed.sessionWorkStateV1.items[0]).toMatchObject({ status: 'active' });
+    expect(resumed.sessionWorkStateV1.items[0]).not.toHaveProperty('providerStatus');
+    const checkedAfterResume = writeSessionGoalCheckAnswersV1(resumed, batch, 4);
+    expect(checkedAfterResume.ok && checkedAfterResume.workState?.items[0]?.status).toBe('active');
+
+    const cancelled = mergeSessionWorkStateMetadataV1({
+      metadata: claimed,
+      nextOwned: { ...snapshot, updatedAt: 3, items: [{ ...goal, status: 'cancelled', completedAt: 3, updatedAt: 3 }] },
+    });
+    expect(cancelled.sessionWorkStateV1.items[0]).toMatchObject({ status: 'cancelled', completedAt: 3 });
+    expect(cancelled.sessionWorkStateV1.items[0]).not.toHaveProperty('providerStatus');
+
+    const edited = writeSessionGoalConditionFieldsV1(claimed, {
+      conditions: [{ ...condition, words: 'The service recovers from timeout.' }],
+    }, 3);
+    expect(edited.ok && edited.workState?.items[0]).not.toHaveProperty('providerStatus');
+    if (!edited.ok) throw new Error('Goal scope edit failed');
+    const replayed = rebaseSessionWorkStateGoalConditionsV1(claimed.sessionWorkStateV1, edited.workState);
+    expect(replayed.items[0]).toMatchObject({ status: 'paused', revision: edited.workState?.items[0]?.revision });
+    expect(replayed.items[0]).not.toHaveProperty('providerStatus');
+
+    const checked = writeSessionGoalCheckAnswersV1(claimed, batch, 4);
+    expect(checked.ok && checked.workState?.items[0]).toMatchObject({
+      status: 'complete', providerStatus: 'complete', completedAt: 4,
+    });
+    if (!checked.ok) throw new Error('Goal check failed');
+    const refreshed = mergeSessionWorkStateMetadataV1({
+      metadata: checked.metadata,
+      nextOwned: { ...snapshot, updatedAt: 5, items: [{ ...goal, status: 'complete', updatedAt: 5 }] },
+    });
+    expect(refreshed.sessionWorkStateV1.items[0]).toMatchObject({
+      status: 'complete', providerStatus: 'complete', completedAt: 4,
+    });
+
+    const resumedAfterCompletion = mergeSessionWorkStateMetadataV1({
+      metadata: refreshed,
+      nextOwned: { ...snapshot, updatedAt: 6, items: [{ ...goal, updatedAt: 6 }] },
+    });
+    expect(resumedAfterCompletion.sessionWorkStateV1.items[0]).toMatchObject({ status: 'active' });
+    expect(resumedAfterCompletion.sessionWorkStateV1.items[0]).not.toHaveProperty('providerStatus');
+  });
+
+  it.each(['before', 'after'] as const)(
+    'keeps a person’s Finish when met evidence arrives %s their Finish and the provider resumes',
+    (checkOrder) => {
+      const active = { ...goal, createdAt: 1, conditions: [condition] };
+      const initial = mergeSessionWorkStateMetadataV1({ metadata: {}, nextOwned: { ...snapshot, items: [active] } });
+      const revision = initial.sessionWorkStateV1.items[0]?.revision;
+      if (!revision) throw new Error('Goal without a revision');
+      const answer = withCheckedCondition({ conditionId: condition.id, revision,
+        invocation: { runId: 'run', invocationRecordId: 'check', invocationAttempt: '0' }, verdict: 'met' }, condition);
+      const batch = { goalId: goal.id, revision, answers: [answer] };
+
+      // In the second order the person finishes over a provider claim held open by the condition.
+      const prerequisite = checkOrder === 'before'
+        ? writeSessionGoalCheckAnswersV1(initial, batch, 2)
+        : { ok: true as const, metadata: mergeSessionWorkStateMetadataV1({
+          metadata: initial,
+          nextOwned: { ...snapshot, updatedAt: 2, items: [{ ...active, status: 'complete', updatedAt: 2 }] },
+        }) };
+      if (!prerequisite.ok) throw new Error('Goal setup did not save');
+      const manual = completeSessionGoalByPersonV1(prerequisite.metadata, revision, 3);
+      if (!manual.ok) throw new Error('Manual Goal completion failed');
+      const checked = checkOrder === 'before'
+        ? manual
+        : writeSessionGoalCheckAnswersV1(manual.metadata, batch, 4);
+      if (!checked.ok) throw new Error('Goal check failed');
+      const refresh = (metadata: Record<string, unknown>, status: 'active' | 'complete', updatedAt: number) =>
+        mergeSessionWorkStateMetadataV1({
+          metadata,
+          nextOwned: { ...snapshot, updatedAt, items: [{ ...active, status, updatedAt }] },
+        });
+      const refreshed = refresh(checked.metadata, 'active', 5);
+      const completedThenResumed = refresh(refresh(refreshed, 'complete', 6), 'active', 7);
+      for (const result of [refreshed, completedThenResumed]) {
+        expect(result.sessionWorkStateV1.items[0]).toMatchObject({
+          status: 'complete', completedAt: 3, revision, conditionAnswers: [answer],
+        });
+      }
+    },
+  );
+
+  it('keeps a person’s standing through a usage refresh and reopens when native starts a new Goal', () => {
+    const active = { ...goal, createdAt: 1, conditions: [condition] };
+    const initial = mergeSessionWorkStateMetadataV1({ metadata: {}, nextOwned: { ...snapshot, items: [active] } });
+    const manual = completeSessionGoalByPersonV1(initial, initial.sessionWorkStateV1.items[0]?.revision ?? null, 2);
+    if (!manual.ok) throw new Error('Manual Goal completion failed');
+    const refreshed = mergeSessionWorkStateMetadataV1({ metadata: manual.metadata,
+      nextOwned: { ...snapshot, updatedAt: 3, items: [{ ...goal, createdAt: 1, updatedAt: 3, tokensUsed: 20 }] },
+    });
+    expect(refreshed.sessionWorkStateV1.items[0]).toMatchObject({ status: 'complete', completedAt: 2, tokensUsed: 20 });
+    const replayed = rebaseSessionWorkStateGoalConditionsV1(refreshed.sessionWorkStateV1, manual.workState);
+    expect(replayed.items[0]).toMatchObject({ status: 'complete', completedAt: 2, tokensUsed: 20 });
+    expect(replayed.items[0]).not.toHaveProperty('providerStatus');
+
+    const reopened = mergeSessionWorkStateMetadataV1({ metadata: refreshed,
+      nextOwned: { ...snapshot, updatedAt: 4, items: [{ ...goal, createdAt: 4, updatedAt: 4 }] },
+    });
+    expect(reopened.sessionWorkStateV1.items[0]).toMatchObject({ status: 'active', createdAt: 4, conditions: [condition] });
+    expect(reopened.sessionWorkStateV1.items[0]).not.toHaveProperty('completedAt');
+    expect(reopened.sessionWorkStateV1.items[0]).not.toHaveProperty('providerStatus');
+  });
+
+  it('advances the revision once for an edited condition and keeps it on an identical retry', () => {
+    const initial = mergeSessionWorkStateV1({
+      existing: undefined,
+      nextOwned: { ...snapshot, items: [{ ...goal, conditions: [condition] }] },
+    });
+    const nextOwned = {
+      ...snapshot,
+      items: [{ ...goal, conditions: [{ ...condition, words: 'Both services return successful responses.' }] }],
+    };
+    const edited = mergeSessionWorkStateV1({ existing: initial, nextOwned });
+    const retried = mergeSessionWorkStateV1({ existing: edited, nextOwned });
+    expect(edited.items[0]?.revision).not.toEqual(initial.items[0]?.revision);
+    expect(retried).toEqual(edited);
+  });
+
+  it('archives all superseded answers and the removed unchecked condition with the supplied reason', () => {
+    const other = { id: 'latency', name: 'Latency', kind: 'measure', measure: 'responseDuration', subject: 'Primary service',
+      target: '30', comparator: 'lte', unit: 'seconds', precision: 0, proof: 'self', mustStay: false } as const;
+    const unchecked = { ...condition, id: 'replica', name: 'Restore the replica', words: 'The replica accepts writes.' };
+    const initial = mergeSessionWorkStateMetadataV1({
+      metadata: {}, nextOwned: { ...snapshot, items: [{ ...goal, conditions: [condition, other, unchecked] }] },
+    });
+    const revision = initial.sessionWorkStateV1.items[0]?.revision;
+    if (typeof revision !== 'string') throw new Error('Goal without a revision');
+    const invocation = { runId: 'run-1', invocationRecordId: 'invoke-1', invocationAttempt: '1' };
+    const savedAnswer = withCheckedCondition({ conditionId: condition.id, revision, invocation, verdict: 'met' }, condition);
+    const savedOtherAnswer = withCheckedCondition({ conditionId: other.id, revision, invocation, verdict: 'not_met',
+      value: { value: 34, unit: 'seconds', period: { from: 1, to: 2 } } }, other);
+    const batch = { goalId: goal.id, revision, answers: [savedAnswer, savedOtherAnswer] };
+    const both = writeSessionGoalCheckAnswersV1(initial, batch, 3);
+    if (!both.ok) throw new Error(both.errorCode);
+    expect(both.workState?.items[0]?.conditionAnswers).toEqual([savedAnswer, savedOtherAnswer]);
+    expect(writeSessionGoalCheckAnswersV1(both.metadata, batch, 4)).toEqual(both);
+    const edit = writeSessionGoalConditionFieldsV1(both.metadata, {
+      conditions: [{ ...condition, words: 'Both services return successful responses.' }, other],
+      conditionChangeReason: 'Include the second service.',
+    }, 5);
+    if (!edit.ok) throw new Error(edit.errorCode);
+    expect(edit.workState?.items[0]).toMatchObject({
+      conditionHistory: [
+        { answer: savedAnswer, changedAt: 5, reason: 'Include the second service.' },
+        { answer: savedOtherAnswer, changedAt: 5, reason: 'Include the second service.' },
+        { conditionId: unchecked.id, condition: { kind: 'qualitative', name: unchecked.name, words: unchecked.words },
+          changedAt: 5, reason: 'Include the second service.' },
+      ],
+    });
+    expect(edit.workState?.items[0]?.conditionAnswers ?? []).toEqual([]);
+    expect(edit.workState?.items[0]?.revision).not.toEqual(revision);
+    const replay = writeSessionGoalCheckAnswersV1(edit.metadata, batch, 6);
+    if (!replay.ok) throw new Error(replay.errorCode);
+    expect(replay.current).toBe(false);
+    expect(replay.metadata).toBe(edit.metadata);
+  });
+
+  it.each(['sentence', 'condition list'] as const)('keeps the previous answer through a change to the %s and a new check', change => {
+    const initial = mergeSessionWorkStateMetadataV1({
+      metadata: {}, nextOwned: { ...snapshot, items: [{ ...goal, conditions: [condition] }] },
+    });
+    const revision = initial.sessionWorkStateV1.items[0]?.revision;
+    if (typeof revision !== 'string') throw new Error('Goal without a revision');
+    const invocation = { runId: 'run-1', invocationRecordId: 'invoke-1', invocationAttempt: '1' };
+    const answer = withCheckedCondition({ conditionId: condition.id, revision, invocation, verdict: 'met' }, condition);
+    const batch = { goalId: goal.id, revision, answers: [answer] };
+    const answered = writeSessionGoalCheckAnswersV1(initial, batch, 2);
+    if (!answered.ok) throw new Error(answered.errorCode);
+    const editedItem = change === 'sentence'
+      ? { ...goal, title: 'Restore both services', updatedAt: 3 }
+      : { ...goal, conditions: [condition, { ...condition, id: 'replica', name: 'Restore the replica' }], updatedAt: 3 };
+    const edited = mergeSessionWorkStateMetadataV1({
+      metadata: answered.metadata, nextOwned: { ...snapshot, updatedAt: 3, items: [editedItem] },
+    });
+    const nextRevision = edited.sessionWorkStateV1.items[0]?.revision;
+    if (typeof nextRevision !== 'string') throw new Error('Goal without a revision');
+    expect(nextRevision).not.toEqual(revision);
+    const nextAnswer = { ...answer, revision: nextRevision, verdict: 'not_met' as const,
+      invocation: { ...invocation, invocationAttempt: '2' } };
+    const rechecked = writeSessionGoalCheckAnswersV1(edited, { goalId: goal.id, revision: nextRevision, answers: [nextAnswer] }, 4);
+    if (!rechecked.ok) throw new Error(rechecked.errorCode);
+    expect(rechecked.workState?.items[0]?.conditionAnswers).toEqual([nextAnswer]);
+    expect(rechecked.workState?.items[0]?.conditionHistory).toEqual([{ answer, changedAt: 3 }]);
+  });
+
+  it('does not republish a replayed invocation whose answer is still in the older current array', () => {
+    const initial = mergeSessionWorkStateMetadataV1({
+      metadata: {}, nextOwned: { ...snapshot, items: [{ ...goal, conditions: [condition] }] },
+    });
+    const revision = initial.sessionWorkStateV1.items[0]?.revision;
+    if (typeof revision !== 'string') throw new Error('Goal without a revision');
+    const invocation = { runId: 'run-1', invocationRecordId: 'invoke-1', invocationAttempt: '1' };
+    const answer = withCheckedCondition({ conditionId: condition.id, revision, invocation, verdict: 'met' }, condition);
+    const batch = { goalId: goal.id, revision, answers: [answer] };
+    // A previous writer could advance the sentence revision while leaving this received answer in the current array.
+    const retained = { sessionWorkStateV1: { ...snapshot, items: [{
+      ...goal, title: 'Restore both services', revision: 'new-revision', conditions: [condition], conditionAnswers: [answer],
+    }] } };
+    const replay = writeSessionGoalCheckAnswersV1(retained, batch, 3);
+    if (!replay.ok) throw new Error(replay.errorCode);
+    expect(replay.current).toBe(false);
+    expect(replay.metadata).toBe(retained);
   });
 });

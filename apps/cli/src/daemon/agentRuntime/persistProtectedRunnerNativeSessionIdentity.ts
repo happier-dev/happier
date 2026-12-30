@@ -4,6 +4,7 @@ import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadat
 import type { ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
 import { applySessionProviderBindingMetadataV1, type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { completeSessionGoalByPersonV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { getAgentNativeSessionLogPathMetadataKey, readProviderSessionIdSessionState, writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
@@ -96,6 +97,8 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
     // metadata either, so its binding and runtime facts have nowhere to go and the Session proceeds.
     const isOwner = readSessionAccessProjectionRoleV1(rawSession) === 'owner';
     if (!isOwner && !identity) return opened ? { identityPersisted: false } : true;
+    let goalConditions: SessionOwnerRuntimeFactsReceipt['goalConditions'];
+    const now = Date.now();
     const modelIntent = publication.kind === 'runtimeFacts' && publication.facts.modelIntent
       ? createSessionModelIntentCandidate(publication.facts.modelIntent, {
         serverId: bootstrap.attribution.serverId, accountId: bootstrap.attribution.accountId, sessionId: input.sessionId,
@@ -119,6 +122,14 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
           });
         }
         if (publication.kind === 'runtimeFacts') {
+          if (publication.facts.goalConditions) {
+            const goal = publication.facts.goalConditions;
+            const result = 'completeByPerson' in goal
+                ? completeSessionGoalByPersonV1(metadata, goal.expectedRevision, now)
+                : writeSessionGoalConditionFieldsV1(metadata, goal, now);
+            goalConditions = result.ok ? { workState: result.workState } : result;
+            return result.ok && result.metadata !== metadata ? { ...metadata, ...result.metadata } : metadata;
+          }
           const { activeModel } = publication.facts;
           const model = activeModel?.sessionBindingMetadata?.model;
           const withModel = activeModel ? applyActiveModelFacts(metadata, {
@@ -155,6 +166,7 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
         });
       },
     });
+    if (goalConditions) return { goalConditions };
     if (modelIntent) {
       const { accepted, updatedAt } = modelIntent.readState();
       return { modelIntent: { accepted, updatedAt } };

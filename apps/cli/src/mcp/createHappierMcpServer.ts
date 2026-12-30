@@ -635,11 +635,12 @@ function createHappierMcpToolRuntime(
           publishSessionMessageReply: (input, options) => client.publishSessionMessageReply!(input, options),
         },
       } : {}),
-      invokeBoundSessionRpc: async (method, input, signal, origin) => await sessionScopedRpc(
+      invokeBoundSessionRpc: async (method, input, signal, origin, authorityCeiling) => await sessionScopedRpc(
         method,
         input,
-        signal || origin ? {
+        signal || origin || authorityCeiling ? {
           ...(signal ? { signal } : {}),
+          ...(authorityCeiling ? { verifiedPeerAuthority: authorityCeiling } : {}),
           ...(origin ? { rpcContext: { callerAuthority: 'account_automation' as const, sessionActionOrigin: origin } } : {}),
         } : undefined,
       ),

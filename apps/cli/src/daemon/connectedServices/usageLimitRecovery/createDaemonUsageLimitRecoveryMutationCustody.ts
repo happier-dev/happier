@@ -15,6 +15,8 @@ import { resolveSessionTransportContext } from '@/session/services/resolveSessio
 import { sealSessionMessageContent, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { hasEffectiveSessionGoalChange } from '@/session/goalControls/commitGoalFollowOccurrence';
+import { fingerprintGoalConditionFields } from '@/agent/runtime/registry/pluginMetadataDurability';
+import { rebaseSessionWorkStateGoalConditionsV1, settleSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { logger } from '@/ui/logger';
 import { persistUsageLimitRecoveryFieldDurably } from '@/session/usageLimitRecoveryControls/persistUsageLimitRecoveryFieldDurably';
 import {
@@ -22,6 +24,7 @@ import {
   type DaemonSessionStopHoldMutation,
   type DaemonUsageLimitRecoveryFieldMutation,
   type DaemonWorkStateFieldMutation,
+  type DaemonWorkStateWriteResult,
 } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
@@ -52,7 +55,7 @@ export type DaemonSessionMutationCustody = Readonly<{
     mutation: DaemonWorkStateFieldMutation;
     rawSession: RawSessionRecord;
     signal?: AbortSignal;
-  }>): Promise<void>;
+  }>): Promise<DaemonWorkStateWriteResult | void>;
   stageTranscriptEvent(input: Readonly<{
     sessionId: string;
     eventId: string;
@@ -173,6 +176,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
           : null;
         if (transport && (!transport.ok || transport.mode !== 'e2ee')) throw new AccountEncryptionMaterialUnavailableError();
         let previous: Record<string, unknown> | undefined;
+        const goalEdit: { result?: DaemonWorkStateWriteResult } = {};
         const committed = await updateSessionMetadataWithRetry({
           token: params.credentials.token,
           credentials: params.credentials,
@@ -183,10 +187,21 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
             // A CAS retry can observe a concurrent writer's effective Goal.
             // Only the final successful updater describes this transition.
             previous = metadata;
-            return writeSessionWorkStateV1ToMetadata(
-              metadata,
-              mutation.op.kind === 'clear' ? null : SessionStateWorkStateValueSchema.parse(mutation.op.value),
-            );
+            if (mutation.op.kind === 'clear') return writeSessionWorkStateV1ToMetadata(metadata, null);
+            const candidate = SessionStateWorkStateValueSchema.parse(mutation.op.value);
+            if (mutation.op.goalEdit) {
+              const settled = settleSessionGoalEditV1(metadata, mutation.op.goalEdit,
+                (current, edit) => rebaseSessionWorkStateGoalConditionsV1(candidate, current, { edit }));
+              goalEdit.result = settled.result;
+              return settled.metadata;
+            }
+            const current = readSessionWorkStateV1FromMetadata(metadata);
+            // The producer's condition snapshot is valid only while its base still matches.
+            // Retained journals without a base can publish native facts onto the current Goal.
+            const next = mutation.op.previousFingerprint === fingerprintGoalConditionFields(current)
+              ? candidate
+              : rebaseSessionWorkStateGoalConditionsV1(candidate, current);
+            return writeSessionWorkStateV1ToMetadata(metadata, next);
           },
         });
         if (previous && hasEffectiveSessionGoalChange(
@@ -207,7 +222,10 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
             logger.debug('[Session Follow] Committed daemon Goal notice append unavailable', error);
           });
         }
-        return true;
+        if (!goalEdit.result) return true;
+        const projection: DaemonWorkStateWriteResult = goalEdit.result.ok
+          ? { ok: true, workState: readSessionWorkStateV1FromMetadata(committed.metadata) } : goalEdit.result;
+        return { delivered: true, settlement: { status: 'applied', committedProjection: projection, committedRevision: committed.version } };
       },
       deliverTranscriptMessage: async (mutation) => {
         const content = SessionStoredMessageContentSchema.parse(mutation.content);
@@ -331,7 +349,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
         throw new Error('daemon_work_state_session_mismatch');
       }
       retainedSessionIds.delete(sessionId);
-      await (await resolveSessionCustody(sessionId, rawSession)).outbox.enqueueWorkState(mutation, { signal });
+      return await (await resolveSessionCustody(sessionId, rawSession)).outbox.enqueueWorkState(mutation, { signal }) as DaemonWorkStateWriteResult | undefined;
     },
     stageTranscriptMessage,
     async stageTranscriptEvent({ sessionId, eventId, data, observedAt, usageLimitRecovery, awaitUsageLimitDeliverySignal }) {

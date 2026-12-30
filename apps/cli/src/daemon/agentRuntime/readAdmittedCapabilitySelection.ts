@@ -1,3 +1,4 @@
+import { readPendingNativeGoalHandoff } from '@/session/goalControls/deferredNativeGoal';
 import { readAuthenticationStatus } from '@/api/client/httpStatusError';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE, type AgentRuntimeDaemonServiceResponseV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -15,6 +16,7 @@ export async function readAdmittedCapabilitySelection(input: Readonly<{
   sessionId: string;
   bootstrap: AdmittedRequesterSessionBootstrap;
   signal?: AbortSignal;
+  includePendingGoal?: true;
   isCurrent(): Promise<boolean>;
 }>): Promise<AgentRuntimeDaemonServiceResponseV1> {
   const { sessionId, bootstrap, signal } = input;
@@ -36,7 +38,9 @@ export async function readAdmittedCapabilitySelection(input: Readonly<{
     rawSession, credentials: bootstrap.credentials, accountEncryptionMode: bootstrap.accountEncryptionMode,
   });
   if (!metadata || !await bootstrap.isCurrent(signal) || !await input.isCurrent()) return unavailable;
+  const pendingGoal = input.includePendingGoal ? readPendingNativeGoalHandoff(metadata) : undefined;
   return { ok: true, result: { kind: 'admitted_facts', facts: {
     kind: 'capability_selection', metadata: projectCapabilitySelectionOwnerMetadata(metadata),
+    ...(pendingGoal ? { pendingGoal } : {}),
   } } };
 }

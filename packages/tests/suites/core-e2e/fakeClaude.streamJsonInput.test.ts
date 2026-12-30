@@ -1,5 +1,7 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -23,6 +25,66 @@ function parseJsonLines(raw: string): any[] {
 }
 
 describe('fake Claude CLI fixture', () => {
+
+  it('persists an idle /goal Set before replaying the exact command and settling the turn', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-goal-order-'));
+    try {
+      const fixture = await createIsolatedFakeClaudeControlShim({
+        testDir: dir, captureEnvironmentKeys: [], logFullStdin: false, scenario: 'echo-user-text',
+      });
+      const child = spawn(process.execPath, [fixture.executablePath, '--print', '--input-format', 'stream-json',
+        '--output-format', 'stream-json', '--replay-user-messages'], {
+        cwd: dir, env: process.env, stdio: ['pipe', 'pipe', 'inherit'],
+      });
+      const closed = once(child, 'close');
+      const output = createInterface({ input: child.stdout });
+      try {
+        const responses = output[Symbol.asyncIterator]();
+        const send = (uuid: string, content: string) => {
+          child.stdin.write(`${JSON.stringify({ type: 'user', uuid, message: { role: 'user', content } })}\n`);
+        };
+        const readThrough = async (type: string) => {
+          for (;;) {
+            const row = await responses.next();
+            if (row.done) throw new Error(`Claude stand-in ended before ${type}`);
+            const [message] = parseJsonLines(row.value);
+            if (message?.type === type) return message;
+          }
+        };
+        send('74bee27b-a5fa-47e8-90e7-5e1d83b95cd0', 'Seed an idle Session');
+        const init = await readThrough('system');
+        expect(await readThrough('result')).toMatchObject({ subtype: 'success' });
+
+        const uuid = 'eccd9030-4d81-4bbc-8ff3-b0bbfa3a2773';
+        const objective = 'Keep the median under 2 s';
+        send(uuid, `/goal ${objective}`);
+        expect(await readThrough('user')).toMatchObject({ uuid, isReplay: true });
+
+        // The transcript tail can see both rows as soon as the command is replayed.
+        const files = (await readdir(fixture.configDir, { recursive: true })).filter(file => file.endsWith('.jsonl'));
+        expect(files).toHaveLength(1);
+        const transcript = parseJsonLines(await readFile(join(fixture.configDir, files[0]!), 'utf8'));
+        const statuses = transcript.filter(row => row.attachment?.type === 'goal_status');
+        expect(statuses).toEqual([expect.objectContaining({
+          attachment: { type: 'goal_status', met: false, sentinel: true, condition: objective },
+          sessionId: init.session_id, isSidechain: false,
+        })]);
+        const commands = transcript.filter(row => row.uuid === uuid);
+        expect(commands).toEqual([expect.objectContaining({
+          type: 'user', parentUuid: statuses[0]?.uuid, timestamp: statuses[0]?.timestamp,
+          message: { role: 'user', content: expect.stringContaining(`<command-args>${objective}</command-args>`) },
+        })]);
+        expect(transcript.indexOf(statuses[0])).toBeLessThan(transcript.indexOf(commands[0]));
+        expect(init.slash_commands).toContain('goal');
+        expect(await readThrough('result')).toMatchObject({ subtype: 'success' });
+        expect(child.exitCode).toBeNull();
+      } finally {
+        child.stdin.end();
+        output.close();
+        await closed;
+      }
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
   it('streams partial assistant packets on stdout and persists the completed conversation', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-stream-history-'));
     try {

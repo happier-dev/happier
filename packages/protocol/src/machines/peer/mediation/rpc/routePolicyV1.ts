@@ -889,6 +889,8 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
+  serverRequired(RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS, 'durable_session_write',
+    'Update Session Goal conditions under the current Session owner’s authorization.', 'use'),
   serverRequired(RPC_METHODS.DAEMON_SESSION_GOAL_CLEAR, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, 'durable_session_write',

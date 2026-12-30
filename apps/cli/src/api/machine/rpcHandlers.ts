@@ -482,7 +482,7 @@ export type MachineRpcHandlerDeps = Readonly<{
     mutation: DaemonWorkStateFieldMutation;
     rawSession: RawSessionRecord;
     signal?: AbortSignal;
-  }>) => Promise<void>;
+  }>) => Promise<import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').DaemonWorkStateWriteResult | void>;
 }>;
 
 export type MachineRpcLifecycleRegistration = Readonly<{

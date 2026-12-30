@@ -1349,7 +1349,7 @@ export type DaemonSessionClientDurableMutationOutbox = Readonly<{
         mutation: DaemonUsageLimitRecoveryFieldMutation,
         awaitDeliverySignal?: AbortSignal,
     ): Promise<void>;
-    enqueueWorkState(mutation: DaemonWorkStateFieldMutation, opts?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
+    enqueueWorkState(mutation: DaemonWorkStateFieldMutation, opts?: Readonly<{ signal?: AbortSignal }>): Promise<unknown>;
     enqueueTranscriptMessage(
         mutation: TranscriptMessageAppendMutationV1,
         opts?: TranscriptMessageAdmissionOptions,
@@ -1382,7 +1382,7 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
     deliverUsageLimitRecovery?: (
         mutation: DaemonUsageLimitRecoveryFieldMutation,
     ) => Promise<boolean | Readonly<{ delivered: boolean; settlement: 'applied' | 'superseded' }>>;
-    deliverWorkState?: (mutation: DaemonWorkStateFieldMutation) => Promise<boolean>;
+    deliverWorkState?: (mutation: DaemonWorkStateFieldMutation) => Promise<RegisteredSessionStateFieldDeliveryResult>;
     stopHoldAccountId?: string;
     deliverStopHold?: (mutation: DaemonSessionStopHoldMutation) => Promise<boolean>;
     deliverTranscriptMessage?: (
@@ -1412,8 +1412,8 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
                     if (mutation.fieldId === 'runtime.workState'
                         && mutation.source === 'daemon'
                         && mutation.deliveryClass === 'durable_required') {
-                        const delivered = await params.deliverWorkState?.(mutation as DaemonWorkStateFieldMutation) ?? false;
-                        return { delivered, settlement: 'applied' as const };
+                        const result = await params.deliverWorkState?.(mutation as DaemonWorkStateFieldMutation) ?? false;
+                        return typeof result === 'boolean' ? { delivered: result, settlement: 'applied' as const } : result;
                     }
                     if (
                         mutation.fieldId !== 'runtime.usageLimitRecovery'
@@ -1477,6 +1477,7 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
             if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'superseded') {
                 throw new Error(`daemon_work_state_delivery_${result.status}`);
             }
+            return 'committedProjection' in result ? result.committedProjection : undefined;
         },
         async enqueueTranscriptMessage(mutation, opts) {
             const queued = createQueuedTranscriptMessage(mutation);

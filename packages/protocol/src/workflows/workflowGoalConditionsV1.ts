@@ -2,13 +2,14 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundBindingV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowMeasurementDecimalV1Schema } from './workflowDecimalV1.js';
-import { WorkflowAcceptedInvocationAddressV1Schema } from './workflowProgressV1.js';
+import { WorkflowAcceptedInvocationAddressV1Schema } from './workflowIdsV1.js';
 import { WorkflowReadingUnavailableReasonV1Schema } from './workflowReadingV1.js';
 
 const name = z.string().check(z.minLength(1));
+export const WorkflowGoalConditionIdV1Schema = name;
 const uniqueNames = z.array(name).check(z.minLength(1), z.refine(ids => new Set(ids).size === ids.length));
 const commonCondition = {
-  id: name,
+  id: WorkflowGoalConditionIdV1Schema,
   name,
   mustStay: z.boolean(),
   proof: z.enum(['self', 'independent', 'person']),
@@ -38,7 +39,13 @@ export const WorkflowGoalEvidenceReferenceV1Schema = lazyZodSchema(() => z.discr
 export type WorkflowGoalEvidenceReferenceV1 = z.infer<typeof WorkflowGoalEvidenceReferenceV1Schema>;
 
 const count = z.number().check(z.int(), z.nonnegative());
-const status = z.enum(['met', 'not_met', 'not_known']);
+export const WorkflowGoalConditionStatusV1Schema = z.enum(['met', 'not_met', 'not_known']);
+
+export const WorkflowGoalCheckConditionAnswerV1Schema = lazyZodSchema(() => z.strictObject({
+  conditionId: WorkflowGoalConditionIdV1Schema,
+  verdict: WorkflowGoalConditionStatusV1Schema,
+  reason: z.string().check(z.trim(), z.minLength(1)),
+}));
 const reason = lazyZodSchema(() => z.union([WorkflowReadingUnavailableReasonV1Schema, z.enum([
   'reading_missing', 'reading_partial', 'reading_truncated', 'selection_missing', 'revision_changed',
   'source_changed', 'basis_changed', 'check_missing', 'proof_missing', 'proof_changed', 'skipped', 'cancelled',
@@ -46,7 +53,7 @@ const reason = lazyZodSchema(() => z.union([WorkflowReadingUnavailableReasonV1Sc
 ])]));
 
 const outcome = {
-  status,
+  status: WorkflowGoalConditionStatusV1Schema,
   reason: z.optional(reason),
   detail: z.optional(z.string()),
   value: z.optional(z.number()),
@@ -61,7 +68,7 @@ const conditionVerdict = lazyZodSchema(() => z.strictObject({
 }));
 export const WorkflowGoalVerdictV1Schema = lazyZodSchema(() => z.strictObject({
   revision: name,
-  status,
+  status: WorkflowGoalConditionStatusV1Schema,
   conditions: z.array(conditionVerdict),
 }));
 export type WorkflowGoalVerdictV1 = z.infer<typeof WorkflowGoalVerdictV1Schema>;

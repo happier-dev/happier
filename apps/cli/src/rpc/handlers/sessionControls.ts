@@ -1,5 +1,7 @@
+import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
-import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { hasSessionGoalConditionMutationV1, sessionGoalMutationHasNativeField, SessionGoalControlFailureV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { admitSessionGoalEditV1, type CommittedSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { z } from 'zod/mini';
@@ -20,7 +22,7 @@ import { SessionPendingInputInterruptAndRunRequestV1Schema, SessionPendingInputI
 import { SessionInputCancelExactTurnRequestV1Schema, SessionInputCancelExactTurnResultV1Schema, buildUnsupportedSessionInputCancelExactTurnResultV1 } from '@happier-dev/protocol/sessions/control/exactTurnCancellationV1';
 import type { SessionUsageLimitRecoveryResumePromptModeV1, SessionConnectedServiceAuthApplyGenerationRequestV1, SessionConnectedServiceAuthReadRuntimeIdentityRequestV1, ComposerContentHandleV1, SessionPendingMessageComposerAdmissionAcceptedRequestV1 } from '@happier-dev/protocol';
 import { readDisplayableSessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
-import { matchesSessionGoalRevisionV1, readSessionWorkStatePrimaryGoalV1, SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { isSessionGoalCompletionAlreadyAppliedV1, readSessionGoalMutationRefusalV1, readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -273,6 +275,7 @@ export function registerSessionControlHandlers(
   opts: Readonly<{
     sessionId?: string;
     getSessionMetadata?: (() => Metadata | null) | null;
+    goalConditionWriter?: Pick<ApiSessionClient, 'canWriteGoalConditions' | 'canWriteOwnerMetadata' | 'updateGoalConditions'>;
     sessionRuntimeControls?: SessionRuntimeControls | null;
     waitForSessionRuntimeControls?: (signal?: AbortSignal) => Promise<boolean>;
     isUsageLimitRecoveryEnabled?: (() => Promise<boolean> | boolean) | null;
@@ -485,12 +488,50 @@ export function registerSessionControlHandlers(
     return { workState: readWorkState(opts.getSessionMetadata) };
   });
 
-  for (const method of [SESSION_RPC_METHODS.SESSION_GOAL_SET, SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT]) {
+  const writeGoalConditions = async (request: SessionGoalSetRequestV1, signal?: AbortSignal) => {
+    const { conditions, conditionChangeReason, expectedRevision } = request;
+    const answer = await opts.goalConditionWriter?.updateGoalConditions({ conditions, conditionChangeReason, expectedRevision }, signal);
+    if (!answer) return unsupported(SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS);
+    if (answer.ok === false && typeof answer.errorCode === 'string') return { ...answer, error: answer.errorCode };
+    return answer;
+  };
+
+  for (const method of [SESSION_RPC_METHODS.SESSION_GOAL_SET, SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT,
+    SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS]) {
     rpc.registerHandler(method, async (raw: unknown, context) => {
       const parsed = SessionGoalSetRequestV1Schema.safeParse(raw);
       if (!parsed.success) return invalidInput();
+      const writesConditions = hasSessionGoalConditionMutationV1(parsed.data);
+      if (writesConditions !== (method === SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS)) return invalidInput();
+      if (writesConditions && !opts.goalConditionWriter?.canWriteGoalConditions()) return unsupported(method);
+      if (writesConditions && !sessionGoalMutationHasNativeField(parsed.data)) {
+        return await writeGoalConditions(parsed.data, context?.signal);
+      }
+      // A compound native edit settles in the owner metadata write for its provider acknowledgement.
+      if (writesConditions && !opts.goalConditionWriter?.canWriteOwnerMetadata()) return unsupported(method);
       const expectedRevision = parsed.data.expectedRevision;
+      const goalEdit = writesConditions ? admitSessionGoalEditV1(readWorkState(opts.getSessionMetadata), parsed.data) : undefined;
       if (method === SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT && expectedRevision === undefined) return invalidInput();
+      const presentPerson = context?.callerAuthority === 'present_user' && !context.sessionActionOrigin;
+      const checkCurrentGoal = () => readSessionGoalMutationRefusalV1(
+        readWorkState(opts.getSessionMetadata), expectedRevision, parsed.data, presentPerson,
+      );
+      if (parsed.data.status === 'complete') {
+        const workState = readWorkState(opts.getSessionMetadata);
+        const refusal = readSessionGoalMutationRefusalV1(workState, expectedRevision, parsed.data, presentPerson);
+        if (refusal) return { ok: false, errorCode: refusal, error: refusal };
+        const goal = readSessionWorkStatePrimaryGoalV1(workState);
+        if (isSessionGoalCompletionAlreadyAppliedV1(goal, parsed.data)) return goalAnswer(undefined, workState);
+        if (presentPerson && goal?.conditions?.length) {
+          if (parsed.data.tokenBudget !== undefined && parsed.data.tokenBudget !== goal.tokenBudget) return invalidInput();
+          if (!opts.goalConditionWriter?.canWriteGoalConditions()) return unsupported(method);
+          const answer = await opts.goalConditionWriter.updateGoalConditions({
+            completeByPerson: true, expectedRevision: goal.revision ?? null,
+          }, context.signal);
+          if (!answer) return unsupported(method);
+          return answer.ok === false ? { ...answer, error: answer.errorCode } : answer;
+        }
+      }
       if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {
         const ready = await opts.waitForSessionRuntimeControls?.(context?.signal);
         context?.signal.throwIfAborted();
@@ -504,9 +545,14 @@ export function registerSessionControlHandlers(
       const objective = expectedRevision === undefined
         ? parsed.data.objective ?? readCurrentGoalObjective(opts.getSessionMetadata) ?? undefined
         : parsed.data.objective;
+      const completion: { committed?: CommittedSessionGoalEditV1 } = {};
       const outcome = await awaitGoalAcknowledgement(() => opts.sessionRuntimeControls!.setGoal!(objective, {
-        ...(expectedRevision === undefined ? {} : { checkCurrentGoal: () =>
-          matchesSessionGoalRevisionV1(readWorkState(opts.getSessionMetadata), expectedRevision) ? undefined : SESSION_GOAL_REVISION_CONFLICT }),
+        ...(goalEdit ? { goalEdit: {
+          edit: goalEdit,
+          onCommitted: result => { completion.committed ??= result; },
+          readCommitted: () => completion.committed,
+        } } : {}),
+        ...(expectedRevision === undefined ? {} : { checkCurrentGoal }),
         ...(parsed.data.status ? { status: parsed.data.status } : {}),
         ...(setterAccountId ? { setter: {
           accountId: setterAccountId,
@@ -516,11 +562,20 @@ export function registerSessionControlHandlers(
           ? { tokenBudget: parsed.data.tokenBudget ?? null }
           : {}),
       }), context?.signal);
-      if (expectedRevision !== undefined && outcome && typeof outcome === 'object'
-        && 'status' in outcome && (outcome.status === 'pending' || outcome.status === 'scheduledForResume')) {
+      const committed = completion.committed;
+      if (committed) {
+        return committed.ok
+          ? { workState: committed.workState }
+          : { ok: false, errorCode: committed.errorCode, error: committed.errorCode };
+      }
+      const failure = readRuntimeControlErrorResult(outcome);
+      if (failure) return failure;
+      const pendingNativeEffect = outcome && typeof outcome === 'object' && 'status' in outcome
+        && (outcome.status === 'pending' || outcome.status === 'scheduledForResume');
+      if ((writesConditions && !isGoalAcceptedForTurnEnd(outcome)) || (expectedRevision !== undefined && pendingNativeEffect)) {
         return { ok: false, errorCode: 'session_goal_completion_unconfirmed', error: 'session_goal_completion_unconfirmed' };
       }
-      return readRuntimeControlErrorResult(outcome) ?? goalAnswer(outcome, readWorkState(opts.getSessionMetadata));
+      return goalAnswer(outcome, readWorkState(opts.getSessionMetadata));
     });
   }
 

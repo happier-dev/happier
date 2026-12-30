@@ -15,8 +15,13 @@ import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/session
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionWorkStateV1FromMetadata, type SessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
+import { SessionGoalGetResponseV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { openSessionStoredContent, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { StoredCredentials } from '@/persistence';
+
+import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
+import { mergeSessionWorkStateMetadataV1, withCheckedCondition, writeSessionGoalCheckAnswersV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 
 const { configurationMock } = vi.hoisted(() => ({
     configurationMock: {
@@ -250,7 +255,7 @@ describe('daemon session client durable mutation outbox', () => {
         const context = mode === 'plain' ? { mode, ctx: null } as const
             : { mode, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } };
         const tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
-            metadata: {}, agentState: null,
+            metadata: { machineId: 'goal-machine', flavor: 'claude' }, agentState: null,
             ...(mode === 'plain' ? { storedContentMode: mode } : { storedContentMode: mode, encryptionKey: secret, encryptionVariant: 'legacy' }) });
         const row = createSessionRecordFixture({ id: 'caaaaaaaaaaaaaaaaaaaaaaaa', encryptionMode: mode,
             metadataLayoutVersion: 1, metadata: tuple.sharedMetadata.ciphertext, metadataVersion: 1,
@@ -271,6 +276,10 @@ describe('daemon session client durable mutation outbox', () => {
             const patch = SessionMetadataTuplePatchV1Schema.parse(body);
             if (patch.mode !== 'owner') throw new Error('Expected owner tuple patch');
             if (commitMode === 'refused') { refusedObserved = true; return { status: 409, data: { code: 'session_publisher_authority_lost' } }; }
+            if (patch.sharedMetadata.expectedVersion !== row.metadataVersion) {
+                return { status: 409, data: { code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+                    sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } } };
+            }
             row.metadata = patch.sharedMetadata.ciphertext;
             row.ownerMetadata = patch.ownerMetadata;
             row.metadataVersion += 1;
@@ -316,6 +325,61 @@ describe('daemon session client durable mutation outbox', () => {
             await stage(goal);
             await stage({ ...goal, updatedAt: 101, items: [{ ...goal.items[0]!, progress: 0.5, tokensUsed: 10, updatedAt: 101 }] });
             expect(originals).toHaveLength(1);
+
+            const reopenMetadata = () => tryDecryptSessionOwnerMetadataView({ credentials, rawSession: row,
+                accountEncryptionMode: mode, recipientEnvelopeReadiness: currentness.recipientEnvelopeReadiness });
+            const route = (operation: 'get' | 'set', request?: SessionGoalSetRequestV1,
+                observedRow = { ...row }, observedMetadata = reopenMetadata()) => routeSessionGoalControl({
+                token: credentials.token, credentials, sessionId: row.id,
+                rawSession: { ...observedRow, active: false, machineId: 'goal-machine' },
+                metadata: observedMetadata, currentMachineId: 'goal-machine', operation, request,
+                resolveAdapter: async () => null,
+                callLiveSessionRpc: async () => { throw new Error('Save-only must leave the Session inactive'); },
+                stageWorkStateMutation: (mutation, options) => custody.stageWorkState({
+                    mutation, rawSession: { ...row }, signal: options?.signal,
+                }),
+            });
+            const request = { conditions: [{ id: 'check', name: 'Private condition', kind: 'qualitative',
+                words: 'The service returns a successful response.', mustStay: false, proof: 'self' }] } satisfies SessionGoalSetRequestV1;
+            const readGoal = async () => SessionGoalGetResponseV1Schema.parse(await route('get')).workState?.items[0];
+            await expect(route('set', request)).resolves.toMatchObject({ ok: true });
+            const saved = await readGoal();
+            expect(saved).toMatchObject({ conditions: request.conditions, revision: expect.any(String) });
+            const savedVersion = row.metadataVersion;
+            await expect(route('set', request)).resolves.toMatchObject({ ok: true });
+            expect(row.metadataVersion).toBe(savedVersion);
+            expect(await readGoal()).toEqual(saved);
+            if (mode === 'e2ee') {
+                expect(row.ownerMetadata?.t).toBe('encrypted');
+                expect(JSON.stringify(row)).not.toContain('Private condition');
+            }
+            const staleRow = { ...row };
+            const staleMetadata = reopenMetadata();
+            const staleRevision = saved?.revision;
+            if (typeof staleRevision !== 'string') throw new Error('Goal without a revision');
+            sessionReadAvailable = true;
+            const changed = { conditions: [{ ...request.conditions[0]!, words: 'Both services return a successful response.' }] };
+            await expect(route('set', changed)).resolves.toMatchObject({ ok: true });
+            const edited = await readGoal();
+            expect(edited).toMatchObject(changed);
+            const suppliedReceipt = { expectedRevision: staleRevision, conditionAnswer: {
+                conditionId: 'check', revision: staleRevision,
+                invocation: { runId: 'run-1', invocationRecordId: 'invoke-1', invocationAttempt: '1' }, verdict: 'met',
+            } };
+            await expect(route('set', suppliedReceipt, staleRow, staleMetadata))
+                .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+            expect(await readGoal()).toEqual(edited);
+            // The durable native snapshot was queued from the older row. The initial
+            // CAS conflicts, then the native usage must land beside the newer Goal.
+            await custody.stageWorkState({ rawSession: staleRow,
+                mutation: createRegisteredSessionStateFieldMutation({
+                    sessionId: row.id, fieldId: 'runtime.workState', source: 'daemon', observedAt: Date.now(),
+                    op: { kind: 'set', value: { ...readSessionWorkStateV1FromMetadata(staleMetadata)!,
+                        items: [{ ...saved!, tokensUsed: 20 }] } },
+                }) as DaemonWorkStateFieldMutation });
+            expect(await readGoal()).toMatchObject({
+                revision: edited?.revision, conditions: changed.conditions, tokensUsed: 20,
+            });
             // A competing writer applies the exact requested change before our CAS.
             // The final retry sees an equal Goal and must not publish the attempted transition.
             sessionReadAvailable = true;
@@ -331,6 +395,83 @@ describe('daemon session client durable mutation outbox', () => {
                 content: { type: 'event', id: original.localId, data: { type: 'goal-changed' } } });
             expect(JSON.stringify(originals.map(original => original.content))).not.toContain('objective');
 
+            // The provider control and Home transport are the external boundaries.
+            const needsLiveAgent = async () => ({ status: 'unsupported', ok: false,
+                errorCode: 'inactive_agent_control_unsupported' });
+            const routeNative = (operation: 'get' | 'set' | 'clear', request?: SessionGoalSetRequestV1) => routeSessionGoalControl({
+                token: credentials.token, credentials, sessionId: row.id,
+                rawSession: { ...row, active: false, machineId: 'goal-machine' },
+                metadata: reopenMetadata(), currentMachineId: 'goal-machine', operation, request,
+                resolveAdapter: async () => ({
+                    getGoal: async ({ metadata }) => ({
+                        nativeGoalOwner: true, workState: readSessionWorkStateV1FromMetadata(metadata),
+                    }),
+                    setGoal: needsLiveAgent,
+                    clearGoal: needsLiveAgent,
+                }),
+                resumeInactiveWithInitialGoal: false,
+                callLiveSessionRpc: async () => { throw new Error('Save-only must leave the Session inactive'); },
+                stageWorkStateMutation: (mutation, options) => custody.stageWorkState({
+                    mutation, rawSession: { ...row }, signal: options?.signal,
+                }),
+            });
+            const first = 'Private deferred native objective';
+            const latest = 'Private revised native objective';
+            await expect(routeNative('set', { objective: first })).resolves.toMatchObject({ ok: true, status: 'pending' });
+            const originalPending = SessionGoalGetResponseV1Schema.parse(await routeNative('get')).workState?.items[0];
+            expect(originalPending).toMatchObject({ title: first, goalApplication: { status: 'pending' } });
+            await expect(routeNative('set', { objective: latest })).resolves.toMatchObject({ ok: true, status: 'pending' });
+            expect(SessionGoalGetResponseV1Schema.parse(await routeNative('get')).workState?.items).toMatchObject([
+                { title: latest, goalApplication: { status: 'pending' } },
+            ]);
+            if (mode === 'e2ee') expect(JSON.stringify(row)).not.toContain(latest);
+            await expect(routeNative('clear')).resolves.toMatchObject({ ok: true });
+            expect(SessionGoalGetResponseV1Schema.parse(await routeNative('get')).workState?.items ?? []).toEqual([]);
+
+            await stage(goal);
+            await expect(route('set', request)).resolves.toMatchObject({ ok: true });
+            const beforeReceipt = await readGoal();
+            if (!beforeReceipt?.revision) throw new Error('Goal without a revision');
+            const receiptRevision = beforeReceipt.revision;
+            const candidateConditions = [{ ...request.conditions[0]!, words: 'Both endpoints return a successful response.' }];
+            const receiptEntered = Promise.withResolvers<void>();
+            const receiptReleased = Promise.withResolvers<void>();
+            const inactive = { ...row, active: false, machineId: 'goal-machine' };
+            const compound = routeSessionGoalControl({
+                token: credentials.token, credentials, sessionId: row.id, rawSession: inactive,
+                metadata: reopenMetadata(), currentMachineId: 'goal-machine', operation: 'set',
+                request: { objective: 'Concurrent native edit', conditions: candidateConditions, expectedRevision: receiptRevision },
+                resolveAdapter: async () => ({ setGoal: async ({ metadata, request: nativeInput }) => {
+                    receiptEntered.resolve();
+                    await receiptReleased.promise;
+                    const committed = mergeSessionWorkStateMetadataV1({ metadata, ownedItemIds: [beforeReceipt.id], nextOwned: {
+                        ...readSessionWorkStateV1FromMetadata(metadata)!,
+                        items: [{ ...beforeReceipt, title: nativeInput?.objective ?? beforeReceipt.title }],
+                    } });
+                    return { ok: true, metadata: committed };
+                } }),
+                callLiveSessionRpc: async () => { throw new Error('Save-only must leave the Session inactive'); },
+                stageWorkStateMutation: (mutation, options) => custody.stageWorkState({ mutation, rawSession: inactive, signal: options?.signal }),
+            });
+            try {
+                await receiptEntered.promise;
+                await updateSessionMetadataWithRetry({ token: credentials.token, credentials, sessionId: row.id,
+                    rawSession: inactive, updater: current => {
+                        const checked = writeSessionGoalCheckAnswersV1(current, { goalId: beforeReceipt.id, revision: receiptRevision,
+                            answers: [withCheckedCondition({ conditionId: 'check', revision: receiptRevision,
+                                invocation: { runId: 'run-2', invocationRecordId: 'invoke-2', invocationAttempt: '1' },
+                                verdict: 'met' }, request.conditions[0]!)] }, Date.now());
+                        if (!checked.ok) throw new Error(checked.errorCode);
+                        return checked.metadata;
+                    } });
+            } finally { receiptReleased.resolve(); }
+            const result = await compound;
+            expect(result).toMatchObject({ ok: true });
+            const committed = await readGoal();
+            expect(committed).toMatchObject({ title: 'Concurrent native edit', conditions: candidateConditions });
+            expect(result).toMatchObject({ workState: { items: [committed] } });
+            await vi.waitFor(() => expect(originals).toHaveLength(4));
+
             commitMode = 'refused';
             const refused = new AbortController();
             const pending = stage(goal, refused.signal).catch((error: unknown) => error);
@@ -339,7 +480,7 @@ describe('daemon session client durable mutation outbox', () => {
             await new Promise<void>(resolve => setImmediate(resolve));
             refused.abort();
             await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
-            expect(originals).toHaveLength(2);
+            expect(originals).toHaveLength(4);
         } finally { await custody.close(); }
     });
 

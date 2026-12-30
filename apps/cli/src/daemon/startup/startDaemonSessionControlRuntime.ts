@@ -15923,7 +15923,7 @@ export async function startDaemonSessionControlRuntime(
               // Open doesn't await its owner metadata; read before it, the runner would take its own start for a pending restart.
               await protectedOwnerPublications.get(trackedSession);
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedCapabilitySelection({
-                sessionId, bootstrap, signal: context.signal, isCurrent,
+                sessionId, bootstrap, signal: context.signal, isCurrent, includePendingGoal: demand.includePendingGoal,
               }));
             }
             if (demand.kind === 'role_overrides') {
@@ -16664,7 +16664,7 @@ export async function startDaemonSessionControlRuntime(
                 && opened?.request.sessionId === sessionId && !opened.refusal && !opened.failure;
               if (mayPublish) {
                 const publication = await enqueueOwnerPublication({ kind: 'runtimeFacts', facts: operation.ownerRuntimeFacts });
-                if (publication === true || (typeof publication === 'object' && 'modelIntent' in publication)) {
+                if (publication === true || (typeof publication === 'object' && ('modelIntent' in publication || 'goalConditions' in publication))) {
                   if (operation.ownerRuntimeFacts.usageLimitRecovery?.kind === 'set') {
                     void params.getApiMachineForSessions()?.restoreSessionAccountUsageLimitRecovery(sessionId).catch((error) => {
                       logger.warn('[DAEMON RUN] A saved usage-limit wait is not scheduled yet; the next start schedules it', {
@@ -16672,7 +16672,8 @@ export async function startDaemonSessionControlRuntime(
                     });
                   }
                   return { ok: true as const, result: { kind: 'session.open.attestation' as const, status: 'recorded' as const,
-                    ...(publication !== true && publication.modelIntent ? { modelIntent: publication.modelIntent } : {}) } };
+                    ...(publication !== true && publication.modelIntent ? { modelIntent: publication.modelIntent } : {}),
+                    ...(publication !== true && publication.goalConditions ? { goalConditions: publication.goalConditions } : {}) } };
                 }
                 if (isPluginError(publication)) {
                   return { ok: false as const, error: { code: publication.code, message: publication.message } };

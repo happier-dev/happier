@@ -2235,7 +2235,13 @@ than presenting a second continuation control.
 **Set goal** saves the goal without starting anything. Choose **Start now** when
 you are ready. When work stops before the goal is reached, the Goal control says
 why and offers **Continue**. An Agent that keeps its own goal, such as Claude,
-takes one only while its Session is open.
+gets the goal when its Session starts. If it doesn't take the goal, the Goal
+control says so and offers **Retry**.
+
+Under **How we'll know it worked** you can add conditions, each with a name and
+what it should be. A condition nobody has checked yet reads **Not known yet**.
+Open a line to see the step that answered it. When you change a condition,
+earlier answers stay in its history and no longer count.
 
 Keep going also checks whether the selected Agent can enforce read-only access
 for its Judge and optional Second opinion. A proven refusal prevents arming.

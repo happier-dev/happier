@@ -62,6 +62,15 @@ export type TurnWithoutCause = (
     event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>,
 ) => TurnWithoutMessage | null | Promise<TurnWithoutMessage | null>;
 
+type CommittedSessionGoalEditV1 =
+    import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge').CommittedSessionGoalEditV1;
+
+export type NativeSessionGoalEdit = Readonly<{
+    edit: import('@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc').AdmittedSessionGoalEditV1;
+    onCommitted: (result: CommittedSessionGoalEditV1) => void;
+    readCommitted: () => CommittedSessionGoalEditV1 | undefined;
+}>;
+
 export type NativeSessionGoalOptions = Readonly<{
     status?: string;
     tokenBudget?: number | null;
@@ -70,6 +79,7 @@ export type NativeSessionGoalOptions = Readonly<{
     onWaitsForTurn?: () => void;
     /** Return a typed refusal at the write boundary after any incumbent turn settles. */
     checkCurrentGoal?: () => string | undefined;
+    goalEdit?: NativeSessionGoalEdit;
 }>;
 
 export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{

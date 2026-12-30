@@ -458,6 +458,82 @@ describe('registerSessionHandlers session controls', () => {
     expect(clearGoal).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses automated completion of a live Goal without the current evidence and revision', async () => {
+    const { registerSessionControlHandlers } = await import('./sessionControls');
+    const { completeSessionGoalByPersonV1, writeSessionGoalConditionFieldsV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
+    const { handlers, registrar } = createRegistrar();
+    const condition = { kind: 'qualitative', id: 'check', name: 'Checkout',
+      words: 'Checkout works.', mustStay: false, proof: 'self' };
+    const goal = { id: 'goal:thread-1', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship checkout',
+      updatedAt: 1, revision: 'goal-1', conditions: [condition] };
+    const setGoal = vi.fn(async () => {});
+    let metadata: Record<string, unknown> = {
+      sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [goal] },
+    };
+    registerSessionControlHandlers(registrar, {
+      getSessionMetadata: () => metadata as Metadata,
+      sessionRuntimeControls: { setGoal },
+      goalConditionWriter: {
+        canWriteOwnerMetadata: () => true,
+        canWriteGoalConditions: () => true,
+        updateGoalConditions: async request => {
+          const saved = 'completeByPerson' in request
+              ? completeSessionGoalByPersonV1(metadata, request.expectedRevision, 2)
+              : writeSessionGoalConditionFieldsV1(metadata, request, 2);
+          if (!saved.ok) return saved;
+          metadata = saved.metadata;
+          return { workState: saved.workState };
+        },
+      },
+    });
+    const automate = { signal: new AbortController().signal, callerAuthority: 'account_automation' as const };
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET)!({ status: 'complete' }, automate))
+      .resolves.toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT)!({
+      status: 'complete', expectedRevision: 'goal-1',
+    }, automate)).resolves.toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+    // A JSON claim is never a present-person credential.
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET)!({
+      status: 'complete', completeByPerson: true,
+    }, automate)).resolves.toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET)!({ status: 'complete' }, {
+      ...automate, callerAuthority: 'present_user',
+    })).resolves.toMatchObject({ workState: { items: [{ status: 'complete', completedAt: 2, conditions: [condition] }] } });
+    expect(metadata.sessionWorkStateV1).toMatchObject({ items: [expect.not.objectContaining({ conditionAnswers: expect.anything() })] });
+    expect(setGoal).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges guarded completion of a Goal already settled by native evidence', async () => {
+    const { registerSessionControlHandlers } = await import('./sessionControls');
+    const { mergeSessionWorkStateMetadataV1, withCheckedCondition, writeSessionGoalCheckAnswersV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
+    const { handlers, registrar } = createRegistrar();
+    const condition = { kind: 'qualitative', id: 'check', name: 'Checkout',
+      words: 'Checkout works.', mustStay: false, proof: 'self' } as const;
+    const goal = { id: 'goal:thread-1', kind: 'goal', origin: 'vendor', status: 'complete', title: 'Ship checkout',
+      updatedAt: 1, conditions: [condition] } as const;
+    const claimed = mergeSessionWorkStateMetadataV1({ metadata: {},
+      nextOwned: { v: 1, backendId: 'claude', updatedAt: 1, items: [{ ...goal, conditions: [condition] }] },
+    });
+    const revision = claimed.sessionWorkStateV1.items[0]?.revision;
+    if (!revision) throw new Error('Goal revision unavailable');
+    const answer = withCheckedCondition({ conditionId: condition.id, revision, verdict: 'met',
+      invocation: { runId: 'run', invocationRecordId: 'check', invocationAttempt: '0' },
+    }, condition);
+    const reached = writeSessionGoalCheckAnswersV1(claimed, { goalId: goal.id, revision, answers: [answer] }, 2);
+    if (!reached.ok) throw new Error('Goal evidence publication failed');
+    const setGoal = vi.fn(async () => ({ ok: false, errorCode: 'session_goal_control_unsupported', error: 'unsupported' }));
+    registerSessionControlHandlers(registrar, {
+      getSessionMetadata: () => reached.metadata as Metadata,
+      sessionRuntimeControls: { setGoal },
+    });
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT)!({
+      status: 'complete', expectedRevision: revision,
+    }, { signal: new AbortController().signal, callerAuthority: 'account_automation' })).resolves.toMatchObject({
+      workState: { items: [{ revision, providerStatus: 'complete', status: 'complete' }] },
+    });
+    expect(setGoal).not.toHaveBeenCalled();
+  });
+
   it('routes catalog and inline review RPCs to runtime controls', async () => {
     const registerSessionHandlers = await loadRegisterSessionHandlers();
     const { handlers, registrar } = createRegistrar();

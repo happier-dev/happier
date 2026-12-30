@@ -5,6 +5,7 @@ import { createCodexManagedHooks } from './managedHooks.js';
 import { projectSessionRuntimeFailureCause, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, type SessionCapabilityNoticeV1 } from '@happier-dev/plugin-sdk/sessions';
 import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { createCodexCompactionOperation, type CodexCompactionOperation } from './compaction.js';
 import { resolveCodexPromptCacheTtlMs } from './promptCache.js';
 import type {
@@ -1020,10 +1021,43 @@ export function createCodexAppServerRuntime(
   let threadId: string | null = readExactCodexProviderSessionId(params.initialProviderSessionId);
   let goalObservationState: 'reading' | 'unobserved' | 'observed' = 'reading';
   let nativeGoalStatus: string | null = null;
-  const observeGoal = async (goal: CodexGoalPayload): Promise<void> => {
+  const recordGoalStatus = (goal: CodexGoalPayload) => {
     if (goal.kind === 'malformed') return;
     nativeGoalStatus = goal.kind === 'present' && typeof goal.goal.status === 'string' ? goal.goal.status : null;
+  };
+  const observeGoal = async (goal: CodexGoalPayload): Promise<void> => {
+    recordGoalStatus(goal);
     await params.observeGoal?.(goal);
+  };
+  let goalSetNotifications: CodexGoalPayload[] | undefined;
+  const observeGoalNotification = (goal: CodexGoalPayload): void => {
+    if (goalSetNotifications) {
+      goalSetNotifications.push(goal);
+      return;
+    }
+    void observeGoal(goal).catch((error: unknown) => {
+      params.host.logger.debug('Codex app-server goal notification publication failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    });
+  };
+  const setNativeGoal: typeof setCodexGoal = async (...args) => {
+    const notifications: CodexGoalPayload[] = [];
+    goalSetNotifications = notifications;
+    let acknowledged: CodexGoalPayload | undefined;
+    try {
+      const response = await setCodexGoal(...args);
+      acknowledged = readCodexGoalPayload(response);
+      return response;
+    } finally {
+      goalSetNotifications = undefined;
+      // App Server broadcasts a copy of the exact set reply; dispatch can deliver the
+      // notification first. Publish other observations before the acknowledged write.
+      for (const notification of notifications) {
+        if (!isDeepStrictEqual(notification, acknowledged)) observeGoalNotification(notification);
+      }
+      if (acknowledged) recordGoalStatus(acknowledged);
+    }
   };
   const reactivateUsageLimitedGoalAfterSuccessfulTurn = async (completedThreadId: string): Promise<void> => {
     if (nativeGoalStatus !== 'usageLimited' || disposed || threadId !== completedThreadId) return;
@@ -2771,11 +2805,7 @@ export function createCodexAppServerRuntime(
       const notificationThreadId = readThreadId(notificationParams);
       const goal = readRecord(record?.goal);
       if (!params.observeGoal || !threadId || notificationThreadId !== threadId || !goal) return;
-      void observeGoal({ kind: 'present', goal }).catch((error: unknown) => {
-        params.host.logger.debug('Codex app-server goal update publication failed', {
-          errorName: error instanceof Error ? error.name : typeof error,
-        });
-      });
+      observeGoalNotification({ kind: 'present', goal });
     });
     nextClient.registerNotificationHandler('thread/goal/cleared', (notificationParams) => {
       const notificationThreadId = readThreadId(notificationParams);
@@ -2792,11 +2822,7 @@ export function createCodexAppServerRuntime(
         void readAndPublishGoalSnapshot(nextClient, threadId);
         return;
       }
-      void observeGoal({ kind: 'absent' }).catch((error: unknown) => {
-        params.host.logger.debug('Codex app-server goal clear publication failed', {
-          errorName: error instanceof Error ? error.name : typeof error,
-        });
-      });
+      observeGoalNotification({ kind: 'absent' });
     });
     nextClient.registerNotificationHandler('model/rerouted', (notificationParams) => {
       if (notificationMatchesPendingTurn(notificationParams)) {
@@ -4347,7 +4373,7 @@ export function createCodexAppServerRuntime(
     goals: createCodexGoalControl(params.goalProjection ?? createCodexGoalProjection(), async (context, run) => {
       context.signal.throwIfAborted();
       return await run(await ensureClient());
-    }),
+    }, setNativeGoal),
     usageLimitRecovery: createCodexUsageLimitRecoveryControl(async (context, options) => {
       context.signal.throwIfAborted();
       const appServerClient = await ensureClient();

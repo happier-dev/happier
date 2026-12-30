@@ -91,6 +91,9 @@ describe('EmptyMessages', () => {
         expect(waiting.findHostByTestId('session-goal-not-started.title')?.children.join('')).toBe('Prove the exit condition');
         expect(waiting.findByTestId('session-empty-messages.identity')).toBeNull();
 
+        const paused = await renderScreen(<EmptyMessages session={withGoal('paused')} />);
+        expect(paused.findHostByTestId('session-goal-not-started.line')?.children.join('')).toBe('goalControl.standing.thisIsTheGoalPaused');
+
         const reached = await renderScreen(<EmptyMessages session={withGoal('complete')} />);
         expect(reached.findByTestId('session-goal-not-started.title')).toBeNull();
         expect(reached.findByTestId('session-empty-messages.identity')).not.toBeNull();

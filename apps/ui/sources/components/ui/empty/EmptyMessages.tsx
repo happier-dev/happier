@@ -54,7 +54,7 @@ export function EmptyMessages({ session }: EmptyMessagesProps) {
     const styles = stylesheet;
     const metadata = readSessionOwnerMetadataView(session);
     const goal = React.useMemo(() => resolveEditableGoalItem(readSessionWorkStateFromMetadata(metadata)), [metadata]);
-    if (goal?.status === 'active') {
+    if (goal?.status === 'active' || goal?.status === 'paused') {
         return (
             <View testID="session-empty-messages" style={styles.container}>
                 <SessionGoalNotStarted sessionId={session.id} serverId={session.serverId ?? null} goal={goal} />

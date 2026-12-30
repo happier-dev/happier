@@ -5066,7 +5066,11 @@ provider completion. An unrelated sentinel or echo cannot acknowledge the comman
 When an authenticated SessionStart changes the native Session id, the source
 discards the preceding transcript's learned id before processing the new file.
 The new sentinel can then join its exact command echo even when that idle query
-starts a fresh native conversation.
+starts a fresh native conversation. A revision-checked SDK Set uses the revision
+from that publication. For a live Set with conditions, the Session work-state
+owner supplies the committed snapshot. When an active turn defers the edit,
+the RPC may return the existing turn-end acknowledgement. A later refusal
+appears in the Session.
 Native settlement failures may carry the closed, content-free
 `goalControlFailure.phase` receipt through the SDK, host router, Action result
 and UI Goal operation reader. CLI JSON failure envelopes retain the same facet
