@@ -542,15 +542,16 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
     const folder = folderPath(ref);
     const manifestBasis = observed ?? await readManifest(checkout, ref, repoSaveBasis.manifestHash);
     const { value: previous, eol, manifestHash } = manifestBasis;
-    // Restores can remove a token incidentally. Explicit token-map replacement has its own intent.
-    const removedNames = input.preserveTokenBindings ? removedWorkTokenNames(previous, work) : [];
+    const removedNames = removedWorkTokenNames(previous, work);
+    // Restores can remove a token incidentally, so also check for surviving bindings there.
+    const recoveryRemovals = input.preserveTokenBindings ? removedNames : [];
     const retainedParameters = new Set(work.parameters?.map(({ key }) => key));
     const removedParameters = new Set(previous.parameters?.map(({ key }) => key).filter(key => !retainedParameters.has(key)));
     let operands = source?.operands;
     const { assets, fontFaces, pending: addedAssets } = planAssets(work, media, previous);
     const files = { ...repoSaveBasis.files };
     const pathsToGuard: Record<string, string | null> = {};
-    if (input.linkedTokens || removedNames.length) {
+    if (input.linkedTokens || recoveryRemovals.length) {
         for (const file of linkedSystemPaths(previous.designSystemRef)) {
             const hash = repoSaveBasis.systemFiles?.[file];
             if (hash === undefined) conflict(file);
@@ -563,25 +564,28 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
         files[file] = hash;
         pathsToGuard[folder + file] = hash;
     };
-    if (removedNames.length || removedParameters.size) {
+    const guardBindingFrames = () => {
+        // Sibling edits can add bindings without changing the manifest. Guard the observed frame
+        // versions through publication, including frames that this save leaves untouched.
+        for (const file of Object.values(previous.frames).flatMap(frameFiles)) {
+            if (operands && repoSaveBasis.files[file] !== operands.hashes.get(file)) conflict(file);
+            guard(file);
+        }
+    };
+    if (recoveryRemovals.length || removedParameters.size) {
         const read = source ?? await openDesignRepoManifest(checkout, ref, manifestBasis, {
-            includeAssets: false, repoSaveBasis, verifyAllObserved: false, linkedTokens: removedNames.length > 0,
+            includeAssets: false, repoSaveBasis, verifyAllObserved: false, linkedTokens: recoveryRemovals.length > 0,
         });
         operands = read.operands;
-        const effective = removedNames.length ? designWorkWithEffectiveTokens(work, read.opened.repoTokenModes) : work;
+        const effective = recoveryRemovals.length ? designWorkWithEffectiveTokens(work, read.opened.repoTokenModes) : work;
         const modes = new Map(effective.themeModes.map(mode => [mode.id, mode]));
-        const removed = removedNames.flatMap(({ id, names }) => {
+        const removed = recoveryRemovals.flatMap(({ id, names }) => {
             const mode = modes.get(id) ?? effective.themeModes[0];
             const missing = names.filter(name => !mode || !Object.hasOwn(mode.tokens, name));
             return missing.length ? [{ mode, names: new Set(missing) }] : [];
         });
         if (removed.length || removedParameters.size) {
-            // Sibling edits can add bindings without changing the manifest. Guard the checked frame
-            // versions through publication, including frames that this save leaves untouched.
-            for (const file of Object.values(previous.frames).flatMap(frameFiles)) {
-                if (repoSaveBasis.files[file] !== operands.hashes.get(file)) conflict(file);
-                guard(file);
-            }
+            guardBindingFrames();
             const frames = Object.values(effective.frames);
             const parameterStillBound = removedParameters.size > 0 && frames.some(frame =>
                 Object.values(frame.layerTree.nodes).some(layer => {
@@ -594,6 +598,8 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
             });
             if (parameterStillBound || tokenStillBound) fail('design_invalid_edit', 'The updated work has invalid scene references.');
         }
+    } else if (removedNames.length) {
+        guardBindingFrames();
     }
     const guardExistingAsset = (assetId: string, selectedBytes?: Uint8Array) => {
         const file = previous.assets[assetId]?.file;

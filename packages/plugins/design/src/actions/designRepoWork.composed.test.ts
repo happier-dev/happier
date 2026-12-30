@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, type JsonValue } from '@happier-dev/plugin-sdk';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, isExternalActionResultWithinResponseEnvelopeLimitV1, measureExternalActionResultResponseEnvelopeUtf8BytesV1, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 
@@ -22,6 +23,7 @@ import { projectDesignTokensCss } from '../artifacts/designSystemV1.js';
 import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { decodePublishedDesignContentV1 } from '../artifacts/publishedDesignContentV1.js';
 import * as design from '../manifest.js';
 import { editLinkedDesignLayers, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { moveDesignLayer } from '../ui/editor/designLayerCommands.js';
@@ -1354,6 +1356,82 @@ it.each(['literal edit', 'surviving binding'] as const)(
         expect(reopened.work.frames.Frame!.layerTree.nodes.image).toMatchObject({ styles: { color: originalColor } });
         expect(reopened.work.frames.frame!.layerTree.nodes.image).toMatchObject({ styles: { color: peerColor } });
     }
+});
+
+it.each([DESIGN_ACTION_IDS.setTokens, DESIGN_ACTION_IDS.modes])(
+    '%s preserves a sibling binding added while publishing a token removal', async actionId => {
+    const io = await checkout();
+    const token = '--sc-shared-width';
+    const tokenValue = '48px';
+    const binding = { styles: { width: `var(${token})` } };
+    const light = { id: 'light', name: 'Light', kind: 'light' as const };
+    const initial = editDesignWorkLayers({
+        ...work, themeModes: [{ ...light, tokens: { [token]: tokenValue, '--sc-unused-width': '24px' } }],
+    }, 'frame', [{ op: 'set_styles', nodeId: 'image', styles: { width: '40px' } }], 42).work;
+    await seed(io.port, initial);
+
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: async () => io.admit(),
+            readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const requesterAccount = { accountId: 'designer' };
+    const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { storage, actions: {
+        async execute(id, input) {
+            if (typeof id !== 'object') throw new Error(`Unexpected Action ${id}`);
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount });
+        },
+    } } });
+    onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+    const invoke = (id: string, input: JsonValue) => account.invokeAction(id, input,
+        { surface: 'ui', accountScope: { serverId: 'home', ...requesterAccount } });
+    const openStudio = () => readRepoDesignEditor(invoke, ref, new AbortController().signal);
+    type StudioWork = Awaited<ReturnType<typeof openStudio>>;
+    const replaceTokens = ({ repoSaveBasis }: StudioWork, tokens: Record<string, string>) => invoke(actionId, {
+        ref, repoSaveBasis, ...(actionId === DESIGN_ACTION_IDS.setTokens
+            ? { modeId: light.id, tokens } : { themeModes: [{ ...light, tokens }] }),
+    });
+    const apply = (basis: StudioWork, frameId: string, mutationId: string,
+        operations: Parameters<typeof editDesignWorkLayers>[2]) => invoke(DESIGN_ACTION_IDS.edit, {
+        ref, repoSaveBasis: basis.repoSaveBasis, frameId, mutationId,
+        expectedFrameRevision: basis.work.frames[frameId]!.frameRevision, operations: [...operations],
+    });
+
+    await replaceTokens(await openStudio(), { [token]: tokenValue });
+    const observed = await openStudio();
+    expect(observed.work.themeModes[0]!.tokens).toEqual({ [token]: tokenValue });
+    expect(observed.work.frames.frame!.layerTree.nodes.image).toMatchObject({ styles: { width: '40px' } });
+    io.beforeWrite(async path => {
+        if (path !== ref.path) return;
+        io.beforeWrite(undefined);
+        await expect(apply(observed, 'frame', 'peer-binding', [
+            { op: 'set_styles', nodeId: 'image', styles: binding.styles },
+        ])).resolves.toMatchObject({ verdict: 'committed' });
+    });
+    await expect.soft(replaceTokens(observed, {})).rejects.toMatchObject({ code: 'version_mismatch' });
+
+    const reopened = await openStudio();
+    expect.soft(reopened.repoSaveBasis.manifestHash).toBe(observed.repoSaveBasis.manifestHash);
+    expect.soft(reopened.work.themeModes[0]!.tokens).toEqual({ [token]: tokenValue });
+    expect(reopened.work.frames.frame!.layerTree.nodes.image).toMatchObject(binding);
+    const frozen = await invoke(DESIGN_ACTION_IDS.previewFreeze, { ref, repoSaveBasis: reopened.repoSaveBasis });
+    if (!frozen || typeof frozen !== 'object' || !('contentBase64' in frozen) || typeof frozen.contentBase64 !== 'string') {
+        throw new Error('Expected the frozen preview bytes');
+    }
+    expect.soft(decodePublishedDesignContentV1('designTemplate', decodeBase64(frozen.contentBase64))).toMatchObject({
+        themeModes: [{ ...light, tokens: { [token]: tokenValue } }],
+        frames: { frame: { layerTree: { nodes: { image: binding } } } },
+    });
+
+    await expect.soft(apply(observed, 'CON', 'independent-edit', [
+        { op: 'set_text', nodeId: 'title', text: 'Independent edit' },
+    ])).resolves.toMatchObject({ verdict: 'committed' });
+    const refreshed = await openStudio();
+    expect.soft(refreshed.work.frames.CON!.layerTree.nodes.title).toMatchObject({ text: 'Independent edit' });
+    // Whole-map replacement can intentionally remove a binding's value from a freshly observed Work.
+    await replaceTokens(refreshed, {});
+    const replaced = await openStudio();
+    expect(replaced.work.themeModes[0]!.tokens).toEqual({});
+    expect(replaced.work.frames.frame!.layerTree.nodes.image).toMatchObject(binding);
 });
 
 it('reads mutation demand without fetching unrelated assets and classifies deleted observed files as conflicts', async () => {
