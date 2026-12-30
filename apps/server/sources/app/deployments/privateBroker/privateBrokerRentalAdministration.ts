@@ -71,7 +71,8 @@ export function createBrokerRentalAdministration(store: Store, settings: BrokerR
         if (replay) return { ok: true, result: { entryDigest: digest } };
         if (previousEntryDigest) {
             const previous = existing.find(row => row.entry_digest === previousEntryDigest);
-            if (!previous || previous.withdrawn || !isRentalEntrySuccessor(previous.scope, candidate.scope)) {
+            if (!previous || previous.withdrawn || previous.scope.accountId === undefined
+                || !isRentalEntrySuccessor(previous.scope, header)) {
                 return reply.code(409).send(brokerFailure('broker_credential_withdrawn'));
             }
         } else if (entry.entryVersion !== 1) {

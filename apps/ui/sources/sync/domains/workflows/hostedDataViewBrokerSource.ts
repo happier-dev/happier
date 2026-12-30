@@ -8,6 +8,7 @@ import {
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import type { BrokerDataViewDeliveryOperandV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { PrivateBrokerAnalyticsViewDefinitionV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -88,6 +89,8 @@ export async function readHostedDataViewBrokerSource(
     if (!selected) brokerRefusal('offline_delivery_requires_home_custody');
     const { entry } = selected;
     const definition = { statement, connectionRef, parameters, ...resolveHostedDatabaseViewDeliveryProjectionV1(view, deliveryKind) };
-    return { source: { kind: 'database_query' as const, engine, savedQuery, definition, entryDigest: entry.entryDigest },
-        entries: [entry] };
+    const source = {
+        kind: 'database_query', engine, savedQuery, definition, entryDigest: entry.entryDigest,
+    } satisfies BrokerDataViewDeliveryOperandV1['source'];
+    return { source, entries: [entry] };
 }

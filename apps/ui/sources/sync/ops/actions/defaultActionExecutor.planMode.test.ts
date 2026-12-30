@@ -5267,7 +5267,7 @@ describe('default Action executor mode and catalog contracts', () => {
     const catalog = modes('cursor', 'plan', ['plan', 'agent']);
     const metadata = { path: '/repo', host: 'tester.local', flavor: 'cursor' };
     const initial = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
-    if (initial.ownerMetadata.t !== 'plain') throw new Error('Unreadable owner metadata');
+    if (initial.ownerMetadata?.t !== 'plain') throw new Error('Unreadable owner metadata');
     const ownerMetadata = { ...initial.ownerMetadata.v, runtime: {
       cloudBrokerStartOperationId: 'hosted-operation', sessionModesV2: { ...catalog, v: 2 as const },
     } };

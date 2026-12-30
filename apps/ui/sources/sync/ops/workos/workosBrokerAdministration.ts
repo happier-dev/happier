@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { openBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     WORKOS_BROKER_ACTIONS,
@@ -91,19 +92,23 @@ type WorkosPlatformEdit =
 
 export async function editWorkosBrokerPlatform(input: Readonly<{
     scope: ServerAccountScope;
-    readEdit: () => Promise<{ previous?: WorkosBrokerPlatformBindingV1 | null; edit: WorkosPlatformEdit }>;
+    readEdit: () => Promise<{ platform: HomeSettingsProjectionV1['workosBroker']; edit: WorkosPlatformEdit }>;
 }>): Promise<boolean> {
     const account = await captureWorkosAccount(input.scope);
     try {
         const custody = bindUiBrokerAccount(account);
+        if (custody.kind === 'unbound' && custody.matchesInstalledPin) {
+            return connectedAccountBrokerFailure('workos_platform_unavailable');
+        }
+        const { platform, edit } = await input.readEdit();
+        const previous = platform?.binding;
         if (custody.kind !== 'bound') {
-            if (custody.kind === 'unbound' && custody.matchesInstalledPin) {
+            if (platform && (edit.kind === 'save' || previous)) {
                 return connectedAccountBrokerFailure('workos_platform_unavailable');
             }
             return false;
         }
         const { broker } = custody;
-        const { previous, edit } = await input.readEdit();
         const { homeId, brokerId } = broker.pin;
         if (previous && (previous.homeId !== homeId || previous.brokerId !== brokerId)) {
             return connectedAccountBrokerFailure('workos_platform_unavailable');

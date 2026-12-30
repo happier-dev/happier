@@ -1,6 +1,7 @@
 import { ConversationProviderConnectionInputV1Schema, ConversationResolvedEndpointV1Schema } from '@happier-dev/channels-protocol/v1';
 import type { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
 import { readBrokerSavedSecretConsentV1, type BrokerHostedSavedSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { BrokerDataViewDeliveryOperandV1, BrokerDataViewDeliveryResultV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -44,7 +45,7 @@ type Input = Readonly<{
 }>;
 
 export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
-    { ok: true; result: Result } | ReturnType<typeof brokerFailure>
+    { ok: true; result: Result } | ActionExecuteFailure
 > {
     const { operand, requester, entries, settings, scheduledFor, signal } = input;
     const { source, delivery } = operand;

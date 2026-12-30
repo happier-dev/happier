@@ -536,7 +536,7 @@ export async function setHomeSettings(params: Readonly<{
                     const clientId = Object.hasOwn(values, 'WORKOS_CLIENT_ID')
                         ? values.WORKOS_CLIENT_ID : settings.entries.find(entry => entry.key === 'WORKOS_CLIENT_ID')?.value;
                     return {
-                        previous: settings.workosBroker?.binding,
+                        platform: settings.workosBroker,
                         edit: 'replace' in workosKey
                             ? { kind: 'save', clientId, apiKey: workosKey.replace }
                             : { kind: 'remove' },

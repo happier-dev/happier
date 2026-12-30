@@ -14,6 +14,8 @@ const id = z.string().check(z.minLength(1));
 const target = { startOperationId: id, sessionId: id };
 const turn = { turnId: id, agentTurnId: id };
 export const privateBrokerStartedTurnSchema = z.strictObject({ ...turn, providerSessionId: id });
+const checkpointTool = z.strictObject({ callId: id, status: z.enum(['running', 'completed']) });
+const checkpointTools: z.ZodMiniType<readonly z.output<typeof checkpointTool>[], readonly z.input<typeof checkpointTool>[]> = z.array(checkpointTool);
 const startRetryRead = z.strictObject({ previousJob: BrokerJobV1Schema });
 
 const sendProof = { operationId: z.uuid(), pressDigest: id };
@@ -37,7 +39,7 @@ export const privateBrokerSessionRequestSchema = z.discriminatedUnion('kind', [
             assistant: z.optional(z.string()),
             closedAssistant: z.optional(z.string()),
             reasoning: z.optional(z.string()),
-            tools: z.optional(z.array(z.strictObject({ callId: id, status: z.enum(['running', 'completed']) }))),
+            tools: z.optional(checkpointTools),
         })),
     }) }),
     z.strictObject({ kind: z.literal('read'), ...target, after: z.nullable(z.string()), retainedTurn: z.optional(z.strictObject(turn)),

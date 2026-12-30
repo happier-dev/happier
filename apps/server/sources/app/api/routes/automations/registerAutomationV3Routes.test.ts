@@ -1102,6 +1102,7 @@ describe("registerAutomationV3Routes", () => {
             occurrenceEvidenceEqualityTag: null,
             causeSourceSelectorId: null,
             triggerEvidenceEnvelope: null,
+            admittedPresetPlacement: null,
             executionInputEnvelope: null,
             executionDispatchCommittedAt: null,
             executionDispatchDueAt: null,

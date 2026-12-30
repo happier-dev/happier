@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { GSC_OAUTH_AUTHORIZE_URL, SEO_ACTION_IDS, gscServiceRef, seoActionId } from '@happier-dev/plugins-seo/identity';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { BROKER_ENTRIES_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { BROKER_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -59,7 +60,8 @@ export async function enrollGscBrokerScheduleFixture(input: Readonly<{
     const permission = await prepareInstalledBrokerPermission(authority, {
         brokerId, wrappingKey, entries: [attempt], actionId: seoActionId(SEO_ACTION_IDS.gscSync),
         input: { property, accountId: connectedAccountId }, endsAt: Date.now() + gscDailySchedule.everyMs * 4,
-        subject: { kind: 'schedule', automationId, triggerId, triggerRevision: 1, schedule: gscDailySchedule },
+        subject: { kind: 'schedule', automationId, triggerId: AutomationTriggerIdSchema.parse(triggerId),
+            triggerRevision: 1, schedule: gscDailySchedule },
     });
     if (!permission) throw new Error('Expected the App to sign Search Console consent');
     const allowed = await post(BROKER_PERMISSIONS_PATH_V1, permission.enrollment);

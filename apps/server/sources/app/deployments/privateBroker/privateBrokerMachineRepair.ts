@@ -88,7 +88,9 @@ export function registerBrokerMachineRepair(app: FastifyInstance, store: Store, 
             return { key, consumed };
         });
         if (!admission) return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
-        const result = await runConsumedPrivateBrokerOperation({
+        const result = await runConsumedPrivateBrokerOperation<
+            typeof admission.key, ReturnType<typeof BrokerMachineRepairRestartSuccessV1Schema.parse>
+        >({
             store, operationId, digest, signal, success: BrokerMachineRepairRestartSuccessV1Schema,
             consume: async () => admission.consumed ? admission.key : undefined,
             readOutcome: () => store.readOutcome(operationId),

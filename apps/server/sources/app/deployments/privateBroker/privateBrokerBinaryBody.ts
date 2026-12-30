@@ -5,7 +5,7 @@ export { BROKER_BINARY_CONTENT_TYPE_V1 as BROKER_BINARY_CONTENT_TYPE,
 
 export function readBrokerBinaryBody(stream: Readable, signal: AbortSignal) {
     const iterator = stream[Symbol.asyncIterator]();
-    let buffer = Buffer.alloc(0);
+    let buffer: Buffer = Buffer.alloc(0);
     async function read(max: number) {
         signal.throwIfAborted();
         if (!buffer.length) {

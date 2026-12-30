@@ -365,7 +365,9 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
                 if (!stoppedResult.ok) return stoppedResult;
                 const current = MachineProvisionerObservationV1Schema.parse(await invoke(inspect, { resource }));
                 if (current.availability === 'absent') return gone();
-                if (current.availability !== 'present' || !['stopped', 'suspended'].includes(current.power)) return brokerUncertain();
+                if (current.availability !== 'present' || (current.power !== 'stopped' && current.power !== 'suspended')) {
+                    return brokerUncertain();
+                }
             }
             if (!provisioner.actions.destroy) return brokerUnavailable();
             const destroy = provisioner.actions.destroy;

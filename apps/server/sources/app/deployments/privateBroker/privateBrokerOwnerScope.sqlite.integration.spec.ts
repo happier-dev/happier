@@ -67,7 +67,7 @@ it.each(['replaces an administrator key', 'withdraws one entry'] as const)('%s w
                 id: 'fixture-use', actionId, effect: 'read', allowsScopedOwner: true, authenticationModeIds: { fixture: ['token'] },
                 inputSchema: z.strictObject({}),
                 async run({ credentials, http, signal }) {
-                    await http.request({ url: 'https://provider.example.test/use', method: 'GET',
+                    await http.request({ url: 'https://provider.example.test/use', method: 'GET', redirect: 'error',
                         headers: { authorization: credentials[0]!.grant } }, { signal });
                     return { accepted: true };
                 },
@@ -149,7 +149,7 @@ it.each(['replaces an administrator key', 'withdraws one entry'] as const)('%s w
         expect((await send(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, { operation: 'account.close', accountId, homeId })).statusCode).toBe(200);
         expect((await use(rotated, entryDigest)).statusCode).toBe(200);
         expect(providerCalls).toEqual(['original', 'independent', 'original']);
-        const retained = await storage.database.query('SELECT scope FROM broker_credential_binding WHERE entry_digest = $1', [entryDigest]);
+        const retained = await storage.database.query<{ scope: unknown }>('SELECT scope FROM broker_credential_binding WHERE entry_digest = $1', [entryDigest]);
         expect(retained.rows[0]?.scope).not.toHaveProperty('accountId');
 
         if (scenario === 'replaces an administrator key') {

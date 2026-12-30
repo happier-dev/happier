@@ -71,7 +71,9 @@ const selectedConnection = z.strictObject({
     signIn: z.optional(WorkosBrokerSignInLinkV1Schema),
 });
 
-function createWorkosFetch(http: Pick<HttpService, 'request'>): typeof fetch {
+type WorkosHttp = Pick<HttpService, 'request'>;
+
+function createWorkosFetch(http: WorkosHttp): typeof fetch {
     return async (input, init) => {
         const request = new Request(input, init);
         const { method, url, headers, signal } = request;
@@ -87,7 +89,7 @@ function createWorkosFetch(http: Pick<HttpService, 'request'>): typeof fetch {
     };
 }
 
-function platformFor(apiKey: string, settings: unknown, http: HttpService, signal: AbortSignal): Extract<WorkosPlatformConfigResolution, { available: true }> {
+function platformFor(apiKey: string, settings: unknown, http: WorkosHttp, signal: AbortSignal): Extract<WorkosPlatformConfigResolution, { available: true }> {
     const parsed = entrySettings.safeParse(settings);
     if (!parsed.success) throw platformUnavailable();
     const config = resolveWorkosPlatformConfig({ WORKOS_API_KEY: apiKey, WORKOS_CLIENT_ID: parsed.data.clientId },
@@ -96,7 +98,7 @@ function platformFor(apiKey: string, settings: unknown, http: HttpService, signa
     return config;
 }
 
-function clientFor(apiKey: string, settings: unknown, http: HttpService, signal: AbortSignal) {
+function clientFor(apiKey: string, settings: unknown, http: WorkosHttp, signal: AbortSignal) {
     return platformFor(apiKey, settings, http, signal).client;
 }
 

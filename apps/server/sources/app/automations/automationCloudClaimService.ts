@@ -65,7 +65,7 @@ export type CloudAutomationClaim = CloudClaimBase & (
         deployment: ReturnType<typeof readCloudSeoDeployment> }>
     | (Readonly<{ causeScheduledFor: number; occurrenceKey: string; triggerRevision?: number;
         manual?: true; socialBrokerPress?: SignedBrokerPressV1 }> &
-    Readonly<{ jobKind: 'social_publish'; siteId: string; scheduledPostId: string | null;
+    Readonly<{ jobKind: 'social_publish'; siteId: string; scheduledPostId: string;
         teamId: string | null; additionalScheduledPostIds?: readonly string[];
         recoveryOnly?: true; replayingBroker?: true; mediaHandoffs: readonly StoredCloudMediaHandoff[] }>
     )
@@ -529,8 +529,15 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 ? AutomationCloudGscTargetSchema.safeParse(run.cloudGrowthTarget) : null;
             const seoTarget = run.cloudJobKind === 'seo_crawl' ? readCloudSeoCrawlTarget(run.cloudGrowthTarget) : null;
             const seoPlacement = seoTarget && await readGrowthPlacementForAdmissionInTx(tx, run.accountId, seoTarget.siteId);
+            const socialClaim = socialCause && socialPostIds
+                ? { ...socialCause, scheduledPostId: socialPostIds[0] }
+                : null;
             const current = handoffs.success && (run.cloudJobKind === 'social_publish'
-                ? socialPostIds !== null
+                ? socialClaim !== null
+                    && (!manualSocial || (manualSocialRow?.value.automationId === run.automationId
+                        && manualSocialRow.value.siteId === run.cloudSiteId
+                        && (manualSocialRow.value.teamId ?? null) === run.cloudTeamId
+                        && handoffs.data.every(({ handoff }) => handoff.binding.scheduledAt === socialClaim.causeScheduledFor)))
                 : run.cloudJobKind === 'workflow_template'
                     ? learning?.success === true && scheduledCause !== null && handoffs.data.length === 0
                         && learning.data.target.siteId === run.cloudSiteId
@@ -545,12 +552,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 && automation.cloudDataViewRevision === run.cloudDataViewRevision
                 && trigger?.enabled === true && trigger.deletedAt === null
                 && trigger.revision === scheduledCause?.causeTriggerRevision);
-            const socialCurrent = run.cloudJobKind !== 'social_publish' || (socialCause !== null
-                && (!manualSocial || (manualSocialRow?.value.automationId === run.automationId
-                    && manualSocialRow.value.siteId === run.cloudSiteId
-                    && (manualSocialRow.value.teamId ?? null) === run.cloudTeamId
-                    && handoffs.data?.every(({ handoff }) => handoff.binding.scheduledAt === socialCause.causeScheduledFor))));
-            if (!current || !socialCurrent) {
+            if (!current) {
                 await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId,
                     previousState, state: recoveryOnly ? 'outcome_uncertain' : 'failed',
                     errorCode: recoveryOnly ? 'cloud_effect_outcome_unknown' : 'cloud_occurrence_superseded',
@@ -601,10 +603,10 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 : seoTarget && seoPlacement
                 ? { ...base, jobKind: 'seo_crawl', siteId: seoTarget.siteId, seoTarget,
                     placementRevision: seoPlacement.revision, schedule: scheduledCause, deployment: deployedSeo }
-                : run.cloudJobKind === 'social_publish'
-                    ? { ...base, ...socialCause!, jobKind: 'social_publish', siteId: run.cloudSiteId!,
+                : socialClaim
+                    ? { ...base, ...socialClaim, jobKind: 'social_publish', siteId: run.cloudSiteId!,
                         ...(socialDraftRevision === undefined ? {} : { triggerRevision: socialDraftRevision }),
-                        scheduledPostId: run.cloudScheduledPostId, teamId: run.cloudTeamId,
+                        teamId: run.cloudTeamId,
                         ...(socialBrokerPress ? { socialBrokerPress } : {}),
                         mediaHandoffs: handoffs.data!, ...(recoveryOnly ? { recoveryOnly: true as const } : {}),
                         ...(replayingBroker ? { replayingBroker: true as const } : {}),

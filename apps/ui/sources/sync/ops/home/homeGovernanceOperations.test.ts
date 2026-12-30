@@ -769,6 +769,7 @@ it('saves a WorkOS key through its Home Broker and opens only the portal answer 
         const { submitted, granted, pressed } = trace;
         if (!submitted || !granted || !pressed) throw new Error('Expected enrollment, permission, and activation');
         const { entry, signature, sealedSecret } = submitted;
+        if (!sealedSecret) throw new Error('Expected the sealed WorkOS key');
         const header = { ...entry };
         const { sealedSecretDigest: _sealedDigest, ...sealingHeader } = header;
         const plaintext = await openXWingBoxV1WithPortableKem({
@@ -938,10 +939,13 @@ it('saves a WorkOS key through its Home Broker and opens only the portal answer 
             press: { request: { actionId: WORKOS_BROKER_ACTIONS.bindDirectory, entries: [{ entryDigest: permission.entryDigest }] } },
         });
 
-        config.mockReturnValue({ happierCloudBrokerPin: { ...brokerPin, homeOrigin: 'https://other-home.test' } });
-        await expect(homeOperations.setHomeSettings({ scope, expectedRevision: settingsBefore.revision, currentSettings: settingsBefore,
-            values: { WORKOS_CLIENT_ID: clientId }, secrets: { WORKOS_API_KEY: { replace: apiKey } },
-        })).resolves.toMatchObject({ kind: 'failed', failure: { code: 'workos_platform_unavailable' } });
+        if (outcome.kind !== 'succeeded') throw new Error('Expected the Home WorkOS binding');
+        for (const appPin of [undefined, { ...brokerPin, homeOrigin: 'https://other-home.test' }]) {
+            config.mockReturnValue({ happierCloudBrokerPin: appPin });
+            await expect(homeOperations.setHomeSettings({ scope, expectedRevision: outcome.value.revision, currentSettings: outcome.value,
+                values: { WORKOS_CLIENT_ID: clientId }, secrets: { WORKOS_API_KEY: { replace: apiKey } },
+            })).resolves.toMatchObject({ kind: 'failed', failure: { code: 'workos_platform_unavailable' } });
+        }
         expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
         expect(harness.requestsFor(HOME_BROKER_ENTRIES_PATH_V1)).toHaveLength(2);
     } finally {

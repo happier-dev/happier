@@ -6313,7 +6313,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         const cloudGrowth = params.input.cloudGrowth;
         if (cloudGrowth?.jobKind === 'gsc_sync') {
             assertAuthoredCloudGscCredential(cloudGrowth);
-            if (cloudGrowth.broker && params.input.triggers[0]?.intervalStartsAt === undefined) {
+            const triggerItem = params.input.triggers[0];
+            if (cloudGrowth.broker && (triggerItem?.kind !== 'existing' || triggerItem.intervalStartsAt === undefined)) {
                 throw new AutomationValidationError('A reviewed first occurrence requires a Search Console interval');
             }
         }

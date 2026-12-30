@@ -39,16 +39,16 @@ export async function verifyBrokerRequest(
 }
 
 /** Consume before the effect. A lost acknowledgement and a lost result both preserve the durable consume. */
-export async function runPrivateBrokerOperation<T extends z.ZodMiniType<object>>(input: Readonly<{
+export async function runPrivateBrokerOperation<T extends { ok: true }>(input: Readonly<{
     store: BrokerStore;
     request: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'> & { operationId: string };
     digest: string;
-    success: T;
+    success: z.ZodMiniType<T>;
     standing?: Parameters<BrokerStore['consume']>[2];
     requireActiveBindingForReplay?: boolean;
     signal: AbortSignal;
     run: (envelope: PrivateBrokerCredentialEnvelopeV1 | null) => Promise<unknown>;
-}>): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
+}>): Promise<T | z.output<typeof ActionExecuteFailureSchema>> {
     return runConsumedPrivateBrokerOperation({
         ...input,
         operationId: input.request.operationId,
@@ -58,20 +58,20 @@ export async function runPrivateBrokerOperation<T extends z.ZodMiniType<object>>
     });
 }
 
-export async function runConsumedPrivateBrokerOperation<C extends object, T extends z.ZodMiniType<object>>(input: Readonly<{
+export async function runConsumedPrivateBrokerOperation<C extends object, T extends { ok: true }>(input: Readonly<{
     store: BrokerStore;
     operationId: string;
     digest: string;
-    success: T;
+    success: z.ZodMiniType<T>;
     signal: AbortSignal;
     consume: () => Promise<C | BrokerEntryConsumeRefusal | undefined>;
     readOutcome: () => ReturnType<BrokerStore['readOutcome']>;
     /** Only for an admitted effect whose provider can prove recovery of this exact signed request. */
     resumeUnsettled?: () => C;
     preInvocationFailure?: typeof brokerUnavailable;
-    settle?: (result: z.output<T> | z.output<typeof ActionExecuteFailureSchema>) => Promise<void>;
+    settle?: (result: T | z.output<typeof ActionExecuteFailureSchema>) => Promise<void>;
     run: (consumed: C) => Promise<unknown>;
-}>): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
+}>): Promise<T | z.output<typeof ActionExecuteFailureSchema>> {
     const { store, operationId, digest, signal } = input;
     if (signal.aborted) return brokerUnavailable();
     const settlement = z.union([input.success, ActionExecuteFailureSchema]);

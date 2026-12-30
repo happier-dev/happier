@@ -7,6 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BrokerPermissionEnrollmentSuccessV1Schema, HOME_BROKER_PERMISSIONS_PATH_V1, } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -109,7 +110,8 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                         async run({ input, http, signal, requester, credentials }) {
                             requesters.push(requester);
                             await http.request({
-                                url: 'https://provider.example.test/post', method: 'POST', body: JSON.stringify(input),
+                                url: 'https://provider.example.test/post', method: 'POST', redirect: 'error',
+                                body: new TextEncoder().encode(JSON.stringify(input)),
                                 headers: { authorization: `Bearer ${credentials[0]!.grant}` },
                             }, { signal });
                             return { posted: true, providerResult: 'private-provider-result' };
@@ -158,7 +160,7 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                 const control = await prepareInstalledBrokerPermission(authority, {
                     brokerId, wrappingKey, entries: [selected],
                     subject: {
-                        kind: 'schedule', automationId: randomUUID(), triggerId: randomUUID(), triggerRevision: 0,
+                        kind: 'schedule', automationId: randomUUID(), triggerId: AutomationTriggerIdSchema.parse(randomUUID()), triggerRevision: 0,
                         schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 },
                     },
                     actionId, input: { text: 'Approved text' }, endsAt: Date.now() + 120_000,
@@ -168,7 +170,7 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                 expect(acceptedControl.statusCode, acceptedControl.body).toBe(201);
 
                 const signForMember = async (
-                    accountId: string, signingPublicKey: string, replaces?: PermissionInput['replaces'], selectedEntry = selected, shareId = resourceId,
+                    accountId: string, signingPublicKey: string, replaces?: PermissionInput['replaces'], selectedEntry = selected, shareId: string = resourceId,
                 ) => {
                     const candidate = await prepareInstalledBrokerPermission(authority, {
                         brokerId, wrappingKey, entries: [selectedEntry], replaces,
@@ -198,7 +200,7 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                 await expectEnrolled(await signForMember(otherMember.id, otherMember.publicKey));
                 const other = await signForMember(otherMember.id, otherMember.publicKey);
                 await expectEnrolled(other);
-                const livePermissions = async (shareId = resourceId, memberId = otherMember.id) => {
+                const livePermissions = async (shareId: string = resourceId, memberId = otherMember.id) => {
                     const { rows } = await storage.database.query<{ id: string }>(`
                         SELECT target #>> '{permission,permissionId}' AS id
                         FROM broker_credential_binding

@@ -3,8 +3,11 @@ import {
     HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
     type BrokerPermissionEnrollmentV1, type BrokerPermissionRefV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import type { AutomationStoredContentEnvelopeV1 } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import type {
+    AutomationStoredContentEnvelopeV1, ENCRYPTED_STORED_CONTENT_SCHEMA, PLAIN_STORED_CONTENT_SCHEMA,
+} from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
@@ -16,11 +19,18 @@ import {
 } from './actionBrokerSchedulePermission';
 
 type Bound = Extract<ReturnType<typeof bindUiBrokerAccount>, { kind: 'bound' }>['broker'];
-type Draft = Omit<Extract<Parameters<typeof prepareInstalledBrokerPermission>[1], { actionId: unknown }>, 'brokerId' | 'wrappingKey' | 'replaces' | 'withdrawsPredecessor'>;
-type SchedulePermission = Readonly<{
+type Draft = Omit<
+    Extract<Parameters<typeof prepareInstalledBrokerPermission>[1], { subject: { kind: 'schedule' } }>,
+    'brokerId' | 'wrappingKey' | 'replaces' | 'withdrawsPredecessor'
+>;
+type ScheduleStopInput = Readonly<
+    | (Omit<z.output<typeof PLAIN_STORED_CONTENT_SCHEMA>, 'v'> & { v: JsonValue })
+    | z.output<typeof ENCRYPTED_STORED_CONTENT_SCHEMA>
+>;
+type SchedulePermission<Stop = ScheduleStopInput> = Readonly<{
     brokerId: string;
     permission: z.output<typeof BrokerPermissionRefV1Schema>;
-    stop: AutomationStoredContentEnvelopeV1;
+    stop: Stop;
 }>;
 
 export type InstalledBrokerScheduleStop = Readonly<{
@@ -35,7 +45,7 @@ export const installedBrokerScheduleStopFields = {
     permission: BrokerPermissionRefV1Schema,
     receiptPublicKey: z.string(),
     withdrawalSeed: z.string(),
-    predecessor: z.optional(z.lazy((): z.ZodType<InstalledBrokerScheduleStop> => stopContent)),
+    predecessor: z.optional(z.lazy((): z.ZodMiniType<InstalledBrokerScheduleStop> => stopContent)),
 };
 const stopContent = z.strictObject(installedBrokerScheduleStopFields);
 const stopContentKind = 'plugin_collection_private_payload';
@@ -75,7 +85,7 @@ export async function postInstalledBrokerScheduleWithdrawal(bound: Bound, ownerA
 
 export async function enrollInstalledBrokerSchedule(
     bound: Bound, input: Draft, previous?: SchedulePermission,
-): Promise<SchedulePermission> {
+): Promise<SchedulePermission<AutomationStoredContentEnvelopeV1>> {
     const predecessor = previous && await openInstalledBrokerScheduleStop(bound, previous);
     const authority = await bound.authority();
     const { brokerId, wrappingKey } = bound.pin;

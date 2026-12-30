@@ -187,7 +187,7 @@ export async function revokeTeamCredentialAudienceForMembershipsInTx(
         teamId: input.teamId,
         memberships: input.memberships,
     });
-    if (memberGrants.length === 0 && recipientMaterials.size === 0) return {};
+    if (memberGrants.length === 0 && recipientMaterials.size === 0) return;
 
     if (memberGrants.length > 0) {
         const grantedMembershipIds = [...new Set(memberGrants.map(row => row.teamMembershipId))];

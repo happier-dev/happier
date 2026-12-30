@@ -183,9 +183,9 @@ export function resolveAnalyticsViewAlertSeriesV1(view: AnalyticsViewDefinitionV
 export function resolveHostedDatabaseViewDeliveryProjectionV1(
     view: Extract<SavedAnalyticsViewV1, { source: { kind: 'database-query' } }>,
     intent: 'alert' | 'digest' | undefined,
-) {
+): Readonly<{ reportTable?: true; series?: AnalyticsViewSeriesMappingV1 }> {
     const { presentation } = view;
-    if (intent === 'digest' && presentation.kind === 'table') return { reportTable: true as const };
+    if (intent === 'digest' && presentation.kind === 'table') return { reportTable: true };
     return intent !== undefined && presentation.series ? { series: presentation.series } : {};
 }
 

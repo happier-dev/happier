@@ -24,7 +24,7 @@ export function preparePendingCloudInputPress(params: Readonly<{
   signal?: AbortSignal;
   personAuthoredInApp: boolean;
   isCurrent: () => boolean;
-}>): NonNullable<Parameters<typeof sync.updatePendingMessage>[3]>['prepareBrokerPress'] {
+}>): NonNullable<Parameters<typeof sync.updatePendingMessage>[4]>['prepareBrokerPress'] {
   const { account, session, context, signal, personAuthoredInApp, isCurrent } = params;
   const ownerMetadata = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata;
   if (!ownerMetadata?.runtime?.cloudBrokerStartOperationId) return undefined;

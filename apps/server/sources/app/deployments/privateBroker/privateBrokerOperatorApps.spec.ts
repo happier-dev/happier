@@ -21,7 +21,7 @@ const env = {
 
 const base = {
     state: 'broker-state', callbackUrl: 'https://broker.example.test/v1/broker/oauth/callback',
-    signal: new AbortController().signal,
+    destination: null, signal: new AbortController().signal,
 };
 const { slack, discord } = HOME_CHANNEL_APP_PLUGIN_IDS_V1;
 const loader = readHostedBrokerContributions([], { operatorApps: readHostedBrokerOperatorApps(env) });

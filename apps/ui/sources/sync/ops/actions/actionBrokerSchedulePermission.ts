@@ -56,7 +56,26 @@ type PreparePermission = Readonly<{
     target: JsonValue;
 }>);
 
-export async function prepareInstalledBrokerPermission(authority: InstalledBrokerJobAuthority, input: PreparePermission) {
+type PrepareEventPermission = Extract<PreparePermission, { event: unknown }>;
+type PreparedPermission<Permission extends BrokerPermissionEnrollmentV1['permission'] = BrokerPermissionEnrollmentV1['permission']> = {
+    enrollment: Omit<BrokerPermissionEnrollmentV1, 'permission'> & { permission: Permission };
+    ref: BrokerPermissionRefV1;
+    receiptPublicKey: string;
+    withdrawalSeed?: string;
+};
+
+export function prepareInstalledBrokerPermission(
+    authority: InstalledBrokerJobAuthority, input: PrepareEventPermission,
+): Promise<PreparedPermission<BrokerEventPermissionV1> | null>;
+export function prepareInstalledBrokerPermission(
+    authority: InstalledBrokerJobAuthority, input: Exclude<PreparePermission, PrepareEventPermission>,
+): Promise<PreparedPermission<BrokerPermissionV1> | null>;
+export function prepareInstalledBrokerPermission(
+    authority: InstalledBrokerJobAuthority, input: PreparePermission,
+): Promise<PreparedPermission | null>;
+export async function prepareInstalledBrokerPermission(
+    authority: InstalledBrokerJobAuthority, input: PreparePermission,
+): Promise<PreparedPermission | null> {
     const { keyId, publicKey } = input.wrappingKey;
     const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
     const computer = 'actionId' in input && !('event' in input) ? input.computer : undefined;
@@ -100,7 +119,7 @@ export async function prepareInstalledBrokerPermission(authority: InstalledBroke
         try {
             const issuedAt = 'event' in input ? Math.floor(Date.now() / 1000) * 1000 : Date.now();
             const header = {
-                v: 1 as const, brokerId, homeId, permissionId: computer?.permissionId ?? ('actionId' in input ? input.permissionId : undefined) ?? randomUUID(), ownerAccountId: accountId,
+                v: 1 as const, brokerId, homeId, permissionId: computer?.permissionId ?? ('permissionId' in input ? input.permissionId : undefined) ?? randomUUID(), ownerAccountId: accountId,
                 entries: digests.map(entryDigest => ({ entryDigest })),
                 ...terms,
                 ...(input.replaces ? { replaces: input.replaces } : {}),

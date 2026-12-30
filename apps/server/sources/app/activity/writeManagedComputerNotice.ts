@@ -15,9 +15,10 @@ const titles: Record<Exclude<ManagedComputerNoticeSourceV1['cause'], 'spending_l
 type SpendingLimitTarget = Extract<ManagedComputerNoticeSourceV1, { cause: 'spending_limit' }>['target'];
 
 /** The App says the same in the reader's language (`inboxItems.ts`). */
-function spendingLimitTitle({ period, teamId, providerId }: SpendingLimitTarget): string {
+function spendingLimitTitle(target: SpendingLimitTarget): string {
+    const { period, teamId } = target;
     if (period === 'day') return teamId ? 'Team’s daily cloud limit reached' : 'Daily cloud limit reached';
-    if (providerId) return 'Monthly provider limit reached';
+    if (target.providerId) return 'Monthly provider limit reached';
     return teamId ? 'Team’s monthly cloud limit reached' : 'Monthly cloud limit reached';
 }
 

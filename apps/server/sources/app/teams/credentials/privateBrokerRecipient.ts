@@ -227,7 +227,7 @@ export async function removeTeamCredentialRecipientRowsInTx(
     broker: Readonly<{ kind: 'preserve' } | { kind: 'end'; actorAccountId?: string }>,
 ): Promise<void> {
     const directIds = [];
-    const ending = [];
+    const ending: Array<{ row: TeamCredentialBrokerWithdrawalRow; actor: string }> = [];
     for (const row of rows) {
         const stored = readStoredTeamCredentialBrokerPermission(row);
         if (!stored) directIds.push(row.id);
