@@ -3887,8 +3887,10 @@ test('source server retains the shipped public-profile fonts after source inputs
   await writeFile(join(server, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
   await writeFile(join(server, 'tsconfig.json'), '{}');
   await cp(fileURLToPath(new URL(`../../../server/${renderer}`, import.meta.url)), join(server, renderer));
-  const coverage = join(dirname(renderer), 'publicProfileFontCoverage.generated.ts');
-  await cp(fileURLToPath(new URL(`../../../server/${coverage}`, import.meta.url)), join(server, coverage));
+  for (const name of ['publicProfileFontCoverage.generated.ts', 'publicProfileFontFiles.ts']) {
+    const source = join(dirname(renderer), name);
+    await cp(fileURLToPath(new URL(`../../../server/${source}`, import.meta.url)), join(server, source));
+  }
   await writeFile(join(server, 'sources/main.ts'), `export { readPublicProfileFont, PUBLIC_PROFILE_FONT_FILES } from './app/account/profile/render/publicProfileFonts';`);
   await writeFile(join(server, 'scripts/migrate.full.deploy.ts'), `export { readPublicProfileFont } from '../sources/app/account/profile/render/publicProfileFonts';`);
   await cp(fileURLToPath(new URL('../../../server/assets/public-profile', import.meta.url)), join(server, 'assets/public-profile'), { recursive: true });
@@ -3908,13 +3910,16 @@ test('source server retains the shipped public-profile fonts after source inputs
   await rename(join(server, 'assets'), fixture.path('retired-server-assets'));
   await rename(fonts, fixture.path('retired-ui-fonts'));
   const loaded = await import(pathToFileURL(runtime.entrypoint));
-  for (const face of ['regular', 'medium', 'semiBold', 'cjk', 'arabic', 'emoji']) {
+  const faces = Object.keys(loaded.PUBLIC_PROFILE_FONT_FILES);
+  assert.ok(['arabic', 'hebrew', 'thai', 'devanagari'].every(face => faces.includes(face) && faces.includes(`${face}SemiBold`)));
+  for (const face of faces) {
     const font = await loaded.readPublicProfileFont(face);
     assert.deepEqual(font.bytes, expectedBytes.get(loaded.PUBLIC_PROFILE_FONT_FILES[face]),
       `exact shipped ${face} remains readable without source assets`);
     assert.ok(font.path.startsWith(runtime.runtimeDir + sep), 'physical font path belongs to the retained runtime');
   }
-  for (const name of ['LICENSE-Inter.txt', 'LICENSE-NotoSansCJK.txt', 'LICENSE-NotoSansArabic.txt', 'LICENSE-NotoEmoji.txt']) {
+  for (const name of ['LICENSE-Inter.txt', 'LICENSE-NotoSansCJK.txt', 'LICENSE-NotoSansArabic.txt', 'LICENSE-NotoSansHebrew.txt',
+    'LICENSE-NotoSansThai.txt', 'LICENSE-NotoSansDevanagari.txt', 'LICENSE-NotoEmoji.txt']) {
     assert.match(await readFile(join(runtime.runtimeDir, 'assets/public-profile', name), 'utf8'), /SIL OPEN FONT LICENSE/);
   }
 });
