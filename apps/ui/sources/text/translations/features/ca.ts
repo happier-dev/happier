@@ -14771,7 +14771,6 @@ const machineDetailPageTranslations = { ca: translated({
                     command: "Ordre",
                     using: "Usa",
                     running: "En execució",
-                    frees: "Allibera",
                     gentler: "Més suau",
                     app: "App",
                     folder: "Carpeta",

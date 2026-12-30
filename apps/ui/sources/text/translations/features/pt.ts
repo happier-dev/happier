@@ -14765,7 +14765,6 @@ const machineDetailPageTranslations = { pt: translated({
                     command: "Comando",
                     using: "Usando",
                     running: "Rodando",
-                    frees: "Libera",
                     gentler: "Mais suave",
                     app: "App",
                     folder: "Pasta",

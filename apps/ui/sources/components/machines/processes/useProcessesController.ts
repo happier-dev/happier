@@ -28,6 +28,7 @@ import { createFrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDo
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { formatMachineDuration } from '@/components/machines/durationWords';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -141,7 +142,7 @@ const PLATFORM_NAMES = {
 } as const;
 
 function durationSince(startedAtMs: number): string {
-  return formatRelativeTimeShort(startedAtMs, Date.now());
+  return formatMachineDuration(Math.max(0, Date.now() - startedAtMs));
 }
 
 function readActionResult<T>(
@@ -230,7 +231,7 @@ function describeCleanupSkipReason(code: string | undefined): string | undefined
 
 /**
  * The tab's one controller for what a person does to rows (plan 30 PROC-18, R16): Stop is gentle and
- * immediate with Start again; Kill asks; anything not proven is re-checked when confirmed. Every effect is
+ * immediate with Start again; Kill asks, and checks one process again while it asks. Every effect is
  * a canonical Process or Session lifecycle Action. Approval belongs to that Action's policy.
  */
 export function useProcessesController(
@@ -676,7 +677,9 @@ export function useProcessesController(
                 detail: t(`machineProcesses.detail.reasons.${met.reason}`),
               }
             : null,
-          ...(proven ? {} : { recheck: recheck(row.ref) }),
+          // Every kill of one process says it's still the same one (lab r3b `tab-kill`).
+          recheck: recheck(row.ref),
+          proven,
           confirmLabel: t('machineProcesses.kill.confirmProcess'),
       });
     },

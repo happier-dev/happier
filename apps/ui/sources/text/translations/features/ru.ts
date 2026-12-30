@@ -14815,7 +14815,6 @@ const machineDetailPageTranslations = { ru: translated({
                     command: "Команда",
                     using: "Использует",
                     running: "Работает",
-                    frees: "Освободит",
                     gentler: "Мягче",
                     app: "Приложение",
                     folder: "Папка",

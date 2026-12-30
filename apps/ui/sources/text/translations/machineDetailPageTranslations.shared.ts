@@ -2518,7 +2518,6 @@ export const english = {
                 command: 'Command',
                 using: 'Using',
                 running: 'Running',
-                frees: 'Frees',
                 gentler: 'Gentler',
                 app: 'App',
                 folder: 'Folder',

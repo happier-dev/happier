@@ -14687,7 +14687,6 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     command: "指令",
                     using: "佔用",
                     running: "執行",
-                    frees: "釋放",
                     gentler: "較溫和",
                     app: "應用程式",
                     folder: "資料夾",

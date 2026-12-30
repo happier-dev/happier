@@ -1304,10 +1304,18 @@ describe('MachineProcessesTab', () => {
     const kills: unknown[] = [];
     const { screen } = await mount({ sessionPane: true, askBeforeKill: true, reply: (rpc) => {
       if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_KILL) kills.push(rpc.payload);
+      if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_CHECK) return { checks: [{ ref: (rpc.payload as { refs: string[] }).refs[0], present: true, identityEqual: true, level: 'proven' }] };
       return undefined;
     } });
     await act(async () => { chooseMenuItem(screen, 'p:r48231', 'kill'); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-process-confirm')).not.toBeNull()); });
+    // Lab r3b `tab-kill`: how long it has run, and that it is still the same process. A proven one needs no wait.
+    expect(screen.findByTestId('machine-processes-kill-process-confirm')?.props.disabled).not.toBe(true);
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(textOf(screen.findByTestId('machine-processes-kill-process-note'))).toContain('same process, started');
+    });
+    expect(textOf(screen.findByTestId('machine-processes-kill-process'))).not.toMatch(/\bago\b/);
     expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({
       chrome: { title: t('machineProcesses.kill.processTitle', { name: 'node scripts/seed.js' }) } });
     expect(kills).toEqual([]);

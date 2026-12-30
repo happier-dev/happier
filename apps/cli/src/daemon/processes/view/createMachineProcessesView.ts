@@ -732,7 +732,8 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             return { row, ...(owner ? { owner } : {}), ...(row && answer.history?.[row.ref] ? { history: [...answer.history[row.ref]] } : {}) };
         },
         async check(request: MachineProcessesCheckInputV1, requester: ProcessRequester): Promise<MachineProcessesCheckResultV1> {
-            const { answer, unreadable } = await detailed(request, requester);
+            // One process carries why it's this owner's, as `get` does: the kill confirmation shows it.
+            const { answer, unreadable } = await detailed(request, requester, request.refs.length === 1 ? request.refs[0] : undefined);
             const rows = visibleRows(answer);
             const rowByPid = new Map<number, ProcessRowV1 | NotHappierRowV1>();
             for (const row of rows) {

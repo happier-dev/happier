@@ -14666,7 +14666,6 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                     command: "命令",
                     using: "占用",
                     running: "运行",
-                    frees: "释放",
                     gentler: "更温和",
                     app: "应用",
                     folder: "文件夹",

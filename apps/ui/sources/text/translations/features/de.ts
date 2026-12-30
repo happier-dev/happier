@@ -14780,7 +14780,6 @@ const machineDetailPageTranslations = { de: translated({
                     command: "Befehl",
                     using: "Belegt",
                     running: "Läuft",
-                    frees: "Gibt frei",
                     gentler: "Sanfter",
                     app: "App",
                     folder: "Ordner",

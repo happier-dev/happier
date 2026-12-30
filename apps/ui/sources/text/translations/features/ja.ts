@@ -14726,7 +14726,6 @@ const machineDetailPageTranslations = { ja: translated({
                     command: "コマンド",
                     using: "使用量",
                     running: "実行時間",
-                    frees: "解放量",
                     gentler: "穏やかな方法",
                     app: "アプリ",
                     folder: "フォルダー",
