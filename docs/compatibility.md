@@ -3408,9 +3408,11 @@ A public model pack retained on a Machine can report `kind: null` when its
 cleanup record identifies the pack but lacks a usable runtime identity. These
 rows carry the existing public pack identity and report
 `runtimeSupported: false`. Installed rows remain removable through Local Models.
-Installed model resolution still verifies the selected pack. Retained
-installation records keep their existing format. Matching 0.3 Protocol,
-daemon and UI peers reload together.
+Installed model resolution still verifies the selected pack. Daemon install
+bookkeeping retains a rejected artifact independently of the latest attempt's
+diagnostic. Records carrying the earlier interrupted diagnostic still identify
+a rejected artifact. A successful install or removal clears the rejection.
+Matching 0.3 Protocol, daemon and UI peers reload together.
 
 ## Deployment traffic observation causes (unreleased 0.3)
 

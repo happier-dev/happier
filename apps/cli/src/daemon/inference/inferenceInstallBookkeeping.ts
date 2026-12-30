@@ -22,6 +22,8 @@ export type InstalledInferenceModel = Readonly<{
   updatedAtMs: number;
   progress: InferenceInstallProgress | null;
   lastError: string | null;
+  /** A retained artifact failed recovery validation, independently of the latest attempt. */
+  artifactRejected?: true;
 }>;
 
 type PersistedInstallState = Readonly<{
@@ -55,6 +57,10 @@ function sanitizePersistedInstallModel(model: InstalledInferenceModel): Installe
     lastError: model.lastError
       ? sanitizeInferenceInstallDiagnostic(model.lastError)
       : null,
+    artifactRejected: model.artifactRejected === true
+      || (model.state === 'error' && model.lastError === INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC)
+      ? true
+      : undefined,
   };
 }
 
@@ -179,6 +185,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
                   updatedAtMs: now(),
                   progress: { phase: 'complete', progress: 1 },
                   lastError: null,
+                  artifactRejected: undefined,
                 }
               : {
                   ...model,
@@ -190,6 +197,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
                     message: INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC,
                   },
                   lastError: INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC,
+                  artifactRejected: true,
                 };
             return [modelId, reconciled] as const;
           }),
@@ -291,6 +299,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
           updatedAtMs: now(),
           progress: publicProgress,
           lastError: publicProgress.phase === 'error' ? publicProgress.message ?? null : null,
+          artifactRejected: publicProgress.phase === 'complete' ? undefined : previousModel.artifactRejected,
         }).catch(error => {
           if (!progressWriteFailed) {
             progressWriteFailed = true;

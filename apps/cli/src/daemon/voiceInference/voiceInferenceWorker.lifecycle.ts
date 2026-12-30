@@ -145,10 +145,6 @@ type VoiceInferenceWorkerLifecycleParams = Readonly<{
   }>;
 }>;
 
-function isRejectedInterruptedInstall(installed: InstalledInferenceModel | null): boolean {
-  return installed?.state === 'error' && installed.lastError === INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC;
-}
-
 function sumManifestLoadedArtifactBytes(manifest: ModelPackManifest): number {
   return manifest.files.reduce((total, file) => total + Math.max(0, Math.trunc(file.sizeBytes)), 0);
 }
@@ -421,7 +417,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     // Interrupted-install reconciliation is the canonical integrity decision.
     // A retained pack.json is only a shallow recovery/discard locator and must
     // not overrule the verifier's durable error result after restart.
-    const reconciledArtifactRejected = isRejectedInterruptedInstall(installed);
+    const reconciledArtifactRejected = installed?.artifactRejected === true;
     // New installs await recovery before writing progress. Before recovery starts,
     // a persisted installing record is a stopped predecessor's checkpoint.
     const orphanedInstall = !recovery && installed?.state === 'installing';
@@ -566,7 +562,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     runtimeDescriptor: WarmRuntimeHandle['runtimeDescriptor'];
     supportArtifacts: WarmRuntimeHandle['supportArtifacts'];
   }>> {
-    if (isRejectedInterruptedInstall(await installBookkeeping.status(packId))) {
+    if ((await installBookkeeping.status(packId)).artifactRejected) {
       throw createVoiceInferenceError('model_not_installed');
     }
     if (publicEntry) {
