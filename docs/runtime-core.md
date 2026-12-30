@@ -6725,6 +6725,13 @@ still read the Run endpoint. Review surfaces consuming findings keep their
 authorized result reads: a retained reviewer can publish findings while its Run
 remains running.
 
+After a detached Run owned by the installed Account commits a transcript row,
+it can send a content-free Machine hint for that Run. Only open Run Details on
+that Account re-reads the existing authorized transcript source. Machine
+inventories and Follow stay quiet. Requester-scoped Runs and retained Runs
+without established owner custody keep their existing lifecycle notifications
+and catch up when opened or reloaded.
+
 For an attached Run, the Session host builds its executable engine adapter
 registry. The daemon snapshot service serves profile declarations from the
 current plugin registry and reuses their validated projection while source

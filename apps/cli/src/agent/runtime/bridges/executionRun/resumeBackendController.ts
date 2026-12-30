@@ -122,6 +122,8 @@ export function createExecutionRunResumeMaterialization(args: Readonly<{
 export async function resumeBackendControllerForResumableRun(args: Readonly<{
   runId: string;
   run: ExecutionRunState;
+  installedAccountId?: string;
+  onDetachedRunTranscriptChanged?: (runId: string) => void;
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   budgetRegistry: ExecutionBudgetRegistry | null;
@@ -233,7 +235,10 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
   }
   const pageOutput = resolveExecutionRunPageOutput(profile, args.run);
   const publishDetachedRunTranscript = pageOutput.journalsDetached
-    ? createDetachedExecutionRunTranscriptPublisher(args.runId, args.run.sidechainId) : undefined;
+    ? createDetachedExecutionRunTranscriptPublisher(args.runId, args.run.sidechainId, {
+        run: args.run, launch: args.projectLaunchContext, installedAccountId: args.installedAccountId,
+        onTranscriptChanged: args.onDetachedRunTranscriptChanged,
+      }) : undefined;
   args.budgetRegistry?.tryAcquireExecutionRun(args.runId, args.run.intent, args.run.requesterWorkAttributionV1);
 
   let backend: ExecutionRunHostRuntime;

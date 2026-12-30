@@ -13,6 +13,7 @@ import { bindApiSessionSocketSequenceMock, createApiSessionSocketStub, type ApiS
 import { createDeferred } from '@/testkit/async/deferred';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { logger } from '@/ui/logger';
+import * as installationStore from '@/daemon/identity/store';
 import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from './apiMachine';
 import type { RpcHandlerManager } from './rpc/RpcHandlerManager';
 import type { Machine, MachineMetadata } from './types';
@@ -123,6 +124,33 @@ async function reconnect(pair: Awaited<ReturnType<typeof connectPair>>) {
 }
 
 describe('ApiMachineClient reconnect race handling', () => {
+    it('replays a detached transcript hint without replacing either order of the requester lifecycle hint', async () => {
+        const installationId = '11111111-1111-4111-8111-111111111111';
+        // Only the stored installation is substituted; the real socket lifecycle owns replay.
+        const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+            version: 1, installationId, createdAt: 1, publicKey: 'fixture-public', privateKey: 'fixture-private',
+        });
+        try {
+            const pair = await connectPair();
+            pair.client.emitExecutionRunSourceUpdated('lifecycle-first', 'requester-first');
+            pair.client.emitDetachedRunTranscriptChanged('lifecycle-first');
+            pair.client.emitDetachedRunTranscriptChanged('transcript-first');
+            pair.client.emitExecutionRunSourceUpdated('transcript-first', 'requester-last');
+            const publications = (socket: ApiSessionSocketStub) => socket.emit.mock.calls
+                .filter(([event]) => event === 'execution-run-updated').map(([, payload]) => payload);
+            const frame = { machineId: 'machine-1', installationId };
+            const expected = [
+                { ...frame, runId: 'lifecycle-first', executionAuthorizationToken: 'requester-first' },
+                { ...frame, runId: 'lifecycle-first', transcriptChanged: true },
+                { ...frame, runId: 'transcript-first', transcriptChanged: true },
+                { ...frame, runId: 'transcript-first', executionAuthorizationToken: 'requester-last' },
+            ];
+            expect(publications(pair.first)).toEqual(expected);
+            await reconnect(pair);
+            expect(publications(pair.second)).toEqual(expected);
+        } finally { identity.mockRestore(); }
+    });
+
     it('publishes the current CLI version when registration retained no version, including reconnect', async () => {
         const pair = await connectPair();
         const manager = Reflect.get(pair.client, 'rpcHandlerManager') as RpcHandlerManager;

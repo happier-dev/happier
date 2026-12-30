@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/executionRuns';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
@@ -103,6 +104,13 @@ describe('useMachineExecutionRuns', () => {
         }
         await flushHookEffects();
         expect(reads()).toBe(1);
+        for (let index = 0; index < 3; index++) {
+            await act(async () => { notifyExecutionRunActivityFromUpdate(serverId, {
+                type: EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1, machineId: 'machine-one', runId: 'run-one',
+            }); });
+            await flushHookEffects();
+            expect(reads()).toBe(1);
+        }
         rpc.mockResolvedValue({ runs: [run('succeeded')] });
         await act(async () => { notifyExecutionRunActivityFromUpdate(serverId, { type: 'execution-run-updated', machineId: 'machine-one', runId: 'run-one' }); });
         await vi.waitFor(() => expect(hook.getCurrent().state.runs[0]?.status).toBe('succeeded'));

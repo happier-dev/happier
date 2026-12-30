@@ -447,6 +447,7 @@ type StartExecutionRunArgs = Readonly<{
   }>) => Promise<SessionInputAdmissionResultV1>;
   voiceAgentManager: VoiceAgentManager;
   onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
+  onDetachedRunTranscriptChanged?: (runId: string) => void;
   /**
    * Attach this exact retained Run occurrence to canonical target-aware Session
    * input. The bridge owns the composition; start only knows when a retained
@@ -956,7 +957,12 @@ async function startAdmittedExecutionRunInWorkspace(
   const callId = formatExecutionRunTranscriptCallId(args.params.intent, randomUUID());
   const sidechainId = callId;
   const publishDetachedRunTranscript = pageOutput.journalsDetached
-    ? createDetachedExecutionRunTranscriptPublisher(runId, sidechainId) : undefined;
+    ? createDetachedExecutionRunTranscriptPublisher(runId, sidechainId, {
+        run: { ...args.params, executionAuthorization },
+        launch: args.params.projectLaunchContext,
+        installedAccountId: args.runtimeAccountId,
+        onTranscriptChanged: args.onDetachedRunTranscriptChanged,
+      }) : undefined;
   const sendAcp: ExecutionRunTranscriptPublisher = publishDetachedRunTranscript ?? (pageOutput.writesSteps ? args.sendAcp : async () => {});
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: args.params.teamCredentialModel?.modelId ?? args.params.modelSelection?.modelId ?? args.params.modelId,

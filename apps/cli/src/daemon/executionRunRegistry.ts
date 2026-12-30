@@ -425,18 +425,19 @@ export function createRetainedExecutionRunTranscriptAppender(runId: string) {
   const statePath = retainedStatePath(runId);
   const transcriptPath = retainedTranscriptPath(runId);
   let storage: DeviceLocalSecretStorage | undefined;
-  return async (row: Omit<SessionStoredTranscriptRowV1, 'seq'>): Promise<void> => {
-    await serializeRetainedStateWrite(runId, async () => {
+  return async (row: Omit<SessionStoredTranscriptRowV1, 'seq'>): Promise<boolean> => {
+    return await serializeRetainedStateWrite(runId, async () => {
       // Deletion and GC serialize here too. A late observation must not recreate the journal.
       try {
-        if (!(await lstat(statePath)).isFile()) return;
+        if (!(await lstat(statePath)).isFile()) return false;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
         throw error;
       }
       storage ??= await readExistingDeviceLocalSecretStorage(configuration.deviceLocalSecretKeyFile);
       const ciphertext = storage.sealJson({ purpose: 'execution_run_transcript', value: { runId, row } });
       await appendProtectedJsonl(transcriptPath, [ciphertext], 'cache');
+      return true;
     });
   };
 }

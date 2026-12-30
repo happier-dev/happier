@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
 import { t } from '@/text';
 import { Dimensions, Platform } from 'react-native';
@@ -1352,6 +1353,75 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).slice(getCount)).toEqual([
             [SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: 'run_1', includeStructured: true, transcript: {} }],
         ]);
+    });
+
+    it('receives each committed detached transcript row while its Run is still active', async () => {
+        runState = liveRun({ turnInFlight: true });
+        const messages = ['The first saved step'];
+        getReply = async () => ({ ...wireResult(), transcript: {
+            messages: messages.map((message, index) => ({
+                id: `row-${index + 1}`, seq: index + 1, localId: `row-${index + 1}`, messageRole: 'event', createdAt: index + 1,
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'codex',
+                    data: { type: 'event', id: `step-${index + 1}`, data: { type: 'message', message } },
+                }, meta: { source: 'cli' } } },
+            })), hasMore: false, nextBeforeSeq: null,
+        } });
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        const visibleSteps = () => screen.findByType(ChainTranscriptList).props.messages.map(
+            (row: { event: { message: string } }) => row.event.message);
+        expect(visibleSteps()).toEqual(messages);
+        const accountSocket = boundary.accountSockets.find(socket =>
+            socket.serverUrl === home.homes.home!.serverUrl && socket.isConnected());
+        expect(accountSocket).toBeDefined();
+        const hint = (runId: string) => accountSocket!.trigger('ephemeral', {
+            type: EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1, machineId: 'm1', runId,
+        });
+        const detailReads = () => calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length;
+        expect(detailReads()).toBe(1);
+        for (const step of ['Second saved step', 'Third saved step', 'Fourth saved step']) {
+            messages.push(step);
+            await act(async () => hint('another-run'));
+            expect(detailReads()).toBe(messages.length - 1);
+            await act(async () => hint('run_1'));
+            await vi.waitFor(() => expect(visibleSteps()).toEqual(messages));
+            expect(detailReads()).toBe(messages.length);
+            expect(info().run).toMatchObject({ status: 'running', turnInFlight: true });
+        }
+
+        const readsBeforeBurst = detailReads();
+        const readJournal = getReply;
+        const firstRead = createDeferred<void>();
+        const trailingRead = createDeferred<void>();
+        getReply = async input => {
+            const snapshot = await readJournal(input);
+            await (detailReads() === readsBeforeBurst + 1 ? firstRead.promise : trailingRead.promise);
+            return snapshot;
+        };
+        try {
+            messages.push('Step captured by the slow read');
+            const firstSnapshot = [...messages];
+            await act(async () => hint('run_1'));
+            await vi.waitFor(() => expect(detailReads()).toBe(readsBeforeBurst + 1));
+            await act(async () => {
+                for (let index = 0; index < 10; index++) {
+                    messages.push(`Step committed during the slow read ${index}`);
+                    hint('run_1');
+                }
+            });
+            expect(detailReads()).toBe(readsBeforeBurst + 1);
+            await act(async () => firstRead.resolve());
+            await vi.waitFor(() => {
+                expect(visibleSteps()).toEqual(firstSnapshot);
+                expect(detailReads()).toBe(readsBeforeBurst + 2);
+            });
+            await act(async () => trailingRead.resolve());
+            await vi.waitFor(() => expect(visibleSteps()).toEqual(messages));
+            expect(detailReads()).toBe(readsBeforeBurst + 2);
+        } finally {
+            firstRead.resolve();
+            trailingRead.resolve();
+        }
     });
 
     it('reads a retained detached Run only while its Details panel is presented', async () => {

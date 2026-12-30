@@ -33,6 +33,7 @@ import { isMachineScopedSocketAdmissionCurrent, reconfirmMachineScopedSocketAdmi
 import { machinesRoutes } from '../routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '../testkit/sqliteFastify';
 import { ScmDiffSummaryResultRevisionHintSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredContentCompatibilityForSocket } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import * as logging from '@/utils/logging/log';
 import { resolveRedisAdapterValidationRedisUrl } from '../../../../scripts/resolveRedisAdapterValidationRedisUrl';
@@ -1229,7 +1230,11 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         },
     );
 
-    it.each(['execution-run-updated', 'scm-diff-summary-result-updated'] as const)('publishes %s only to its Account while the exact Machine publisher remains current', async event => {
+    it.each([
+        ['execution-run-updated', {}],
+        ['execution-run-updated', { transcriptChanged: true }],
+        ['scm-diff-summary-result-updated', {}],
+    ] as const)('publishes %s %j only to its Account while the exact Machine publisher remains current', async (event, activity) => {
         const owner = await db.account.create({ data: { publicKey: `run-owner-${randomUUID()}`, encryptionMode: 'plain' } });
         const shared = await db.account.create({ data: { publicKey: `run-shared-${randomUUID()}`, encryptionMode: 'plain' } });
         const machine = await createMachine(owner.id);
@@ -1252,18 +1257,19 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         } });
         const identity = event === 'execution-run-updated' ? { runId: 'detached-run' }
             : ScmDiffSummaryResultRevisionHintSchema.parse({ resultId: 'accepted-proposal', revision: 10 });
-        const payload = { machineId: machine.id, installationId: machine.installationId, ...identity };
+        const payload = { machineId: machine.id, installationId: machine.installationId, ...identity, ...activity };
+        const outboundType = 'transcriptChanged' in activity ? EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 : event;
         publisher.disconnect.mockImplementation(() => { publisher.connected = false; });
         const publisherConnection: ClientConnection = { userId: owner.id, connectionType: 'machine-scoped', machineId: machine.id,
             socket: publisher as unknown as Socket };
         eventRouter.addConnection(owner.id, publisherConnection);
         const updates = (index: number) => readers[index]!.socket.emit.mock.calls
-            .filter(([name, value]) => name === 'ephemeral' && value?.type === event)
+            .filter(([name, value]) => name === 'ephemeral' && (value?.type === event || value?.type === outboundType))
             .map(([, value]) => value);
         try {
             const publish = getSocketHandler(publisher, event);
             await publish(payload);
-            expect(updates(0)).toEqual([{ type: event, machineId: machine.id, ...identity }]);
+            expect(updates(0)).toEqual([{ type: outboundType, machineId: machine.id, ...identity }]);
             expect(updates(1)).toEqual([]);
             readers[0]!.socket.emit.mockClear();
             for (const invalid of [{ ...payload, machineId: 'another-machine' }, { ...payload, installationId: 'another-installation' },
@@ -1333,7 +1339,8 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         const payload = { machineId: machine.id, installationId: machine.installationId, ...identity,
             executionAuthorizationToken: executionAuthorization.token };
         const updates = (index: number) => readers[index]!.socket.emit.mock.calls
-            .filter(([name, value]) => name === 'ephemeral' && value?.type === event).map(([, value]) => value);
+            .filter(([name, value]) => name === 'ephemeral'
+                && (value?.type === event || value?.type === EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1)).map(([, value]) => value);
         try {
             const publish = getSocketHandler(publisher, event);
             await publish({ machineId: machine.id, installationId: machine.installationId, ...identity });
@@ -1349,6 +1356,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
                 { ...payload, executionAuthorizationToken: otherAuthorization.token },
                 { ...payload, executionAuthorizationToken: 'invalid' },
                 { ...payload, executionAuthorizationToken: executionAuthorization.token.slice(0, -8) },
+                ...(event === 'execution-run-updated' ? [{ ...payload, transcriptChanged: true }] : []),
                 { ...payload, installationId: 'another-installation' },
                 { ...payload, recipientAccountId: custodian.id },
             ]) await publish(invalid);
@@ -1379,20 +1387,21 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         const installationId = machine.installationId;
         const events = [
             ['execution-run-updated', { machineId: machine.id, installationId, runId: 'detached-run' }],
+            ['execution-run-updated', { machineId: machine.id, installationId, runId: 'detached-run', transcriptChanged: true }],
             ['scm-diff-summary-result-updated', { machineId: machine.id, installationId,
                 ...ScmDiffSummaryResultRevisionHintSchema.parse({ resultId: 'accepted-proposal', revision: 10 }) }],
             ['usage-sources-invalidated', { type: 'usage-sources-invalidated', machineId: machine.id, installationId }],
         ] as const;
-        let machineReads = 0;
+        const reads: string[] = [];
         const stopObserving = observeSqliteRequests({ before: request => {
-            if (request.model === 'Machine') machineReads += 1;
+            reads.push(`${request.model}.${request.action}`);
         } });
         try {
             for (const [event, payload] of events) {
                 for (let index = 0; index < 3; index += 1) await getSocketHandler(publisher, event)(payload);
             }
-            expect(reader.emit.mock.calls.filter(([name]) => name === 'ephemeral')).toHaveLength(9);
-            expect(machineReads).toBe(0);
+            expect(reader.emit.mock.calls.filter(([name]) => name === 'ephemeral')).toHaveLength(events.length * 3);
+            expect(reads).toEqual([]);
         } finally {
             stopObserving();
             eventRouter.removeConnection(owner.id, connection);

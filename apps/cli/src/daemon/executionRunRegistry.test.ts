@@ -569,6 +569,62 @@ describe('executionRunRegistry', () => {
     } finally { post.mockRestore(); }
   });
 
+  it('notifies open detached Run readers when an active turn adds a retained tool result', async () => {
+    const registry = executionRunRegistry;
+    const { ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const { createDetachedExecutionRunTranscriptPublisher } = await import('@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher');
+    const runId = 'detached-active-steps';
+    const sidechainId = 'run-sidechain';
+    const inputTurns = { occurrenceId: 'occurrence-one', current: { turnId: 'turn-one', inputIds: ['input-one'], state: 'active' } } as const;
+    const guestAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-step-reader-admission', binding: {
+      serverIdentityId: 'home', accountId: 'requester', custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
+      authentication: { kind: 'account', tokenEpoch: 0 }, machineId: 'machine', installationId: 'installation',
+      actionId: 'execution.run.start', requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } });
+    const ownerAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...guestAuthorization, binding: {
+      ...guestAuthorization.binding, accountId: 'owner', custodianAccountId: 'owner',
+    } });
+    await registry.retainExecutionRunState({
+      runId, callId: 'run-call', sidechainId, sessionId: null, depth: 0,
+      intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Read the journal',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      status: 'running', startedAtMs: 1, inputTurns, admittedAccountId: 'owner',
+    });
+    const readStepIds = async () => (await registry.readRetainedExecutionRunTranscript(runId))?.messages.map(row => row.id);
+
+    const observed: Promise<{ runId: string; steps: string[] | undefined }>[] = [];
+    const onTranscriptChanged = (runId: string) => {
+      observed.push(readStepIds().then(steps => ({ runId, steps })));
+    };
+    const publish = createDetachedExecutionRunTranscriptPublisher(runId, sidechainId, {
+      run: { admittedAccountId: 'owner', executionAuthorization: ownerAuthorization }, installedAccountId: 'owner', onTranscriptChanged,
+    });
+    await publish('codex', { type: 'tool-call', id: 'tool-started', callId: 'read-journal', name: 'Read', input: { file_path: 'journal.txt' } });
+    expect(await readStepIds()).toEqual(['tool-started']);
+    expect(await Promise.all(observed)).toEqual([{ runId, steps: ['tool-started'] }]);
+    observed.length = 0;
+    await publish('codex', { type: 'tool-result', id: 'tool-finished', callId: 'read-journal', output: 'The journal is ready.' });
+    expect(await readStepIds()).toEqual(['tool-started', 'tool-finished']);
+    expect((await registry.readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ status: 'running', inputTurns });
+    expect(await Promise.all(observed)).toEqual([{ runId, steps: ['tool-started', 'tool-finished'] }]);
+    observed.length = 0;
+    const nonOwner: NonNullable<Parameters<typeof createDetachedExecutionRunTranscriptPublisher>[2]>['run'][] = [
+      { executionAuthorization: guestAuthorization },
+      { executionAuthorization: { ...ownerAuthorization, binding: { ...ownerAuthorization.binding, custodianAccountId: 'colleague' } } },
+      { executionAuthorization: { ...ownerAuthorization, binding: { ...ownerAuthorization.binding, restrictedTarget: true } } },
+      { admittedAccountId: 'owner', hadRetainedExecutionAuthorization: true },
+      { admittedAccountId: 'other' },
+      {},
+    ];
+    for (const [index, run] of nonOwner.entries()) {
+      const publishStorageOnly = createDetachedExecutionRunTranscriptPublisher(runId, sidechainId, { run, installedAccountId: 'owner', onTranscriptChanged });
+      await publishStorageOnly('codex', { type: 'tool-call', id: `tool-local-${index}`, callId: 'inspect-log', name: 'Read', input: { file_path: 'log.txt' } });
+    }
+    expect(await readStepIds()).toEqual(['tool-started', 'tool-finished', ...nonOwner.map((_, index) => `tool-local-${index}`)]);
+    expect(observed).toEqual([]);
+  });
+
   it('writes retained Run state only when its stored content changes', async () => {
     const registry = executionRunRegistry;
     const state = { runId: 'equal-retained-state', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,

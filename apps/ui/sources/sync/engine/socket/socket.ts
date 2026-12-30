@@ -70,6 +70,7 @@ import { classifySessionTupleApplyCurrentness, reconcileSessionRequestProjection
 import { reconcileSessionLifecycleProjection } from '@/sync/domains/session/sessionLifecycleProjection';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import { notifyExecutionRunActivityFromUpdate } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { notifyScmDiffSummaryResultActivity } from '@/sync/ops/scmDiffSummary/resultActivity';
 import { notifyTeamCredentialUsageChanged } from '@/sync/engine/teams/teamCredentialUsageChanges';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -2879,7 +2880,7 @@ export function handleEphemeralSocketUpdate(params: {
     } else if (updateData.type === 'scm-diff-summary-result-updated') {
         if (!shouldContinue()) return Promise.resolve();
         notifyScmDiffSummaryResultActivity(sourceServerId, updateData);
-    } else if (updateData.type === 'execution-run-updated') {
+    } else if (updateData.type === 'execution-run-updated' || updateData.type === EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1) {
         if (!shouldContinue()) return Promise.resolve();
         notifyExecutionRunActivityFromUpdate(sourceServerId, updateData);
     } else if (updateData.type === 'usage' || updateData.type === 'usage-sources-invalidated') {

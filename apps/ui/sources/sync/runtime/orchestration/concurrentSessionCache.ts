@@ -5,6 +5,7 @@ import { attachManagedSessionConsumptionSocket } from '@/sync/runtime/attachMana
 import { getHomeAccountChangeDemandedServerIds, subscribeHomeAccountChangeDemand, invalidateHomeAccountReadJoins, publishHomeAccountChange, publishHomeAccountChangeForRouting, publishHomeAccountChangeWake, publishSessionRecordHistorySocketUpdate, type HomeAccountChangeEvent } from './homeAccountChange';
 import { EphemeralUpdateSchema, UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { notifyExecutionRunActivityFromUpdate, notifyExecutionRunActivityReconnect } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { notifyScmDiffSummaryResultActivity } from '@/sync/ops/scmDiffSummary/resultActivity';
 import {
     TokenStorage,
@@ -1927,6 +1928,10 @@ async function connectManagedServer(
                     }
                     if (usage.success && usage.data.type === 'machine-work-summary-changed') {
                         publishMachineWorkSummaryChanged(entry.id, usage.data.machineId);
+                        return;
+                    }
+                    if (usage.success && usage.data.type === EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1) {
+                        notifyExecutionRunActivityFromUpdate(entry.id, raw);
                         return;
                     }
                     if (!entry.snapshotDemanded) return;

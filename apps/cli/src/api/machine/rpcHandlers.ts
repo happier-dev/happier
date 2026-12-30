@@ -429,6 +429,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   /** Authenticated Home at this Machine RPC receiver, never a request-body selector. */
   currentServerId?: string;
   executionRunRuntimeAccountId?: string;
+  onDetachedRunTranscriptChanged?: (runId: string) => void;
   openAccountConnectionManagedConsumerSource?: import('@/agent/runtime/bridges/executionRun/runtime/managedProvider').ExecutionRunManagedProviderSourceOpener;
   resolveManagedPurposeBindingIntent?: import('@/providers/managed/resolvePurposeBindingSnapshot').ResolveManagedProviderPurposeBindingIntent;
   resolveManagedPurposeBindingIntentSelection?: Parameters<typeof registerExecutionRunHandlers>[1]['resolveManagedPurposeBindingIntentSelection'];
@@ -688,6 +689,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   const executionRunRegistration = registerExecutionRunHandlers(rpcHandlerManager, {
     readMachineMetadataSnapshot: params.deps?.readMachineMetadataSnapshot,
     sessionId: null,
+    onDetachedRunTranscriptChanged: params.deps?.onDetachedRunTranscriptChanged,
     ...(sessionDelete ? { sessionDelete } : {}),
     ...(externalAction ? { resolveOwnAccountActionExecutor: async () => ({
       execute: (actionId, input, context) => externalAction.executor.execute(

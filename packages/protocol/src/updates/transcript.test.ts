@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { ExecutionRunGetResponseSchema } from '../execution/runs/responseSchemas.js';
+import { answerReader } from '../json/storedReadSchema.js';
+import { z } from '../zodRuntimePolicy.js';
 import { EphemeralUpdateSchema, MessageAckResponseSchema, UpdateBodySchema } from './index.js';
 
 describe('machine presence reconnect evidence', () => {
@@ -287,6 +289,18 @@ describe('updates transcript vNext payloads', () => {
     expect(EphemeralUpdateSchema.safeParse({ ...hint, sessionId: 'session' }).success).toBe(false);
     expect(EphemeralUpdateSchema.safeParse({ ...hint, run: { content: 'not an invalidation' } }).success).toBe(false);
     expect(EphemeralUpdateSchema.safeParse({ type: hint.type, runId: hint.runId }).success).toBe(false);
+  });
+
+  it('lets new readers wake exact detached Run detail without waking legacy readers', () => {
+    const lifecycle = { type: 'execution-run-updated', machineId: 'machine', runId: 'run' };
+    const transcript = { ...lifecycle, type: 'execution-run-transcript-updated' };
+    // Older foreground App readers use this answer projection, not just the strict entry.
+    const legacy = answerReader(z.strictObject({ type: z.literal('execution-run-updated'), machineId: z.string(), runId: z.string() }));
+    expect(legacy.parse(lifecycle)).toEqual(lifecycle);
+    expect(legacy.safeParse(transcript).success).toBe(false);
+    expect(answerReader(EphemeralUpdateSchema).parse(transcript)).toEqual(transcript);
+    expect(EphemeralUpdateSchema.safeParse({ ...transcript, rows: [] }).success).toBe(false);
+    expect(EphemeralUpdateSchema.safeParse({ ...lifecycle, transcriptChanged: true }).success).toBe(false);
   });
 
   it('lets a wake about a guest operation carry its address only', () => {

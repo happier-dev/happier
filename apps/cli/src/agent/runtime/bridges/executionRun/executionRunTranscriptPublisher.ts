@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { createRetainedExecutionRunTranscriptAppender } from '@/daemon/executionRunRegistry';
+import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { logger } from '@/ui/logger';
 import { readExecutionRunErrorCode } from './errors';
+import { isInstalledAccountExecutionRun } from './requesterScope';
 import { projectExecutionRunPublicLaunchOrigin } from './publicState';
 import { prepareAcpTranscriptDispatch, type TranscriptDispatchToolMaps } from '@/api/session/outbound/prepareAcpTranscriptDispatch';
 import { resolveAcpSessionMessageRole } from '@/api/session/messageRole';
@@ -34,8 +36,25 @@ export type ExecutionRunTranscriptPublisher = (
 ) => Promise<void>;
 
 /** Uses the Session row codec at the same committed publication boundary. */
-export function createDetachedExecutionRunTranscriptPublisher(runId: string, rootSidechainId: string): ExecutionRunTranscriptPublisher {
+export function createDetachedExecutionRunTranscriptPublisher(
+  runId: string,
+  rootSidechainId: string,
+  admission?: Readonly<{
+    run: NonNullable<Parameters<typeof isInstalledAccountExecutionRun>[0]['run']>
+      & Pick<ExecutionRunState, 'hadRetainedExecutionAuthorization'>;
+    launch?: Parameters<typeof isInstalledAccountExecutionRun>[0]['launch'];
+    installedAccountId: string | undefined;
+    onTranscriptChanged?: (runId: string) => void;
+  }>,
+): ExecutionRunTranscriptPublisher {
   const append = createRetainedExecutionRunTranscriptAppender(runId);
+  // Scoped work keeps its existing lifecycle delivery and durable journal.
+  // A journal hint may use this socket's Account only for a positively admitted owner Run.
+  const onTranscriptChanged = admission?.onTranscriptChanged && !admission.run.hadRetainedExecutionAuthorization
+    && isInstalledAccountExecutionRun(admission)
+    && hasInstalledRuntimeAccountCustody(admission.launch?.ingress?.machineAdmission,
+      admission.launch?.ingress?.callerInputAuthorization, admission.run.executionAuthorization)
+    ? admission.onTranscriptChanged : undefined;
   const toolMaps: TranscriptDispatchToolMaps = {
     toolCallCanonicalNameByProviderAndId: new Map(),
     permissionToolCallRawInputByProviderAndId: new Map(),
@@ -58,10 +77,16 @@ export function createDetachedExecutionRunTranscriptPublisher(runId: string, roo
       createdAt: now,
       updatedAt: now,
     };
+    let committed: boolean;
     try {
-      await append(row);
+      committed = await append(row);
     } catch (error) {
       logger.warn('[ExecutionRun] Could not append detached transcript', { code: readExecutionRunErrorCode(error) ?? 'unknown' });
+      return;
+    }
+    if (committed && onTranscriptChanged) {
+      try { onTranscriptChanged(runId); }
+      catch { logger.debug('[ExecutionRun] Detached transcript remains in retained Run custody'); }
     }
   };
 }

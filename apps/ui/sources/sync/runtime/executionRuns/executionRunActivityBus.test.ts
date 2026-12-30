@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { createExecutionRunHeaderDemand } from './executionRunHeaderReads';
 
 it('shares the collapsed chip and panel read, ignoring sibling Runs and ordinary Session changes', async () => {
@@ -236,6 +237,28 @@ describe('executionRunActivityBus', () => {
         own.mockClear();
         notifyExecutionRunActivityReconnect('home-a');
         expect(own).not.toHaveBeenCalled();
+    });
+
+    it('sends a detached transcript hint only to the same Run on the same Home and Machine', () => {
+        const address = { serverId: 'journal-home', machineId: 'machine-one' };
+        const exact = vi.fn();
+        const inventory = vi.fn();
+        const sibling = vi.fn();
+        const otherHome = vi.fn();
+        const off = [subscribeExecutionRunActivity(address, exact, 'run-one'),
+            subscribeExecutionRunActivity(address, inventory),
+            subscribeExecutionRunActivity(address, sibling, 'run-two'),
+            subscribeExecutionRunActivity({ ...address, serverId: 'other-home' }, otherHome, 'run-one')];
+        try {
+            const hint = { type: 'execution-run-updated', machineId: address.machineId, runId: 'run-one' };
+            notifyExecutionRunActivityFromUpdate(address.serverId, { ...hint, type: EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 });
+            expect(exact).toHaveBeenCalledExactlyOnceWith({ runId: hint.runId, transcriptChanged: true });
+            expect(inventory).not.toHaveBeenCalled();
+            expect(sibling).not.toHaveBeenCalled();
+            expect(otherHome).not.toHaveBeenCalled();
+            notifyExecutionRunActivityFromUpdate(address.serverId, hint);
+            expect(inventory).toHaveBeenCalledExactlyOnceWith({ runId: hint.runId });
+        } finally { for (const dispose of off) dispose(); }
     });
     it('isolates listeners for duplicate raw Session ids across Homes', () => {
         const homeAListener = vi.fn();

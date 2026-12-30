@@ -422,7 +422,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     // request may write state. Without this an older response overwrites a newer
     // one and the surface silently shows a superseded Run.
     const loadGenerationRef = React.useRef(0);
-    const loadControllerRef = React.useRef<AbortController | null>(null);
+    const loadRequestRef = React.useRef<{ controller: AbortController; transcriptPending: boolean } | null>(null);
 
     const readProcessLine = React.useCallback((signal: AbortSignal) => {
         if (!hasQualifiedSession || !explicitServerId || props.sessionId === null) return Promise.resolve(null);
@@ -448,14 +448,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         }
     }, [workspaceRunExecuteAction, runOperation]);
 
-    const load = React.useCallback(async (reason?: 'prompt' | 'settled_turn' | 'refresh') => {
-        loadControllerRef.current?.abort();
-        // Presence changes re-enter this same loader when the computer returns.
-        if (detachedMachineOffline) return;
-        const controller = new AbortController();
-        loadControllerRef.current = controller;
-        const generation = loadGenerationRef.current + 1;
-        loadGenerationRef.current = generation;
+    const readRun = React.useCallback(async (controller: AbortController, generation: number, reason?: 'prompt' | 'settled_turn' | 'refresh') => {
         const isCurrentRequest = () => !controller.signal.aborted && loadGenerationRef.current === generation;
         if ((props.sessionId === null ? !props.workspace : !props.sessionId) || !props.runId) {
             setState({ status: 'error', error: t('runs.runDetails.failedToLoad') });
@@ -603,7 +596,31 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             }
         }
         return result;
-    }, [readWorkspaceRun, explicitServerId, hasQualifiedSession, detachedMachineOffline, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readRunHome, readTranscript, setState]);
+    }, [readWorkspaceRun, explicitServerId, hasQualifiedSession, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readRunHome, readTranscript, setState]);
+
+    const load = React.useCallback(async function load(reason?: 'prompt' | 'settled_turn' | 'refresh' | 'transcript') {
+        const active = loadRequestRef.current;
+        if (reason === 'transcript' && active && !active.controller.signal.aborted) {
+            // Let the visible read finish. One trailing read catches rows committed during it.
+            active.transcriptPending = true;
+            return;
+        }
+        active?.controller.abort();
+        // Presence changes re-enter this same loader when the computer returns.
+        if (detachedMachineOffline) return;
+        const controller = new AbortController();
+        const request = { controller, transcriptPending: false };
+        loadRequestRef.current = request;
+        const generation = ++loadGenerationRef.current;
+        try {
+            return await readRun(controller, generation, reason === 'transcript' ? undefined : reason);
+        } finally {
+            if (loadRequestRef.current === request) {
+                loadRequestRef.current = null;
+                if (request.transcriptPending && !controller.signal.aborted) void load('transcript');
+            }
+        }
+    }, [detachedMachineOffline, readRun]);
 
     const readOlderDetachedRun = useEventCallback(async (): Promise<TranscriptOlderPageLoadResult> => {
         const current = latestState.current;
@@ -654,7 +671,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         if (!presented) {
             if (!observeRun) {
                 lastAutomaticLoad.current = null;
-                loadControllerRef.current?.abort();
+                loadRequestRef.current?.controller.abort();
             }
             return;
         }
@@ -678,7 +695,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     }, [load, pendingScopeServerId, retryHistoryReadOnReconnect]);
     React.useEffect(() => () => {
         lastAutomaticLoad.current = null;
-        loadControllerRef.current?.abort();
+        loadRequestRef.current?.controller.abort();
     }, []);
 
     React.useImperativeHandle(ref, () => ({
@@ -717,7 +734,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             lastAutomaticLoad.current = null;
             return;
         }
-        void load();
+        void load(notification.transcriptChanged ? 'transcript' : undefined);
     });
     React.useEffect(() => {
         if (!observeRun || !hasQualifiedSession || !runActivityServerId) return;
@@ -725,9 +742,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             return subscribeExecutionRunActivity({ serverId: runActivityServerId, sessionId: props.sessionId }, onRunActivity);
         }
         if (runActivityMachineId) {
-            return subscribeExecutionRunActivity({ serverId: runActivityServerId, machineId: runActivityMachineId }, onRunActivity);
+            return subscribeExecutionRunActivity({ serverId: runActivityServerId, machineId: runActivityMachineId },
+                onRunActivity, presented ? props.runId : undefined);
         }
-    }, [hasQualifiedSession, observeRun, onRunActivity, props.sessionId, runActivityMachineId, runActivityServerId]);
+    }, [hasQualifiedSession, observeRun, onRunActivity, presented, props.runId, props.sessionId, runActivityMachineId, runActivityServerId]);
 
     const retainedTranscript = state.status === 'error' ? state.retainedTranscript : undefined;
     const retainedSidechainId = retainedTranscript?.addressKey === runAddressKey && retainedTranscript.lifetime.isCurrent()

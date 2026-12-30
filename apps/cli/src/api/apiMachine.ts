@@ -3395,6 +3395,7 @@ export class ApiMachineClient {
                 },
                 currentServerId: configuration.activeServerId,
                 ...(executionRunRuntimeAccountId ? { executionRunRuntimeAccountId } : {}),
+                onDetachedRunTranscriptChanged: runId => this.emitDetachedRunTranscriptChanged(runId),
                 executionRunApprovalDeps,
                 materializeMemberRunConnectedServices: this.materializeMemberRunConnectedServices,
                 executionRunAccountSettings: {
@@ -5614,12 +5615,25 @@ export class ApiMachineClient {
     }
 
     emitExecutionRunSourceUpdated(runId: string, executionAuthorizationToken?: ExecutionRunMachineActivityV1['executionAuthorizationToken']): void {
+        this.publishExecutionRunSourceUpdate(runId, { executionAuthorizationToken });
+    }
+
+    emitDetachedRunTranscriptChanged(runId: string): void {
+        this.publishExecutionRunSourceUpdate(runId, { transcriptChanged: true });
+    }
+
+    private publishExecutionRunSourceUpdate(runId: string, options: Readonly<
+        { executionAuthorizationToken?: string; transcriptChanged?: never }
+        | { transcriptChanged: true; executionAuthorizationToken?: never }
+    >): void {
         const installationId = this.machineRuntimeInstallationId;
         if (this.projectionSchedulingClosed || configuration.activeServerId !== this.machineRuntimeServerId
             || !installationId) return;
         const payload: ExecutionRunMachineActivityV1 = { machineId: this.machine.id, installationId, runId,
-            ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}) };
-        this.executionRunUpdateReplay.remember(runId, payload);
+            ...(options.executionAuthorizationToken ? { executionAuthorizationToken: options.executionAuthorizationToken } : {}),
+            ...(options.transcriptChanged ? { transcriptChanged: true } : {}) };
+        // A supplemental owner hint cannot replace a lifecycle hint, which can have a different requester.
+        this.executionRunUpdateReplay.remember(`${options.transcriptChanged ? 'transcript' : 'lifecycle'}:${runId}`, payload);
         if (this.socket?.connected) this.sendExecutionRunSourceUpdate(this.socket, payload);
     }
 

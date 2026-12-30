@@ -520,6 +520,7 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
     }>) => Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
   }>;
   onPublicStateUpdated?: (run: ExecutionRunPublicState) => void;
+  onDetachedRunTranscriptChanged?: (runId: string) => void;
   onVoiceAgentWelcomed?: (run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>;
   getNowMs?: () => number;
   boundedTimeoutMs?: number;
@@ -749,6 +750,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     | NonNullable<ExecutionRunHostBridgeOptions['resolveExecutionRunProfileCatalog']>
     | null;
   private readonly onPublicStateUpdated: ((run: ExecutionRunPublicState) => void) | null;
+  private readonly onDetachedRunTranscriptChanged?: (runId: string) => void;
   private readonly publishedBackendReadiness = new WeakMap<ExecutionRunBackendController, boolean | undefined>();
   private readonly onVoiceAgentWelcomed: ((run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>) | null;
   private permissionResponseTargetStore: ExecutionRunPermissionRequestStore | null = null;
@@ -2164,6 +2166,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.readModelProjection = opts.readModelProjection;
     this.prepareManagedEndpoint = opts.prepareManagedEndpoint;
     this.onPublicStateUpdated = typeof opts.onPublicStateUpdated === 'function' ? opts.onPublicStateUpdated : null;
+    this.onDetachedRunTranscriptChanged = opts.onDetachedRunTranscriptChanged;
     this.onVoiceAgentWelcomed = typeof opts.onVoiceAgentWelcomed === 'function' ? opts.onVoiceAgentWelcomed : null;
     this.executionRunProfileCatalog = opts.executionRunProfileCatalog ?? buildExecutionRunProfileCatalog();
     this.resolveExecutionRunProfileCatalogOption = typeof opts.resolveExecutionRunProfileCatalog === 'function'
@@ -3541,6 +3544,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.runs.set(runId, { ...record.state, ...(projectSetup ? { projectSetup } : {}), ...(workflowUsage ? { workflowUsage } : {}),
       ...(broughtStartContent ? { broughtStartContent, startContentOmissions: known?.startContentOmissions } : {}),
       ...(record.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: record.requesterWorkAttributionV1 } : {}),
+      ...(record.state.sessionId === null && record.executionAuthorizationToken ? { hadRetainedExecutionAuthorization: true } : {}),
       ...(record.guestWorkKey ? { guestWorkKey: record.guestWorkKey } : {}),
     });
     if (!known || known.status === 'running') this.settleLostReviewRound(this.runs.get(runId)!);
@@ -4909,6 +4913,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const started = await startExecutionRun({
         admitStart,
         runtimeAccountId: this.runtimeAccountId,
+        onDetachedRunTranscriptChanged: this.onDetachedRunTranscriptChanged,
         requestedByOwner: requestedBy === 'account_owner',
         recoverRetainedRun: retained ? undefined : async runId => {
           if (runId !== recoveredRunId) await this.recoverRetainedRun(runId);
@@ -5774,6 +5779,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     try {
       const ensured = await ensureExecutionRun({
         runId,
+        installedAccountId: this.runtimeAccountId,
+        onDetachedRunTranscriptChanged: this.onDetachedRunTranscriptChanged,
         params,
         runs: this.runs,
         controllers: this.controllers,

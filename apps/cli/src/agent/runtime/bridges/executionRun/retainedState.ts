@@ -156,7 +156,8 @@ export function projectRetainedExecutionRunState(run: ExecutionRunState): Retain
   // Materialized auth, transient registrations, Account settings and turn authority
   // are deliberately not restart inputs. Resume re-resolves current material.
   const { runtimeSettings: _settings, requesterWorkAttributionV1: _attribution, projectSetup: _setup,
-    executionAuthorization: _authorization, guestWorkKey: _guestWorkKey, scmComparisonOperations: _comparisonOperations,
+    executionAuthorization: _authorization, hadRetainedExecutionAuthorization: _retainedAuthorization,
+    guestWorkKey: _guestWorkKey, scmComparisonOperations: _comparisonOperations,
     actionInvocation: _invocation, requesterReviewPorts: _reviewPorts, workflowUsage: _workflowUsage,
     broughtStartContent, launch, ...state } = run;
   const { connectedServicesRegistration: _registration, connectedServicesSelectionAgent: _agent, ...selection } = launch ?? {};

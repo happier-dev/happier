@@ -15039,6 +15039,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a detached Run transcript hint uses `transcriptChanged: true`
+on the daemon's existing Machine `execution-run-updated` event. Home emits it on
+the same Account socket as `execution-run-transcript-updated`. This distinct
+payload type prevents older tolerant readers from treating the hint as general
+Run activity. Use matching builds for live detached transcript refresh.
+Lifecycle notifications and authorized Run Details reads on open and reload
+keep their existing shape and behavior.
+
 In unreleased 0.3, a host Composer attachment resolver can return an optional
 `instruction` alongside reference data. Only the host resolver and dispatch
 preparation supply the instruction. The prompt renderer keeps it separate from

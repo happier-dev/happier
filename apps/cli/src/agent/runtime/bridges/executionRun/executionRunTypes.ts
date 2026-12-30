@@ -282,6 +282,8 @@ export type ExecutionRunState = Readonly<{
   promoted?: boolean;
   /** Live original admission; public state excludes it and private retention stores only its token. */
   executionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
+  /** Retention recovered the original token without its owner-vs-scoped admission facts. */
+  hadRetainedExecutionAuthorization?: true;
   /** Private native identity held with this live Run. */
   nativeRequester?: ExecutionRunManagerStartParams['nativeRequester'];
   /** The accepted occurrence's invocation, never reconstructed from authored input or persisted. */

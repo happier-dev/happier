@@ -45,6 +45,8 @@ export type ExecutionRunEnsureResult =
 
 export async function ensureExecutionRun(args: Readonly<{
   runId: string;
+  installedAccountId?: string;
+  onDetachedRunTranscriptChanged?: (runId: string) => void;
   params: Readonly<{
     projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
     actionInvocation?: ExecutionRunState['actionInvocation'];
@@ -381,6 +383,8 @@ export async function ensureExecutionRun(args: Readonly<{
   const resumed = await resumeBackendControllerForResumableRun({
     runId: args.runId,
     run,
+    installedAccountId: args.installedAccountId,
+    onDetachedRunTranscriptChanged: args.onDetachedRunTranscriptChanged,
     runs: args.runs,
     controllers: args.controllers,
     budgetRegistry: args.budgetRegistry,

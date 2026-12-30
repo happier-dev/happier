@@ -93,7 +93,7 @@ import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMachinePublicationV2Schema, D
 import { postPreparedDiscussionMessageInTx, prepareDiscussionPostMutationAccounts } from '@/app/discussions/mutations';
 import { admitInstalledDiscussionPublisherInTx } from '@/app/discussions/installedPublisherAdmission';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
-import { ExecutionRunMachineActivityV1Schema } from '@happier-dev/protocol/execution/runs/activityV1';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1, ExecutionRunMachineActivityV1Schema } from '@happier-dev/protocol/execution/runs/activityV1';
 import { SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, ScmDiffSummaryMachineResultUpdateSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1, LocalServiceTemporaryPreviewStoppedV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import type { LocalServicePreviewRuntime } from '@/app/local/services/preview/runtime';
@@ -1057,8 +1057,9 @@ export function machineUpdateHandler(
                 ? await verifyExternalActionMachinePublicationRequester({ authorizationToken: parsed.data.executionAuthorizationToken,
                     custodianAccountId: userId, machineId, installationId: parsed.data.installationId }) : userId;
             if (!recipientAccountId) return;
-            eventRouter.emitEphemeral({ userId: recipientAccountId, payload: { type: 'execution-run-updated', machineId,
-                runId: parsed.data.runId }, recipientFilter: { type: 'user-scoped-only' } });
+            const type = parsed.data.transcriptChanged ? EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 : 'execution-run-updated';
+            eventRouter.emitEphemeral({ userId: recipientAccountId, payload: { type, machineId, runId: parsed.data.runId },
+                recipientFilter: { type: 'user-scoped-only' } });
         } catch {
             log({ module: 'websocket', level: 'error', event: 'execution-run-updated', errorCode: 'internal_error' },
                 'Machine Run activity handling failed.');

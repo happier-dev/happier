@@ -2,6 +2,7 @@ import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 
 import { createApiSessionSocketStub, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 
@@ -212,8 +213,10 @@ describe('requester Account follow observation wakes', () => {
       accountId: 'account-machine-assignment-wakes', token: 'token-machine-assignment-wakes', serverBaseUrl: 'http://home.test',
     });
     const machines: string[] = [];
+    const runAvailability: RunFollowAvailability[] = [];
     const release = observation.subscribeRunFollowAvailability(change => {
       if (change.kind === 'machine') machines.push(change.machineId);
+      else runAvailability.push(change);
     });
     let detachOwner: (() => void) | undefined;
     function publish(kind: ChangeEntry['kind'], entityId: string) {
@@ -238,6 +241,14 @@ describe('requester Account follow observation wakes', () => {
       const change = publish('machine', 'collector-b');
       observation.consumeOwnedFeedPage({ after, nextCursor: change.cursor, changes: [change] });
       expect(machines).toEqual(['collector-a', 'collector-b']);
+      expect(feedReads()).toBe(readsBeforeOwnedPage);
+      const identity = { machineId: 'collector-b', runId: 'run-one' };
+      for (let index = 0; index < 3; index++) {
+        socket!.trigger('ephemeral', { type: EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1, ...identity });
+      }
+      expect(runAvailability).toEqual([]);
+      socket!.trigger('ephemeral', { type: 'execution-run-updated', ...identity });
+      expect(runAvailability).toEqual([{ kind: 'execution_run', ...identity }]);
       expect(feedReads()).toBe(readsBeforeOwnedPage);
     } finally {
       release();
