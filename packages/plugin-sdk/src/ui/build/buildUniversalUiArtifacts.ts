@@ -57,6 +57,18 @@ type StagedArtifactFile = Readonly<{
     relativePath: string;
 }>;
 
+/**
+ * Browsers offer crypto.randomUUID only in a secure context. A page from an HTTP
+ * Home is none, and neither is a worker of the opaque frame that shows a hosted page.
+ */
+const RANDOM_UUID_BANNER = `globalThis.crypto && !crypto.randomUUID && Object.defineProperty(crypto, "randomUUID", {
+configurable: true, writable: true, value() {
+const bytes = crypto.getRandomValues(new Uint8Array(16));
+bytes[6] = bytes[6] & 15 | 64; bytes[8] = bytes[8] & 63 | 128;
+const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+} });`;
+
 async function collectHostedStaticFiles(
     declaration: DiscoveredHostedStaticPluginUiArtifact,
     exportConditions?: readonly string[],
@@ -190,6 +202,7 @@ async function collectHostedStaticFiles(
                 target: 'es2020',
                 // React Native Web's animations read `global`; a browser page only has `globalThis`.
                 define: { global: 'globalThis' },
+                banner: { js: RANDOM_UUID_BANNER },
                 write: false,
                 logLevel: 'silent',
                 ...hostedWebModuleOutputNames,
@@ -205,7 +218,7 @@ async function collectHostedStaticFiles(
                     // body as a classic worker, which can load an opaque blob.
                     format: 'iife',
                     define: { ...options.define, 'import.meta.url': ARTIFACT_HTML_WORKER_MODULE_URL_NAME_V1 },
-                    banner: { js: ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1 },
+                    banner: { js: `${ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1}\n${RANDOM_UUID_BANNER}` },
                 } satisfies BuildOptions : {}),
                 plugins: [
                     ...options.plugins ?? [],

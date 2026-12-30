@@ -4,6 +4,8 @@ import { runInNewContext } from 'node:vm';
 import { tmpdir } from 'node:os';
 import { evaluatePortableCommonJs } from '../../test-support/evaluatePortableCommonJs.js';
 
+import { webcrypto } from 'node:crypto';
+
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { buildUniversalPluginUiArtifacts } from './buildUniversalUiArtifacts.js';
@@ -334,6 +336,27 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
         runInNewContext(app, page);
 
         expect(page.opened).toBe(true);
+    });
+
+    it('gives a page and its worker crypto.randomUUID where the browser leaves it out', async () => {
+        const root = await hostedFixture();
+        await mkdir(join(root, 'vendor'), { recursive: true });
+        const create = 'globalThis.ids = [crypto.randomUUID(), crypto.randomUUID()];';
+        await writeFile(join(root, 'vendor/engine.mjs'), create);
+        await writeFile(join(root, '.happier-plugin/ui/hosted-web/panel/entry.ts'),
+            `${create} globalThis.open = () => new Worker(new URL("../../../../vendor/engine.mjs", import.meta.url), { type: "module" });`);
+
+        const result = await buildUniversalPluginUiArtifacts(root);
+        const scripts = result.manifest.entries[0]!.files.filter(({ relativePath }) => relativePath.endsWith('.js'));
+        expect(scripts).toHaveLength(2);
+        for (const { relativePath } of scripts) {
+            const script = await readFile(join(result.artifactsRoot, relativePath), 'utf8');
+            // An opaque frame and an HTTP page have crypto, but no secure context.
+            const realm: { ids?: string[]; crypto: object } = { crypto: { getRandomValues: (bytes: Uint8Array) => webcrypto.getRandomValues(bytes) } };
+            runInNewContext(script.replaceAll('import.meta.url', '"https://page.test/app.js"'), realm);
+            expect(new Set(realm.ids).size).toBe(2);
+            for (const id of realm.ids!) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+        }
     });
 
     it('rejects symlinks anywhere in a hosted static artifact', async () => {
