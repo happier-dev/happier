@@ -1963,7 +1963,16 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
                 attention: { needsAttention: true, reasons: ['pending_blocked'], primary: 'pending_blocked', presentation: 'full' } }),
         });
-        const listed = [stuck, ...sessions];
+        // A Workflow step's Session fails with its Run, which reports it: one failure, one row.
+        const [failed, failedStep] = [undefined, { kind: 'run_step' as const, runId: 'latest-failure' }].map((origin, i) => createSessionFixture({
+            id: `project-failed-${i}`, serverId, encryptionMode: 'plain', active: true, ...(origin ? { origin } : {}),
+            ownerAccountId: 'account-a', createdAt: now, updatedAt: now, activeAt: now,
+            metadata: { path: '/repo', machineId: 'machine-1', host: 'dev', homeDir: '/home/dev' },
+            latestTurnId: `failed-turn-${i}`, latestTurnStatus: 'failed', latestTurnStatusObservedAt: now,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+        }));
+        const listed = [stuck, ...sessions, failed!, failedStep!];
         for (const session of listed) pendingCensusSessions.set(session.id, session);
         storage.setState({
             ordinarySessionListMembershipByServerId: { [serverId]: listed.map(({ id }) => id) },
@@ -1979,7 +1988,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             filter?.attention === 'required' && filter.projection !== 'membership';
         const readCount = () => listRuns.mock.calls.filter(([request]) => isFullAttention(request)).length;
         const successfulPage = page([run('older-failure', '2026-01-02T03:04:05.000Z'),
-            run('latest-failure', '2026-01-02T04:04:05.000Z')]);
+            run('latest-failure', '2026-01-02T04:04:05.000Z'),
+            // A step failed and the Run stays open for a retry: it has no end, yet it didn't work.
+            { ...run('open-failure', '2026-01-02T03:34:05.000Z'), state: 'interrupted' as const, finishedAt: null, interruptedFailureAt: '2026-01-02T03:34:05.000Z' }]);
         listRuns.mockImplementation(async request => {
             if (isFullAttention(request)) return readCount() === 1 ? fails.promise : successfulPage;
             return { ...page([]), ...(request.filter?.projection === 'membership' ? { projection: 'membership' as const } : {}) };
@@ -2012,7 +2023,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             ]);
             await act(async () => result?.retry());
             await vi.waitFor(() => expect(result?.didntWork).toMatchObject([
-                { kind: 'workflow_run', runId: 'latest-failure' }, { kind: 'workflow_run', runId: 'older-failure' },
+                { kind: 'session', entry: { candidate: { sessionId: 'project-failed-0' } } },
+                { kind: 'workflow_run', runId: 'latest-failure' }, { kind: 'workflow_run', runId: 'open-failure' },
+                { kind: 'workflow_run', runId: 'older-failure' },
             ]));
             expect(result?.failedSources).not.toContain('workflowRuns');
             expect(readCount()).toBe(2);
@@ -2024,8 +2037,10 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await screen.update(<ProjectSinceYouWereHereWidgetBody target={{ kind: 'project', projectKey: 'anchor', checkout: workspaceRef }} serverId={serverId} testID="since" />);
             await vi.waitFor(() => expect(screen.findByTestId('since.needsYou')).not.toBeNull());
             await vi.waitFor(() => expect(screen.findByTestId('since.didntWork')).not.toBeNull());
-            const order = ['inbox.run.latest-failure', 'inbox.run.older-failure'].map(id => screen.findByTestId(id));
+            const order = ['inbox.run.latest-failure', 'inbox.run.open-failure'].map(id => screen.findByTestId(id));
             expect(order.every(Boolean)).toBe(true);
+            // Each of them is done once more from its own row.
+            expect(screen.findByTestId('inbox.run.open-failure.repeat')).not.toBeNull();
             expect(screen.findByTestId('since.cameBack')).toBeNull();
         } finally {
             await screen.unmount();

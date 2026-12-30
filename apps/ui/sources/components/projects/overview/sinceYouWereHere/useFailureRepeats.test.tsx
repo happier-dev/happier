@@ -23,16 +23,19 @@ let previousState = storage.getState();
 let previousApplied = getAppliedActiveServerSnapshot();
 let previousAvailable = isAppliedActiveServerRuntimeAvailable();
 const requests: [string, Record<string, unknown>][] = [];
+let activeRuns: ReturnType<typeof createWorkflowRunSummaryFixture>[] = [];
 
 await initializeRealAppRuntimeForTests();
 
 beforeEach(async () => {
     requests.length = 0;
+    activeRuns = [];
     previousState = storage.getState();
     previousApplied = getAppliedActiveServerSnapshot();
     previousAvailable = isAppliedActiveServerRuntimeAvailable();
     await (await import('@/sync/domains/server/serverRuntime')).upsertAndActivateServer({ serverUrl: 'http://repeat.test', name: 'Shop' });
-    boundary = await installWorkflowActionHttpBoundary({ accountId: () => 'nora', fixtureResponse: async actionId => {
+    boundary = await installWorkflowActionHttpBoundary({ accountId: () => 'nora', fixtureResponse: async (actionId, input) => {
+        if (actionId === 'workflow.run.list' && Array.isArray(input.states)) return { ok: true, result: { runs: activeRuns, metadataByRunId: {} } };
         throw new Error(`Unexpected request: ${actionId}`);
     } });
     const home = boundary.request;
@@ -70,10 +73,13 @@ const stockList = failure('stock-failed', { origin: { kind: 'automation', automa
 
 describe('Do it now on what didn’t work', () => {
     it('runs a trigger again in place of its failure, which then counts as seen', async () => {
-        const hook = await renderHook(() => useFailureRepeats([stockList], () => {}));
+        const yesterday = failure('stock-failed-before', { origin: { kind: 'automation', automationId: 'stock-list' } });
+        const hook = await renderHook(() => useFailureRepeats([stockList, yesterday], () => {}, true));
         await act(async () => { hook.getCurrent().repeatOf(stockList)?.onPress?.(); });
         await vi.waitFor(() => expect(hook.getCurrent().repeatOf(stockList)).toEqual({ running: true }));
-        expect(hook.getCurrent().rows).toEqual([stockList]);
+        expect(hook.getCurrent().rows).toEqual([stockList, yesterday]);
+        // The same trigger isn't started twice from its other failure.
+        expect(hook.getCurrent().repeatOf(yesterday)).toEqual({ running: true });
         await vi.waitFor(() => expect(requests).toEqual([
             ['/v3/automations/stock-list/run-now', {}],
             ['read_state.set', expect.objectContaining({ runId: 'stock-failed', failedAt: FAILED_AT })],
@@ -83,7 +89,32 @@ describe('Do it now on what didn’t work', () => {
         const scope = storage.getState().profileScope;
         await act(async () => { storage.getState().upsertWorkflowRuns([{ id: 'again', updatedAt: 2,
             automation: createAutomationRunFixture({ id: 'again', automationId: 'stock-list', state: 'succeeded', revision: 2, finishedAt: 2 }) }], scope); });
-        expect(hook.getCurrent().rows).toEqual([]);
+        expect(hook.getCurrent().rows).toEqual([yesterday]);
+        await hook.unmount();
+    });
+
+    it('shows a repeat that still runs after the page was left, and offers no second one for the same trigger', async () => {
+        activeRuns = [createWorkflowRunSummaryFixture({ id: 'again', ownerAccountId: 'nora', state: 'running',
+            origin: { kind: 'automation', automationId: 'stock-list' } })];
+        const other = failure('letters-failed', { origin: { kind: 'automation', automationId: 'letters' } });
+        const hook = await renderHook(() => useFailureRepeats([stockList, other], () => {}, true));
+        await vi.waitFor(() => expect(hook.getCurrent().repeatOf(stockList)).toEqual({ running: true }));
+        expect(hook.getCurrent().rows).toEqual([stockList, other]);
+        expect(hook.getCurrent().repeatOf(other)?.onPress).toBeTypeOf('function');
+        await hook.unmount();
+    });
+
+    it('offers it again once the repeat failed too, though its Run stays open for a retry', async () => {
+        const again = failure('again', { origin: { kind: 'automation', automationId: 'stock-list' }, state: 'interrupted', finishedAt: null, interruptedFailureAt: FAILED_AT });
+        const run = 'kind' in again && again.kind === 'workflow_run' ? again.row.summary! : null;
+        const hook = await renderHook(({ rows }: { rows: ProjectSinceYouWereHereRow[] }) => useFailureRepeats(rows, () => {}, true), { initialProps: { rows: [stockList] } });
+        await act(async () => { hook.getCurrent().repeatOf(stockList)?.onPress?.(); });
+        await vi.waitFor(() => expect(hook.getCurrent().repeatOf(stockList)).toEqual({ running: true }));
+        activeRuns = [run!];
+        await act(async () => { storage.getState().upsertWorkflowRuns([{ id: 'again', updatedAt: 3, summary: run! }], storage.getState().profileScope); });
+        await hook.rerender({ rows: [again] });
+        expect(hook.getCurrent().rows).toEqual([again]);
+        expect(hook.getCurrent().repeatOf(again)?.onPress).toBeTypeOf('function');
         await hook.unmount();
     });
 
@@ -91,7 +122,7 @@ describe('Do it now on what didn’t work', () => {
         const mine = failure('letters', { origin: { kind: 'direct', originSessionId: 'letters-session' } });
         const theirs = failure('theirs', { ownerAccountId: 'sam' });
         const opened: string[] = [];
-        const hook = await renderHook(() => useFailureRepeats([mine, theirs], route => { opened.push(route); }));
+        const hook = await renderHook(() => useFailureRepeats([mine, theirs], route => { opened.push(route); }, true));
         await act(async () => { hook.getCurrent().repeatOf(mine)?.onPress?.(); });
         expect(opened).toEqual([expect.stringMatching(/letters.*runAgain=1/)]);
         expect(hook.getCurrent().repeatOf(theirs)).toBeUndefined();

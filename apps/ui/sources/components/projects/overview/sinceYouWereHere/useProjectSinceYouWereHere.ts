@@ -10,7 +10,8 @@ import { readInboxSessionRowTime } from '@/components/inbox/workGroups/InboxWork
 import { compareNewestFirst, isAnswerable, orderNeedsYou } from '@/components/work/status/waitingWorkOrder';
 import { isWorkStatusFailure, isWorkStatusNeedsYou, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
-import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { workflowRunPresentedFailureAt, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readSessionWorkflowStepRunId } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 import { useInboxPendingRequests } from '@/hooks/inbox/useInboxPendingRequests';
 import { useInboxWorkProjectionWhen } from '@/hooks/inbox/useInboxWorkProjection';
 import { readApprovalArtifactAutomationOrigin, readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/approvalArtifactAdmission';
@@ -100,7 +101,9 @@ export function useProjectSinceYouWereHere({ workspaceRef, enabled }: Readonly<{
                 if (isWorkStatusNeedsYou(candidate.workStatus)) {
                     needsYou.push({ row, answerable: isAnswerable(candidate.workStatus), at: readInboxSessionRowTime(entry) });
                 }
-                if (isWorkStatusFailure(candidate.workStatus) && candidate.personalAttention.reasons.includes('failed')) {
+                // A Workflow step's Session fails with its Run, and the Run's own row says so and offers the repeat.
+                if (isWorkStatusFailure(candidate.workStatus) && candidate.personalAttention.reasons.includes('failed')
+                    && readSessionWorkflowStepRunId(candidate.session) === null) {
                     failures.push({ row, at: candidate.session.latestTurnStatusObservedAt ?? candidate.session.updatedAt });
                 }
             } else if (item.kind === 'approval') {
@@ -119,9 +122,10 @@ export function useProjectSinceYouWereHere({ workspaceRef, enabled }: Readonly<{
                 const serverId = (item.kind === 'workflow_run' ? projection.workflowAttention : projection.automationAttention).serverId;
                 if (!summary || !runBelongsToProject(summary, serverId)) continue;
                 const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) });
-                const at = Date.parse(summary.finishedAt ?? summary.createdAt);
+                // A Run whose step failed can stay open for a retry: it has no end yet, but it has its failure.
+                const at = Date.parse(workflowRunPresentedFailureAt(summary) ?? summary.finishedAt ?? summary.createdAt);
                 if (isWorkStatusNeedsYou(status)) needsYou.push({ row: item, answerable: isAnswerable(status), at });
-                if (summary.failureUnseen && isWorkStatusFailure(status)) failures.push({ row: item, at });
+                if (summary.failureUnseen && status.failedOutcome !== false) failures.push({ row: item, at });
             }
         }
         for (const row of projection.executionRuns.entries) {

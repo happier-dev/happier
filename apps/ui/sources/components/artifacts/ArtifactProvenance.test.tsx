@@ -25,7 +25,7 @@ describe('ArtifactProvenanceLabel', () => {
             source: createSessionListRenderableSessionFixture({ id: 'source', encryptionMode: 'e2ee', encryptedContentAvailability: undefined }),
         } } });
         const screen = await renderScreen(<ArtifactProvenanceLabel presentation="chip" fallback="" serverId="home-a"
-            provenance={{ sessionId: 'source', machineId: 'machine', path: 'plan.html' }} />);
+            provenance={{ sessionId: 'source', machineId: 'machine', path: 'plan.html', sha: 'a'.repeat(64) }} />);
         expect(hydrateSessionListRows.mock.calls.flatMap(([addresses]) => addresses)).toEqual([
             expect.objectContaining({ sessionId: 'source', serverId: 'home-a' })]);
         await screen.unmount();

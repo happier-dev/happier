@@ -1,3 +1,4 @@
+import { workflowRunPresentedFailureAt } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { InboxWorkItem } from '@/activity/presentation/buildInboxWorkGroups';
 import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -10,7 +11,7 @@ export function readInboxWorkflowRunTitle(row: Extract<InboxWorkItem, { kind: 'w
 }
 
 export function readInboxWorkflowFailureReason(summary: Extract<InboxWorkItem, { kind: 'workflow_run' }>['row']['summary']): string | null {
-    return summary?.state === 'failed' ? resolveWorkflowRunProblemPresentation(summary)?.message ?? null : null;
+    return summary && (summary.state === 'failed' || workflowRunPresentedFailureAt(summary) !== null) ? resolveWorkflowRunProblemPresentation(summary)?.message ?? null : null;
 }
 
 /** The Run's admitted hold, shared by its Inbox row and Brief; never inferred from its title. */

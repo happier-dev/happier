@@ -76,7 +76,7 @@ let runListStatus = 200;
 let runListReads = 0;
 let queuedRuns: WorkflowRunSummaryV1[] = [];
 let homeHelper: Session | null;
-let returned: DecryptedArtifact | null;
+let returned: Extract<DecryptedArtifact, { isDecrypted: true }> | null;
 let keptLayout: ReturnType<typeof createLayoutArtifactHttpBoundary<ReturnType<typeof WidgetAreaLayoutV1Schema.parse>>> | null;
 const runtime = installSessionPaneRuntimeTestHarness({
     sessionId: leadId,
@@ -481,7 +481,7 @@ describe('Session Overview groups', () => {
         try {
             await act(async () => { controller.show(SESSION_SUMMARY_COMPANION_ITEM); });
             await vi.waitFor(() => expect(screen.findByTestId(overviewId)
-                ?.findAll(node => node.type === 'Text')
+                ?.findAll(node => (node.type as unknown) === 'Text')
                 .flatMap(node => node.children.filter(child => typeof child === 'string')))
                 .toEqual([t('sessionCompanion.overview.nothingNeedsYou'), t('inbox.work.history.open')]));
             expect(screen.findByTestId(`${overviewId}-history`)).not.toBeNull();

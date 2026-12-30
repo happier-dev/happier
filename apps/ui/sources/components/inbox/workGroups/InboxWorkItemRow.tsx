@@ -1,3 +1,4 @@
+import { workflowRunPresentedFailureAt } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import type { InboxPluginSessionRow } from '@/components/inbox/inboxItemProjection';
@@ -341,7 +342,9 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
         }
         case 'workflow_run': {
             const summary = item.row.summary;
-            if (summary?.state === 'failed') {
+            // In a Project's Overview a Run whose step failed didn't work either, though it stays open for a retry.
+            if (summary && (summary.state === 'failed'
+                || props.placeInHeader && !summary.heldStep && workflowRunPresentedFailureAt(summary) !== null)) {
                 const serverId = props.workflowServerId;
                 const focus: InboxItemFocus | null = serverId ? { kind: 'workflow_run', serverId, id: item.runId } : null;
                 const draw = (sourceTitle?: string | null) => <InboxRunUpdateRow testID={`inbox.run.${item.runId}`} selected={props.focused === true} showDivider={props.showDivider}

@@ -99,7 +99,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const waiting = loading || !results.loaded || kept.loading;
     useWidgetFrameResourceActivity(waiting);
     const failed = failedSources.length > 0 || results.failed;
-    const repeats = useFailureRepeats(didntWork, navigate);
+    const repeats = useFailureRepeats(didntWork, navigate, presented);
     const empty = needsYou.length + repeats.rows.length + kept.entries.length + items.length === 0;
     const lastVisit = useLastProjectVisit(scope, presented);
     useWidgetFrameBodyCaption(lastVisit === null ? false : describeVisit(lastVisit, Date.now()));
