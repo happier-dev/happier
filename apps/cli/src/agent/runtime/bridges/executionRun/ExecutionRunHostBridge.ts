@@ -3327,6 +3327,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     for (const run of this.runs.values()) {
       // Only the lead's own starts: not a Workflow's, another Run's or a person's.
       if (run.sessionId !== sessionId || run.originWorkflowRunId || run.parentRunId || run.personStarterAccountId) continue;
+      if (!isExecutionRunActive({ status: run.status, runClass: run.runClass })) continue;
       const controller = this.controllers.get(run.runId);
       if (readExecutionRunUsageLimitWait(run, controller)) continue;
       const projected = { ...run, inputTurns: this.projectInputTurns(run, controller) };
