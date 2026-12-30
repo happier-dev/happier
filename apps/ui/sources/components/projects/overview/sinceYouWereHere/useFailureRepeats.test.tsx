@@ -101,9 +101,8 @@ describe('Do it now on what didn’t work', () => {
         const hook = await renderHook(() => useFailureRepeats([stockList, yesterday], () => {}, true));
         await act(async () => { hook.getCurrent().repeatOf(stockList)?.onPress?.(); });
         await vi.waitFor(() => expect(hook.getCurrent().repeatOf(stockList)).toEqual({ running: true }));
-        expect(hook.getCurrent().rows).toEqual([stockList, yesterday]);
-        // The same trigger isn't started twice from its other failure.
-        expect(hook.getCurrent().repeatOf(yesterday)).toEqual({ running: true });
+        // The new try is one thing, so it stands once, however often its trigger failed before.
+        expect(hook.getCurrent().rows).toEqual([stockList]);
         await vi.waitFor(() => expect(requests).toEqual([
             ['/v3/automations/stock-list/run-now', {}],
             ['read_state.set', expect.objectContaining({ runId: 'stock-failed', failedAt: FAILED_AT })],
@@ -180,7 +179,8 @@ describe('Do it now on what didn’t work', () => {
         activeRuns = [createWorkflowRunSummaryFixture({ id: 'again', ownerAccountId: 'nora', state: 'running',
             origin: { kind: 'automation', automationId: 'stock-list' } })];
         const other = failure('letters-failed', { origin: { kind: 'automation', automationId: 'letters' } });
-        const hook = await renderHook(() => useFailureRepeats([stockList, other], () => {}, true));
+        const yesterday = failure('stock-failed-before', { origin: { kind: 'automation', automationId: 'stock-list' } });
+        const hook = await renderHook(() => useFailureRepeats([stockList, other, yesterday], () => {}, true));
         await vi.waitFor(() => expect(hook.getCurrent().repeatOf(stockList)).toEqual({ running: true }));
         expect(hook.getCurrent().rows).toEqual([stockList, other]);
         expect(hook.getCurrent().repeatOf(other)?.onPress).toBeTypeOf('function');

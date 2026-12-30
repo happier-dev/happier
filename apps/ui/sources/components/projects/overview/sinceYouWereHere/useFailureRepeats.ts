@@ -37,7 +37,8 @@ function stillRuns(summary: WorkflowRunSummaryV1 | null | undefined): boolean {
  * Doing a failed thing once more from its row. What a trigger started runs again as it is, through the same Action
  * as the trigger's own "Run now"; a Workflow somebody started by hand opens its Run, where it is reviewed first.
  * While the new try runs, its row stands in for the failure, which then counts as seen. The Home's list of active Runs
- * says so too after a return to the page or a start from elsewhere: a trigger that runs isn't offered a second start.
+ * says so too after a return to the page or a start from elsewhere: a trigger that runs stands once and isn't offered a
+ * second start.
  */
 export function useFailureRepeats(rows: readonly ProjectSinceYouWereHereRow[], navigate: (route: string) => void, presented: boolean) {
     const lifetime = useActiveServerAccountScopeLifetime();
@@ -84,8 +85,14 @@ export function useFailureRepeats(rows: readonly ProjectSinceYouWereHereRow[], n
             }), { tag: 'ProjectOverview.repeatFailure' }),
         };
     };
+    // A new try is one thing: it stands once, however often its trigger failed before.
+    const repeated = new Set<string>();
     return {
-        rows: [...running.map(({ failure }) => failure), ...rows.filter(row => !('kind' in row) || !tried.has(row.key))],
+        rows: [...running.map(({ failure }) => failure), ...rows.filter(row => !('kind' in row) || !tried.has(row.key))].filter(row => {
+            const automationId = triggerOf(readFailedRun(row)?.row);
+            if (!automationId || !activeTriggers.has(automationId)) return true;
+            return !repeated.has(automationId) && repeated.add(automationId);
+        }),
         repeatOf,
     };
 }
