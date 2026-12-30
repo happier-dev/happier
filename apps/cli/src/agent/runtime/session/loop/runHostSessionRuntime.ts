@@ -1137,7 +1137,8 @@ async function runHostedSessionRuntime(
   let runtimeStopRequested = false;
   let runtimeStopDelegate: (() => Promise<void>) | null = null;
   let runtimeStopDispatchPromise: Promise<void> | null = null;
-  let runtimeStopCompletion: PromiseWithResolvers<void> | null = null;
+  // Assigned only inside callbacks: an annotation would narrow it to null in the outer catch.
+  let runtimeStopCompletion = null as PromiseWithResolvers<void> | null;
   const dispatchRuntimeStop = (): void => {
     const attempt = runtimeStopCompletion;
     if (attempt === null || runtimeStopDelegate === null || runtimeStopDispatchPromise !== null) {
