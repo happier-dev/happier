@@ -102,7 +102,7 @@ export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccount
         principal: { ...principal, target: principal.target } };
 }
 
-export async function readHostedDeploymentRoleTargetInTx(tx: Tx, accountId: string, loaded: AdmittedEnvironment,
+export async function readHostedDeploymentRoleTargetInTx(tx: Tx, accountId: string, loaded: AdmittedDeploymentEnvironment,
     targetLinkId: string, role: DeploymentTargetRoleV1) {
     const { row } = loaded;
     if (row.controllerMachineId !== null || row.runtimeTargetLinkId !== targetLinkId) return deploymentFailure('deployment_conflict');
