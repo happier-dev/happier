@@ -70,6 +70,8 @@ export type ReviewTestCopy = Readonly<{
     failsLikeReview: (params: Readonly<{ step: number }>) => string;
     /** It stops somewhere else, so the test or the state of the app needs a look. */
     stopsAt: (params: Readonly<{ step: number }>) => string;
+    /** A replay that stopped earlier says nothing about the problem in the Review. */
+    checkNotReached: string;
     notTried: string;
     worksNow: string;
     /** Stands like `check` before what the page showed instead. */

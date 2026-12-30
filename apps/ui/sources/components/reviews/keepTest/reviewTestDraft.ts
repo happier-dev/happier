@@ -260,7 +260,7 @@ export function buildReviewTest(params: Readonly<{
   stepOf: ReadonlyMap<string, string>;
   /** How many of the tester's expectations each run measures. */
   checks: number;
-  /** The blocks that settle their step: a check that wasn't met for the tester, or the Agent that does or checks the step. */
+  /** The blocks that settle their step: its one recorded check, or the Agent that does or checks the step. */
   decidedBy: ReadonlySet<string> }> {
   const { address, agentId, decisions, definition, steps } = params;
   const kept: WorkflowDefinitionV1['blocks'][number][] = [];
@@ -315,7 +315,7 @@ export function buildReviewTest(params: Readonly<{
       }
       if (!leaf) return;
       stepOf.set(leaf.id, item.key);
-      if (actionKind(action) === 'check' && action.check?.met !== true) decidedBy.add(leaf.id);
+      if (actionKind(action) === 'check') decidedBy.add(leaf.id);
       const text = item.texts.find(own => own.at === at);
       kept.push(withoutLegacyCaptureGeneration(leaf, action, text));
       const written = text ? writtenText(text, address) : null;

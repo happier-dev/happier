@@ -50,7 +50,6 @@ vi.mock('@/components/appShell/workspace/destinationRoute', async importOriginal
 const { ReviewTestSheet } = await import('./ReviewTestSheet');
 const { WorkflowProjectTargetControl } = await import('@/components/workflows/editor/WorkflowProjectTargetControl');
 const { buildReviewTest, readReviewTestSteps } = await import('./reviewTestDraft');
-const { readRepositoryWorkflowEditorSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -229,9 +228,7 @@ it('writes the two chosen of three tests into the repository, and the button ope
     ['repo:.happier/workflows/renaming-keeps-the-filters-results.yaml', null, 'Renaming keeps the filter’s results'],
   ]);
   await screen.pressByTestIdAsync('review-test:open:rename');
-  const route = actions.pushed.at(-1) as { params: { repositoryEditorSeedId: string } };
-  expect(readRepositoryWorkflowEditorSeed(route.params.repositoryEditorSeedId, scope)).toMatchObject({
-    workflow: writes()[1]!.workflow, project: { ...CHECKOUT, workspaceRefId: 'ledger-project' } });
+  expect(actions.pushed.at(-1)).toMatchObject({ params: { workflow: writes()[1]!.workflow, projectSourceId: 'ledger-project' } });
   await screen.unmount();
 });
 
@@ -495,7 +492,7 @@ it('keeps a test that fails where the tester saw it fail, with its check unchang
 
 /** The tester pressed Save filter, and the filter wasn't listed. */
 const NOT_LISTED: ReviewTryItReportV1 = { ...REPORT, steps: REPORT.steps.map(item => item.stepId !== 'save-2' ? item : { ...item, verdict: 'failed' as const, verification: 'checked' as const,
-  expected: 'Big dining', actions: [item.actions[0]!, { ...item.actions[1]!, check: { met: false, expected: 'visible', observed: 'not visible' } }] }) };
+  expected: 'Big dining', observed: 'not visible' }) };
 it.each([
   ['the check is not met again', { state: 'failed', at: 'step_3', code: 'browser_check_not_met', check: { expected: 'visible', observed: 'not visible' } }, true],
   ['the button before it is gone', { state: 'failed', at: 'step_2', code: 'selector_not_found' }, false],
