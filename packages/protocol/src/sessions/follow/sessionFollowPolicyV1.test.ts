@@ -140,6 +140,27 @@ describe('Follow policy receiver projections', () => {
     }
   });
 
+  it('wakes the waiting starter on reports and leaves observers and Quiet on next turn', () => {
+    const report = { event: { kind: 'update_posted' } } as const;
+    const important = { ...report, policies: [{ preset: 'important' }] } as const;
+    expect(resolveFollowDeliveryV1({ ...important, ownWorker: true }).session).toEqual({ nextTurn: false, wake: true });
+    expect(resolveFollowDeliveryV1(important).session).toEqual({ nextTurn: true, wake: false });
+    expect(resolveFollowDeliveryV1({ ...report, policies: [{ preset: 'quiet' }], ownWorker: true }).session)
+      .toEqual({ nextTurn: true, wake: false });
+  });
+
+  it('keeps a muted starter’s reports quiet without suppressing their finish, failure or ask', () => {
+    const selection = { policies: [{ preset: 'everything' }], muted: true, ownWorker: true } as const;
+    const report = { kind: 'update_posted' } as const;
+    expect(resolveFollowDeliveryV1({ ...selection, event: report }).session).toEqual({ nextTurn: true, wake: false });
+    expect(resolveFollowDeliveryV1({ ...selection, ownWorker: false, event: report }).session)
+      .toEqual({ nextTurn: false, wake: false });
+    for (const event of [{ kind: 'finished' }, { kind: 'failed_or_stopped' },
+      { kind: 'needs_you', type: 'decision' }] as const) {
+      expect(resolveFollowDeliveryV1({ ...selection, event }).session).toEqual({ nextTurn: false, wake: true });
+    }
+  });
+
   it('unions matching routes by event, with additive Voice and no quiet veto', () => {
     const policies: FollowPolicyV1[] = [
       { preset: 'quiet' },

@@ -92,7 +92,7 @@ import { openSessionFollowListCursor, sealSessionFollowListCursor } from './sess
 import { readCurrentCommittedSessionInputMachineTargetForSessionInTx, readCurrentCommittedSessionInputMachineTargetInTx,
     readStoredSessionInputAdmissionReceipt, readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import type { RestrictedMachineSessionPlacement } from '@/app/api/utils/apiTokenRouteAdmission';
-import { readAdmittedSessionFollowInputInTx, readSessionFollowOriginalOccurrenceFrontiersInTx, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, type SessionFollowInputRelation } from './sessionFollowRuleProgress';
+import { isSessionFollowInputDeliveryAllowed, readAdmittedSessionFollowInputInTx, readSessionFollowOriginalOccurrenceFrontiersInTx, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, type SessionFollowInputRelation } from './sessionFollowRuleProgress';
 import { readAutonomousExchangeRootReceiptForAccount, readAutonomousExchangeSourceRoot, readInputlessTurnExchangeRootInTx, readReceiverAutonomousExchangeRootInTx,
     readOwnWorkAskedByColleagueInTx, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, type AutonomousExchangeRoot } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { observeDiscussionFollowSourcesInTx } from './discussionFollowSource';
@@ -2165,7 +2165,8 @@ async function admitRunFollowRelationsForInputInTx(tx: Tx, input: Readonly<{
             return null;
         }
         if (!input.admittedOriginal
-            && resolveSessionFollowInputSelectedDelivery(input.delivery, [edge], []) !== input.delivery.delivery) return null;
+            && !isSessionFollowInputDeliveryAllowed(input.delivery.delivery,
+                resolveSessionFollowInputSelectedDelivery(input.delivery, [edge], []))) return null;
         if (!nativeAccepted && ('expectedRevision' in reason
             ? edge.deliveredWorkflowRunRevision !== reason.expectedRevision
             : edge.deliveredExecutionRunTerminalEventId !== reason.expectedTerminalEventId)) return null;

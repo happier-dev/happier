@@ -224,7 +224,7 @@ export function readFollowWakeQueuePrefix(
   const first = primary ?? iterator.next().value;
   if (!first) return [];
   const firstFollow = original(first);
-  const source = readSessionFollowWakeCoalescingSourceV1(firstFollow?.delivery);
+  const source = firstFollow?.quietFollowReport ? undefined : readSessionFollowWakeCoalescingSourceV1(firstFollow?.delivery, 'held_wake');
   if (source === undefined || firstFollow === undefined) return [];
   const prefix = primary ? [] : [firstFollow];
   for (let next = iterator.next(); !next.done; next = iterator.next()) {
@@ -237,8 +237,8 @@ export function readFollowWakeQueuePrefix(
 
 export function isNextTurnContextQueuedPrompt(prompt: PermissionModeQueuedPrompt): boolean {
   return prompt.fileReviewNote !== undefined || prompt.returnedAnswer?.delivery === 'next_turn'
-    || Boolean(prompt.followDeliveries?.length && prompt.followDeliveries.every(({ delivery }) =>
-      delivery.delivery === 'next_turn'));
+    || Boolean(prompt.followDeliveries?.length && prompt.followDeliveries.every(({ delivery, quietFollowReport }) =>
+      quietFollowReport || delivery.delivery === 'next_turn'));
 }
 
 export function appendNextTurnContextToQueuedPrompt(

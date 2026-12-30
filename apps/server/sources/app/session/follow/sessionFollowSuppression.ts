@@ -34,9 +34,12 @@ export async function readSessionFollowInputSuppressionInTx(tx: Tx, input: Reado
     const candidate = 'sourceSessionId' in original
         ? { senderSessionId: original.sourceSessionId, source: { kind: 'session' as const, sessionId: original.sourceSessionId } }
         : { source: original.source, ...('sessionId' in original.source ? { senderSessionId: original.source.sessionId } : {}) };
-    const sourceMuted = await readMuted(candidate);
-    if (sourceMuted !== false) return sourceMuted;
-    if (isSessionFollowQuestionHandlerV1(delivery, input.destinationSessionId) || input.receipt.followRelations?.length) return false;
+    const sourceMute = await readMuted.disposition(candidate);
+    if (sourceMute === null) return null;
+    const questionHandler = isSessionFollowQuestionHandlerV1(delivery, input.destinationSessionId);
+    if (sourceMute === 'muted' || sourceMute === 'own_worker'
+        && !questionHandler && !input.receipt.followRelations?.some(relation => relation.relation === 'manager')) return true;
+    if (questionHandler || input.receipt.followRelations?.length) return false;
     const sources = input.receipt.followSources ?? [];
     if (!sources.length) return false;
     for (const witness of sources) {

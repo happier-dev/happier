@@ -185,7 +185,7 @@ import { admitDiscussionFollowAddressingInTx, acknowledgeDiscussionFollowInputIn
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { SessionPendingTemplateOnboardingInputV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
-import { admitSessionFollowRuleOccurrenceInTx, readAdmittedSessionFollowInputInTx, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, settleSessionFollowInputFromReceiptInTx, type SessionFollowRuleProgressAdmission } from '@/app/session/follow/sessionFollowRuleProgress';
+import { admitSessionFollowRuleOccurrenceInTx, isSessionFollowInputDeliveryAllowed, isSessionFollowReport, readAdmittedSessionFollowInputInTx, readOwnFollowReportMute, readOwnWorkerSourceMute, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, settleSessionFollowInputFromReceiptInTx, type SessionFollowRuleProgressAdmission } from '@/app/session/follow/sessionFollowRuleProgress';
 import { deriveSessionFollowOriginalOccurrenceKeyV1, deriveSessionFollowInputLocalIdV1, isRunFollowOriginalV1, isSessionFollowQuestionHandlerV1, resolveSessionFollowTurnEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { markDiscussionReadersChangedInTx } from '@/app/discussions/changes';
@@ -1699,6 +1699,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 }
             }
 
+            let followMayActivate = true;
             let suppressedFollow: Pick<Parameters<typeof retainSuppressedSessionFollowInputInTx>[1], 'delivery' | 'progresses' | 'relations'> | undefined;
             const readMuted = createDeliveryMuteReaderInTx(tx, { accountId: session.accountId,
                 receiver: { kind: 'session', sessionId } });
@@ -1730,6 +1731,9 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     accountId: session.accountId, destinationSessionId: sessionId, receipt: inputAdmissionReceipt, readMuted,
                 });
                 if (suppressed === null) return { ok: false, error: 'forbidden' } as const;
+                const mutedOwnWorker = inputAdmissionReceipt.followSources?.length
+                    && inputAdmissionReceipt.followRelations?.some(relation => relation.relation === 'manager')
+                    && await readOwnWorkerSourceMute(delivery, readMuted);
                 const progresses: SessionFollowRuleProgressAdmission[] = [];
                 for (const witness of inputAdmissionReceipt.followSources ?? []) {
                     if (!('sourceSessionId' in delivery.original)) return { ok: false, error: 'invalid-params' } as const;
@@ -1740,7 +1744,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                         return { ok: false, error: 'forbidden' } as const;
                     }
                     const admitted = await admitSessionFollowRuleOccurrenceInTx(tx, { accountId: session.accountId, witness, readMuted,
-                        ...(suppressed ? { settleSuppressedOriginal: true as const } : {}),
+                        ...(suppressed || mutedOwnWorker ? { settleSuppressedOriginal: true as const } : {}),
                         authority: admission.kind === 'machine' ? { kind: 'source_machine', machineId: admission.sourceMachineId }
                             : { kind: 'account', authentication: admission.authentication } });
                     if (!admitted) return { ok: false, error: 'forbidden' } as const;
@@ -1756,13 +1760,20 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     ...(params.executionRunFrontier ? { executionRunFrontier: params.executionRunFrontier } : {}),
                 }) : [];
                 if (!relations) return { ok: false, error: 'forbidden' } as const;
-                if (resolveSessionFollowInputSelectedDelivery(delivery, relations,
-                    (inputAdmissionReceipt.followSources ?? []).map(witness => witness.selectedDelivery), questionHandler) !== delivery.delivery) {
+                const privateVotes = (inputAdmissionReceipt.followSources ?? []).map(witness => witness.selectedDelivery);
+                // A report's signed offer is checked before applying its mute. A muted worker's
+                // other offers are authorized by its relation, with private witnesses kept for settlement.
+                const excludeMutedRuleVotes = mutedOwnWorker && !isSessionFollowReport(delivery);
+                const selected = resolveSessionFollowInputSelectedDelivery(delivery, relations, privateVotes, questionHandler, excludeMutedRuleVotes);
+                if (!isSessionFollowInputDeliveryAllowed(delivery.delivery, selected)) {
                     return { ok: false, error: 'forbidden' } as const;
                 }
-                // An own follow or rule that asks for this same delivery keeps it the owner's. A question passed up has no relation here.
-                if (resolveSessionFollowInputSelectedDelivery(delivery, relations.filter(relation => !relation.setByAnotherPerson),
-                    (inputAdmissionReceipt.followSources ?? []).map(witness => witness.selectedDelivery)) !== delivery.delivery
+                followMayActivate = delivery.delivery === 'wake' && !await readOwnFollowReportMute(delivery, readMuted);
+                // An owner's own follow or rule must independently authorize the signed delivery.
+                // A question passed up has no relation here.
+                const ownDelivery = resolveSessionFollowInputSelectedDelivery(delivery,
+                    relations.filter(relation => !relation.setByAnotherPerson), privateVotes, false, excludeMutedRuleVotes);
+                if (!isSessionFollowInputDeliveryAllowed(delivery.delivery, ownDelivery)
                     && (relations.some(relation => relation.setByAnotherPerson) || questionHandler && 'sourceSessionId' in delivery.original
                         && await isSessionManagerPathSetByAnotherPersonInTx(tx, delivery.original.sourceSessionId, sessionId))) {
                     inputAdmissionReceipt = { ...inputAdmissionReceipt, followSetByAnotherPerson: true };
@@ -2427,7 +2438,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             // doesn't yet, so the message of a person who didn't ask to wait asks for the start here.
             const asksStartingTarget = targetIsStarting && params.resumeWhenAvailable === undefined && params.nextTurnNote === undefined
                 && admission.kind === 'account' && admission.authentication.authority === 'present_user';
-            const activationTarget = !foreignDiscussionHold ? await armPendingActivationAuthorizationInTx({
+            const activationTarget = !foreignDiscussionHold && followMayActivate ? await armPendingActivationAuthorizationInTx({
                 tx,
                 sessionId,
                 requestId: localId,

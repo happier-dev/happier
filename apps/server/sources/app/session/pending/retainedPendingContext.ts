@@ -16,8 +16,11 @@ import { PendingRequestedActionV1StoredSchema } from '@happier-dev/protocol/sess
 import { RETURNED_CONDITIONAL_STEER_REASON } from './selectPendingProviderInvocation';
 import { ordinaryPendingMessageWhere } from './pendingQueueVisibility';
 
-export function readPendingFollowWakeCoalescingSource(inputAdmissionReceipt: unknown): string | undefined {
-    return readSessionFollowWakeCoalescingSourceV1(readStoredSessionInputAdmissionReceipt(inputAdmissionReceipt)?.followDeliveryV1);
+export function readPendingFollowWakeCoalescingSource(
+    inputAdmissionReceipt: unknown,
+    role?: Parameters<typeof readSessionFollowWakeCoalescingSourceV1>[1],
+): string | undefined {
+    return readSessionFollowWakeCoalescingSourceV1(readStoredSessionInputAdmissionReceipt(inputAdmissionReceipt)?.followDeliveryV1, role);
 }
 
 function isQuietPendingContext(receipt: SessionInputAdmissionReceiptV1 | undefined, autonomousExchangeCause: string | null): boolean {
@@ -177,14 +180,15 @@ export async function isRetainedPendingContextForPublisherInTx(
     }>,
     publisher: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority,
     followWakeSource?: string,
+    quietReport = false,
 ): Promise<boolean> {
     const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
     return row.status === 'queued'
         && row.targetExecutionRunId === null
         && (row.deliveryState === 'delivering' || (row.deliveryState === 'blocked'
             && row.deliveryBlockedReason === 'delivery_outcome_uncertain'))
-        && (isQuietPendingContext(receipt, row.autonomousExchangeCause)
+        && (quietReport || isQuietPendingContext(receipt, row.autonomousExchangeCause)
             || (followWakeSource !== undefined && row.deliveryState === 'delivering'
-                && readSessionFollowWakeCoalescingSourceV1(receipt?.followDeliveryV1) === followWakeSource))
+                && readSessionFollowWakeCoalescingSourceV1(receipt?.followDeliveryV1, 'held_wake') === followWakeSource))
         && await isSessionInputTargetCurrentForPublisherInTx(tx, row.inputAdmissionReceipt, publisher);
 }

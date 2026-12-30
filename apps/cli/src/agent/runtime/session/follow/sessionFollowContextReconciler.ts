@@ -23,6 +23,7 @@ import { isExecutionRunTerminalDeliveredToParent } from '@/daemon/executionRunRe
 
 export type SessionFollowQueuedDelivery = Readonly<{
   delivery: SessionFollowInputV1;
+  quietFollowReport?: boolean;
   localInputId: string;
   userMessageSeq: number | null;
   /** Public-safe route reasons projected from the validated Pending admission receipt. */

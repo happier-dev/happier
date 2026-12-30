@@ -21,7 +21,7 @@ import type {
 import { projectNativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { claimedPendingInputOriginal, type ClaimedPendingInputOriginal, UserMessageSchema } from '../../../types';
+import { claimedPendingInputOriginal, quietClaimedFollowReport, type ClaimedPendingInputOriginal, UserMessageSchema } from '../../../types';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceSnapshotV1Schema, SessionHumanPresenceVisibleReplaceResultV1Schema } from '@happier-dev/protocol/sessions/presence/sessionHumanPresenceV1';
 import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
@@ -219,7 +219,7 @@ function readMaterializedPendingUserMessage(params: Readonly<{
 
 type ReconciledPendingInput =
     | Readonly<{ status: 'legacy'; message: PendingQueueMaterializedMessage }>
-    | Readonly<{ status: 'admitted'; message: PendingQueueMaterializedMessage }>
+    | Readonly<{ status: 'admitted'; message: PendingQueueMaterializedMessage; quietFollowReport?: true }>
     | Readonly<{ status: 'rejected'; code?: SessionInputAdmissionRejectionCodeV1 }>
     | Readonly<{ status: 'held' }>
     | Readonly<{ status: typeof REQUESTER_ADMITTED_FACTS_UNAVAILABLE; error: SessionInputDispatchAdmissionError }>
@@ -286,6 +286,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     crypto: SessionStoredContentCryptoContext;
     executionRun?: boolean;
     readRunPermissionCeiling?: ExecutionRunPendingInputBinding['readPermissionCeiling'];
+    readEffectiveClaimedFollow?: (localId: string, signal?: AbortSignal) => Promise<'wake' | 'next_turn' | null>;
     signal?: AbortSignal;
     expectedDiscussionAddressing?: DiscussionAddressingV1;
     readCurrentAutonomousCheckIn?: (origin?: DiscussionAddressV1) => Promise<Readonly<{ afterTurns: number | null }> | null>;
@@ -392,7 +393,10 @@ async function reconcileProtectedPendingInput(params: Readonly<{
 
     const senderSessionId = readSessionInputSenderSessionIdV1(request);
     const discussionAddressing = request.discussionAddressing;
-    if (!settledAuthority && (senderSessionId || discussionAddressing)) {
+    const follow = request.v === 1 ? request.followDeliveryV1 : undefined;
+    const sessionFollow = follow && 'sourceSessionId' in follow.original ? follow : undefined;
+    let quietFollowReport = false;
+    if ((!settledAuthority || sessionFollow) && (senderSessionId || discussionAddressing)) {
         const scopes = await readSessionDeliveryMutedScopes({
             receiver: { kind: 'session', sessionId: params.sessionId }, token: params.token,
             ...(params.signal ? { signal: params.signal } : {}),
@@ -401,13 +405,19 @@ async function reconcileProtectedPendingInput(params: Readonly<{
         if (scopes && isFollowDeliveryMutedV1(scopes, { ...(senderSessionId ? { senderSessionId } : {}),
             source: discussionAddressing ? { kind: 'discussion', discussionId: discussionAddressing.discussionId }
                 : { kind: 'session', sessionId: senderSessionId! } })) {
-            const validation = buildInputSettlementValidation(request);
-            const result = await settlePendingQueueV2Admission({
-                signal: params.signal, socket: params.socket, sessionId: params.sessionId, localId,
-                decision: { kind: 'reject', code: 'session_input_muted', ...(validation ? { validation } : {}) },
-            });
-            return result.status === 'outcomeUnknown' ? { status: 'outcomeUnknown' }
-                : { status: 'rejected', ...(result.status === 'rejected' ? { code: result.code } : {}) };
+            const effectiveDelivery = sessionFollow && !discussionAddressing && params.readEffectiveClaimedFollow
+                ? await params.readEffectiveClaimedFollow(localId, params.signal).catch(() => undefined)
+                : null;
+            if (effectiveDelivery === null && !settledAuthority) {
+                const validation = buildInputSettlementValidation(request);
+                const result = await settlePendingQueueV2Admission({
+                    signal: params.signal, socket: params.socket, sessionId: params.sessionId, localId,
+                    decision: { kind: 'reject', code: 'session_input_muted', ...(validation ? { validation } : {}) },
+                });
+                return result.status === 'outcomeUnknown' ? { status: 'outcomeUnknown' }
+                    : { status: 'rejected', ...(result.status === 'rejected' ? { code: result.code } : {}) };
+            }
+            quietFollowReport = effectiveDelivery === 'next_turn' && sessionFollow?.delivery === 'wake';
         }
     }
 
@@ -501,6 +511,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     return {
         status: 'admitted',
         message: { ...params.message, content: finalContent },
+        ...(quietFollowReport ? { quietFollowReport: true as const } : {}),
     };
 }
 
@@ -576,6 +587,7 @@ export function createSessionClientInteractionApi(
         getProviderInputBacklog: () => UserMessage[];
         setProviderInputConsumer: (callback: SessionProviderInputConsumer | null) => void;
         readRetainedContextLocalIds?: () => readonly string[];
+        readQuietReportLocalIds?: () => readonly string[];
         /** The host's held Pending localIds and their witnessed provider acceptances. */
         readPendingClaimCustody?: () => PendingClaimCustody;
         applyPendingCustodyDeliveryStatuses?: (
@@ -610,6 +622,7 @@ export function createSessionClientInteractionApi(
             providerAction: PendingQueueMaterializedMessage['providerAction'],
             requestedAction?: PendingQueueMaterializedMessage['requestedAction'],
         ) => boolean;
+        readEffectiveClaimedFollow?: (localId: string, signal?: AbortSignal) => Promise<'wake' | 'next_turn' | null>;
         /** Whether this publisher holds that input now, from its hand-over until its outcome is settled. */
         hasPendingProviderInput: (localId: string) => boolean;
         /** Held inputs Home has blocked. It only hands such an input over again once a person sent it again. */
@@ -707,6 +720,7 @@ export function createSessionClientInteractionApi(
         const retainedContextLocalIds = target ? [] : [...new Set([
             ...deps.readRetainedContextLocalIds?.() ?? [], ...opts.retainedFollowWakeLocalIds ?? [],
         ])];
+        const quietReportLocalIds = deps.readQuietReportLocalIds?.().filter(localId => retainedContextLocalIds.includes(localId)) ?? [];
         if (retainedContextLocalIds.length > 0
             && (contractResult.pendingInputProtocolVersion ?? 0) < PENDING_INPUT_PROTOCOL_VERSION_V5) {
             return { didMaterialize: false, result: { type: 'unsupported', code: 'session_input_target_update_required' } };
@@ -806,7 +820,8 @@ export function createSessionClientInteractionApi(
                         deliveryTiming: deliveryTiming ?? 'after_foreground_ready',
                         foregroundState: deps.getPendingClaimForegroundState(),
                         ...(togetherTurn ? { togetherWithLocalId: togetherTurn.localId } : {}),
-                        ...(retainedContextLocalIds.length ? { retainedContext: { localIds: retainedContextLocalIds } } : {}),
+                        ...(retainedContextLocalIds.length ? { retainedContext: { localIds: retainedContextLocalIds,
+                            ...(quietReportLocalIds.length ? { quietReportLocalIds } : {}) } } : {}),
                         ...custody,
                         ...(deliveryTiming === 'after_runtime_idle' && opts.expectedRuntimeActivityRevision !== undefined
                             ? { expectedRuntimeActivityRevision: opts.expectedRuntimeActivityRevision }
@@ -920,6 +935,7 @@ export function createSessionClientInteractionApi(
                 : materializeResult.message;
         let materializedMessage: PendingQueueMaterializedMessage | null | undefined = materializedMessageWithLocalId;
         let claimedOriginal: ClaimedPendingInputOriginal | undefined;
+        let quietFollowReport = false;
         if (materializedMessage) {
             // Home rearms a refused input after saving the mode. Its metadata push may arrive after the claim.
             if (!target && materializedMessage.sentAgainAfterRefusal && materializedMessage.inputAdmissionReceipt
@@ -947,7 +963,8 @@ export function createSessionClientInteractionApi(
                 crypto: deps.getStoredContentCryptoContext(),
                 ...(deps.readCurrentAutonomousCheckIn
                     ? { readCurrentAutonomousCheckIn: deps.readCurrentAutonomousCheckIn } : {}),
-                ...(target ? { executionRun: true, readRunPermissionCeiling: target.readPermissionCeiling } : {}),
+                ...(target ? { executionRun: true, readRunPermissionCeiling: target.readPermissionCeiling }
+                    : { readEffectiveClaimedFollow: deps.readEffectiveClaimedFollow }),
             }));
             if (reconciled.status === 'undecryptable') {
                 const crypto = deps.getStoredContentCryptoContext();
@@ -990,6 +1007,7 @@ export function createSessionClientInteractionApi(
                 return { didMaterialize: false, result: { type: 'no_pending' } };
             }
             materializedMessage = reconciled.message;
+            quietFollowReport = reconciled.status === 'admitted' && reconciled.quietFollowReport === true;
             const localId = materializedMessage.localId;
             if (!target && reconciled.status === 'admitted' && localId && localId === materializedLocalId) {
                 const original = materializedMessage;
@@ -1050,6 +1068,7 @@ export function createSessionClientInteractionApi(
                 {
                     ...materializedUserMessage, sentAgainAfterRefusal: materializedMessage?.sentAgainAfterRefusal,
                     ...(claimedOriginal ? { [claimedPendingInputOriginal]: claimedOriginal } : {}),
+                    ...(quietFollowReport ? { [quietClaimedFollowReport]: true as const } : {}),
                     ...(togetherTurn && materializedMessage?.providerAction === 'steer'
                         && materializedMessage.requestedAction.kind === 'enqueue'
                         ? { pendingTogetherTurnSignal: togetherTurn.signal } : {}),

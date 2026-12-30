@@ -116,10 +116,19 @@ export const SessionFollowInputV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type SessionFollowInputV1 = z.infer<typeof SessionFollowInputV1Schema>;
 
-/** A transcript update can join another wake from its source at the next intake. */
-export function readSessionFollowWakeCoalescingSourceV1(delivery: SessionFollowInputV1 | undefined): string | undefined {
-  return delivery?.delivery === 'wake' && 'event' in delivery && delivery.event.kind === 'update_posted'
-    && 'sourceMessage' in delivery.original ? delivery.original.sourceSessionId : undefined;
+/** A wake can take its source's adjacent report. A held quiet row cannot constrain the next claim. */
+export function readSessionFollowWakeCoalescingSourceV1(
+  delivery: SessionFollowInputV1 | undefined,
+  role: 'candidate' | 'held_wake' = 'candidate',
+): string | undefined {
+  if (!delivery || role === 'held_wake' && delivery.delivery !== 'wake') return undefined;
+  if ('event' in delivery && delivery.event.kind === 'update_posted' && 'sourceMessage' in delivery.original) {
+    return delivery.original.sourceSessionId;
+  }
+  if (role === 'held_wake' && ('sourceTurn' in delivery.original || 'sourceRequests' in delivery.original)) {
+    return delivery.original.sourceSessionId;
+  }
+  return undefined;
 }
 
 /**

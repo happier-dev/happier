@@ -307,6 +307,12 @@ async function holdWithdrawnPublisherPendingInputInTx(params: {
         recipientCursorsPending: [...recipientCursorsPending], deliveryState: params.noopDeliveryState };
 }
 
+function isPendingFollowWakeCompanion(row: Readonly<{ requestedAction: unknown; inputAdmissionReceipt: unknown }>,
+    providerAction: string | null, retainedSource: string): boolean {
+    return providerAction === 'send' && normalizePendingRequestedActionV1(row.requestedAction, 'stored').kind === 'enqueue'
+        && readPendingFollowWakeCoalescingSource(row.inputAdmissionReceipt) === retainedSource;
+}
+
 async function resolvePendingProviderRejoinInTx(params: {
     tx: Tx;
     /** The caller's read of the fenced Session row in this transaction. */
@@ -320,6 +326,7 @@ async function resolvePendingProviderRejoinInTx(params: {
     targetExecutionRunId: string | null;
     expectedSidechainId: string | null;
     retainedContextLocalIds: readonly string[];
+    retainedFollowWakeSource?: string;
 }): Promise<PendingMaterializationPublications | null> {
     const session = params.session;
     const row = await params.tx.sessionPendingMessage.findFirst({
@@ -338,7 +345,8 @@ async function resolvePendingProviderRejoinInTx(params: {
             updatedAt: true,
         },
     });
-    if (!row) return null;
+    if (!row || (params.retainedFollowWakeSource !== undefined
+        && !isPendingFollowWakeCompanion(row, row.providerAction, params.retainedFollowWakeSource))) return null;
     if (!await isSessionInputTargetCurrentForPublisherInTx(params.tx, row.inputAdmissionReceipt, params.authority)) {
         return { ok: false, error: "forbidden", refusalCause: "delivering_input_target_not_current" };
     }
@@ -614,7 +622,12 @@ async function materializePendingTargetInTx(
         });
         if (retainedRows.length !== retainedContextLocalIds.length) return { ok: false, error: 'invalid-params' };
         for (const row of retainedRows) {
-            const source = readPendingFollowWakeCoalescingSource(row.inputAdmissionReceipt);
+            // The mute was read when the computer admitted the report. It says here how it holds it.
+            const quietReport = params.retainedContext?.quietReportLocalIds?.includes(row.localId);
+            if (quietReport && readPendingFollowWakeCoalescingSource(row.inputAdmissionReceipt) === undefined) {
+                return { ok: false, error: 'invalid-params' };
+            }
+            const source = quietReport ? undefined : readPendingFollowWakeCoalescingSource(row.inputAdmissionReceipt, 'held_wake');
             if (source !== undefined) {
                 if (retainedFollowWakeSource !== undefined && retainedFollowWakeSource !== source) {
                     return { ok: false, error: 'invalid-params' };
@@ -623,7 +636,7 @@ async function materializePendingTargetInTx(
             }
             // Local custody can retain quiet context or the already-claimed
             // wake whose source constrains this next boundary claim.
-            if (!await isRetainedPendingContextForPublisherInTx(tx, row, params.publisherAuthority, source)) {
+            if (!await isRetainedPendingContextForPublisherInTx(tx, row, params.publisherAuthority, source, quietReport)) {
                 return { ok: false, error: 'invalid-params' };
             }
         }
@@ -720,7 +733,7 @@ async function materializePendingTargetInTx(
                 : null;
             // While steerable, the runner already owns any held steers and needs
             // only the unheld claim.
-            const rejoin = retainedFollowWakeSource === undefined && !steerPipelineOpen && !sendAsNewHead && unresolved.length > 0 ? await resolvePendingProviderRejoinInTx({
+            const rejoin = !steerPipelineOpen && !sendAsNewHead && unresolved.length > 0 ? await resolvePendingProviderRejoinInTx({
                 tx,
                 session: sessionRow,
                 authority: publisherAuthority,
@@ -731,6 +744,7 @@ async function materializePendingTargetInTx(
                 targetExecutionRunId: params.targetExecutionRunId,
                 expectedSidechainId: params.expectedSidechainId,
                 retainedContextLocalIds: [...ignoredProviderPredecessors, ...heldSteerLocalIds],
+                retainedFollowWakeSource,
             }) : null;
             if (rejoin) return rejoin.ok && rejoin.didMaterialize
                 ? { ...rejoin, ...readWaitingSendNowInputs(rejoin.message.localId, rejoin.message.providerAction) }
@@ -982,8 +996,8 @@ async function materializePendingTargetInTx(
                 ? invocationSelection.providerAction
                 : "send";
             const requestedAction = normalizePendingRequestedActionV1(nextPending.requestedAction, 'stored');
-            if (retainedFollowWakeSource !== undefined && (requestedAction.kind !== 'enqueue' || providerAction !== 'send'
-                || readPendingFollowWakeCoalescingSource(nextPending.inputAdmissionReceipt) !== retainedFollowWakeSource)) {
+            if (retainedFollowWakeSource !== undefined
+                && !isPendingFollowWakeCompanion(nextPending, providerAction, retainedFollowWakeSource)) {
                 return { ok: true, didMaterialize: false, pendingCount: sessionBefore.pendingCount,
                     pendingBlockedCount: sessionBefore.pendingBlockedCount, pendingVersion: sessionBefore.pendingVersion,
                     deferredReason: 'waiting_for_predecessor', deliveryState: noopDeliveryState } as const;

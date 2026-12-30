@@ -2208,8 +2208,12 @@ export async function sendSessionMessage(
   // Home starts a kept Session named by a guest's held Workflow once its protected input is pending.
   const usesHeldWorkflowPending = requiresMachineAdmission && decryptedMetadata !== null && !crossesStopHold
     && isSessionNamedByHeldWorkflowStart(ownerCredentials, sessionId);
+  const follow = protectedAdmission?.request.v === 1 ? protectedAdmission.request.followDeliveryV1 : undefined;
+  // Only Home knows whether this worker's report is quiet. Pending owns its start.
+  const workerReportUsesHomeActivation = follow && 'event' in follow && follow.event.kind === 'update_posted'
+    && params.followRelations?.some(relation => relation.relation === 'manager');
   const shouldResumeInactiveSession = messageStartsInactiveSession && !params.targetRunsHere
-    && !usesSharedAccountPending && !usesHeldWorkflowPending;
+    && !usesSharedAccountPending && !usesHeldWorkflowPending && !workerReportUsesHomeActivation;
   if (protectedAdmission?.request.v === 2 && !executionRunRecipient && decryptedMetadata) {
     // When this send starts the owner's Session, use the same permission selection as resume.
     const launchPermission = shouldResumeInactiveSession && !params.recovery && sessionRole === 'owner'

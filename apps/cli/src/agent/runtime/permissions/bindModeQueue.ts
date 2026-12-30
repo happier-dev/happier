@@ -1,4 +1,4 @@
-import { claimedPendingInputOriginal, nativePendingVerifiedPresentOwner, type Metadata, type PermissionMode, type UserMessage } from '@/api/types';
+import { claimedPendingInputOriginal, nativePendingVerifiedPresentOwner, quietClaimedFollowReport, type Metadata, type PermissionMode, type UserMessage } from '@/api/types';
 import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
@@ -497,6 +497,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(reviewInput ? { reviewInput } : {}),
       ...(returnedAnswer ? { returnedAnswer } : {}),
       ...(followDelivery && admittedFollow && localId ? { followDeliveries: [{ delivery: followDelivery, localInputId: localId, userMessageSeq,
+        ...(message[quietClaimedFollowReport] ? { quietFollowReport: true } : {}),
         ...((admittedFollow.followRelations?.length || admittedFollow.followSources?.length) ? { followMatches: [
           ...(admittedFollow.followRelations ?? []).map(({ relation }) => ({ kind: 'relation' as const, relation })),
           ...(admittedFollow.followSources?.length ? [{ kind: 'rule' as const }] : []),
@@ -985,6 +986,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         opts.queue.getContextOnlyMessages().flatMap(prompt => [prompt.localId, ...(prompt.localIds ?? [])])
           .filter((localId): localId is string => typeof localId === 'string' && readPendingLocalId(localId) !== null),
       )],
+      readQuietReportLocalIds: () => session !== currentSession ? [] : opts.queue.getContextOnlyMessages()
+        .flatMap(prompt => prompt.followDeliveries ?? []).filter(follow => follow.quietFollowReport).map(follow => follow.localInputId),
     }));
   };
 

@@ -485,7 +485,8 @@ export async function readAdmittedSessionFollowInputInTx(tx: Tx, input: Readonly
             accountId: destination.accountId, destinationSessionId: input.destinationSessionId,
             delivery, relations: receipt.followRelations, authentication, admittedOriginal: true, readMuted,
         });
-        const effectiveDelivery = !suppressed && relations ? resolveSessionFollowInputSelectedDelivery(delivery, relations, []) : null;
+        const selected = !suppressed && relations ? resolveSessionFollowInputSelectedDelivery(delivery, relations, []) : null;
+        const effectiveDelivery = selected === 'wake' ? delivery.delivery : selected;
         return relations && (effectiveDelivery || nativeAccepted || suppressed)
             ? { delivery, receipt, admissions: [], relations, nativeAccepted, effectiveDelivery } : null;
     }
@@ -507,6 +508,8 @@ export async function readAdmittedSessionFollowInputInTx(tx: Tx, input: Readonly
     }
     const admissions: { progress: SessionFollowRuleProgressAdmission }[] = [];
     const privateVotes: SessionFollowSelectedDeliveryV1[] = [];
+    const mutedOwnWorker = receipt.followRelations?.some(relation => relation.relation === 'manager')
+        && await readOwnWorkerSourceMute(delivery, readMuted);
     const followSources = receipt.followSources ?? [];
     if (followSources.length > 0) {
         for (const witness of followSources) {
@@ -544,7 +547,9 @@ export async function readAdmittedSessionFollowInputInTx(tx: Tx, input: Readonly
                 const progress = progressByRuleId.get(witness.rule.ruleId);
                 if (!progress) continue;
                 if (!nativeAccepted) {
-                    if (await readMuted({ senderSessionId: pair.sourceSessionId, source: { kind: 'rule', ruleId: witness.rule.ruleId } }) !== false) {
+                    if (!mutedOwnWorker && await readMuted({
+                        senderSessionId: pair.sourceSessionId, source: { kind: 'rule', ruleId: witness.rule.ruleId },
+                    }) !== false) {
                         continue;
                     }
                     if (progress.envelope.inception && originalFrontiers.originalCreatedAt < progress.envelope.inception.createdAt) {
@@ -586,27 +591,55 @@ export async function readAdmittedSessionFollowInputInTx(tx: Tx, input: Readonly
     }
     // An exact owner-assigned question uses its existing admitted input custody,
     // not a permanent worker → ancestor edge or a fabricated private rule.
-    const effectiveDelivery = nativeAccepted || suppressed ? null : resolveSessionFollowInputSelectedDelivery(delivery, relations, privateVotes,
-        isSessionFollowQuestionHandlerV1(delivery, input.destinationSessionId));
+    const selected = nativeAccepted || suppressed ? null : resolveSessionFollowInputSelectedDelivery(delivery, relations, privateVotes,
+        isSessionFollowQuestionHandlerV1(delivery, input.destinationSessionId), mutedOwnWorker);
+    const effectiveDelivery = selected === 'wake' ? delivery.delivery : selected;
     if (!nativeAccepted && !effectiveDelivery && !suppressed) return null;
     return { delivery, receipt, admissions, relations, nativeAccepted, effectiveDelivery, source };
+}
+
+export async function readOwnFollowReportMute(delivery: SessionFollowInputV1, readMuted: ReturnType<typeof createDeliveryMuteReaderInTx>) {
+    return isSessionFollowReport(delivery) && await readOwnWorkerSourceMute(delivery, readMuted);
+}
+
+export function isSessionFollowReport(delivery: SessionFollowInputV1): boolean {
+    return 'event' in delivery && delivery.event.kind === 'update_posted';
+}
+
+export async function readOwnWorkerSourceMute(delivery: SessionFollowInputV1, readMuted: ReturnType<typeof createDeliveryMuteReaderInTx>) {
+    if (!('sourceSessionId' in delivery.original)) return false;
+    const sourceSessionId = delivery.original.sourceSessionId;
+    return await readMuted.disposition({ senderSessionId: sourceSessionId,
+        source: { kind: 'session', sessionId: sourceSessionId } }) === 'own_worker';
+}
+
+/** The signed offer can ask for less interruption than the current policy permits. */
+export function isSessionFollowInputDeliveryAllowed(
+    offered: SessionFollowSelectedDeliveryV1, selected: SessionFollowSelectedDeliveryV1 | null,
+): boolean {
+    return selected !== null && (offered === selected || offered === 'next_turn');
 }
 
 /** Private votes are pinned to admitted rule versions; visible relation policy stays current. */
 export function resolveSessionFollowInputSelectedDelivery(delivery: SessionFollowInputV1,
     relations: readonly Pick<SessionFollowInputRelation, 'policyJson' | 'relation'>[],
-    privateVotes: readonly SessionFollowSelectedDeliveryV1[], questionHandler = false): SessionFollowSelectedDeliveryV1 | null {
+    privateVotes: readonly SessionFollowSelectedDeliveryV1[], questionHandler = false,
+    mutedOwnWorker = false): SessionFollowSelectedDeliveryV1 | null {
     const events = 'requestEvents' in delivery ? delivery.requestEvents.map(request => request.event) : [delivery.event];
-    return mergeSessionFollowSelectedDeliveriesV1([
-        ...privateVotes,
+    const quietReport = mutedOwnWorker && isSessionFollowReport(delivery);
+    const selected = mergeSessionFollowSelectedDeliveriesV1([
+        ...(!mutedOwnWorker || quietReport ? privateVotes : []),
         ...relations.flatMap(relation => {
             const policy = readStoredPolicy(relation.policyJson);
             return policy ? events.map(event => resolveSessionFollowSelectedDeliveryV1({
                 policies: [policy], event, ownWorker: relation.relation === 'manager',
+                muted: relation.relation === 'manager' && mutedOwnWorker,
             })) : [];
         }),
         questionHandler ? delivery.delivery : null,
     ]);
+    // Other votes for the same report cannot interrupt a lead who muted its worker.
+    return quietReport && selected === 'wake' ? 'next_turn' : selected;
 }
 
 /** A public input represents one original, never an unbounded current source suffix. */

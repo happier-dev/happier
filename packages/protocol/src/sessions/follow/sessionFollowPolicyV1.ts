@@ -155,15 +155,17 @@ export function resolveFollowDeliveryV1(params: ResolveFollowDeliveryV1Params): 
   let wakeForOwnWorker = false;
   let pushForSettledSession = false;
   let voice = false;
-  if (!params.muted && !params.causalEcho) {
+  const quietWorkerReport = params.muted && params.ownWorker && params.event.kind === 'update_posted';
+  if ((!params.muted || params.ownWorker) && !params.causalEcho) {
     for (const policy of params.policies) {
       const route = resolveRoute(policy, params.event);
       if (!route) continue;
       voice ||= route.voice === true;
       if (route.delivery === 'off') continue;
       selected = true;
-      interrupt ||= route.delivery === 'interrupt';
-      wakeForOwnWorker ||= params.ownWorker === true && params.event.kind === 'finished' && policy.preset === 'important';
+      interrupt ||= !quietWorkerReport && route.delivery === 'interrupt';
+      wakeForOwnWorker ||= params.ownWorker === true && policy.preset === 'important'
+        && (params.event.kind === 'finished' || params.event.kind === 'update_posted' && !quietWorkerReport);
       pushForSettledSession ||= params.event.kind === 'finished'
         && (params.settledSessionPerson === 'top_level_owner' || params.settledSessionPerson === 'offline_manager_pass_up')
         && policy.preset === 'important';

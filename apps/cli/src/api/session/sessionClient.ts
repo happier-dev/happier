@@ -2458,6 +2458,7 @@ export class ApiSessionClient extends EventEmitter {
                 localIds, new Map(statuses.map(entry => [entry.localId, entry.deliveryStatus]))),
             observePendingCustodyStatusesCurrentAt: (pendingVersion, localIds) => this.observePendingCustodyStatusesCurrentAt(pendingVersion, localIds),
             readRetainedContextLocalIds: () => this.readUndispatchedRetainedContextLocalIds(),
+            readQuietReportLocalIds: () => this.providerInputConsumer?.readQuietReportLocalIds?.() ?? [],
             setProviderInputConsumer: (callback) => {
                 this.providerInputConsumer = callback;
             },
@@ -2506,6 +2507,13 @@ export class ApiSessionClient extends EventEmitter {
             },
             deliverMaterializedUserMessageToAgentQueue: (message, providerAction, requestedAction) =>
                 this.deliverUserMessageToAgentQueue(message, providerAction, requestedAction),
+            readEffectiveClaimedFollow: async (localId, signal) => {
+                const response = await this.observePendingSessionFollow({ inputLocalIds: [localId], signal });
+                if (!response.ok) throw new Error('Unable to observe the claimed Follow input');
+                const report = response.observations.find(row => 'kind' in row && row.kind === 'admitted_input'
+                    && row.localInputId === localId);
+                return report && 'effectiveDelivery' in report ? report.effectiveDelivery : null;
+            },
             hasPendingProviderInput: (localId) => this.hasPendingProviderInput(localId),
             readBlockedPendingProviderInputLocalIds: () => [...this.blockedPendingProviderInputLocalIds],
             clearPendingMaterializedState: () => {

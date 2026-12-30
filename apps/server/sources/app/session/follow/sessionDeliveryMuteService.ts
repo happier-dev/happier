@@ -61,20 +61,46 @@ export async function isDeliveryMutedInTx(tx: Tx, input: Readonly<{
     accountId: string;
     candidate: DeliveryMuteCandidate;
 }>): Promise<boolean | null> {
-    const scopes = await readDeliveryMuteScopesInTx(tx, input);
-    return scopes === null ? null : isFollowDeliveryMutedV1(scopes, input.candidate);
+    return createDeliveryMuteReaderInTx(tx, input)(input.candidate);
 }
 
 /** One lazy receiver read for this observation only; the next observation reads fresh. */
 export function createDeliveryMuteReaderInTx(tx: Tx, input: Readonly<{
     receiver: FollowReceiverRefV1;
     accountId: string;
-}>): (candidate: DeliveryMuteCandidate) => Promise<boolean | null> {
+    storedMutes?: string | null;
+}>) {
     let scopes: Promise<readonly FollowDeliveryMuteScopeV1[] | null> | undefined;
-    return async candidate => {
-        const current = await (scopes ??= readDeliveryMuteScopesInTx(tx, input));
-        return current === null ? null : isFollowDeliveryMutedV1(current, candidate);
+    const managerMatches = new Map<string, Promise<boolean>>();
+    const disposition = async (candidate: DeliveryMuteCandidate): Promise<'muted' | 'own_worker' | 'unmuted' | null> => {
+        const current = await (scopes ??= (input.storedMutes === undefined ? readDeliveryMuteScopesInTx(tx, input)
+            : Promise.resolve(readPersistedFollowDeliveryMutesV1(input.storedMutes))));
+        if (current === null) return null;
+        if (!isFollowDeliveryMutedV1(current, candidate)) return 'unmuted';
+        if (input.receiver.kind !== 'session' || candidate.source?.kind === 'rule'
+            || candidate.source?.kind === 'discussion') return 'muted';
+
+        const sourceIds = new Set<string>();
+        if (candidate.source?.kind === 'session') sourceIds.add(candidate.source.sessionId);
+        if (candidate.senderSessionId) sourceIds.add(candidate.senderSessionId);
+        if (sourceIds.size === 0) return 'muted';
+        const ids = [...sourceIds].sort();
+        const key = JSON.stringify(ids);
+        let matches = managerMatches.get(key);
+        if (!matches) {
+            matches = tx.sessionFollowEdge.findFirst({
+                where: { managerSourceSessionId: { in: ids }, destinationSessionId: input.receiver.sessionId,
+                    relation: 'manager', setByAnotherPerson: false },
+                select: { destinationSessionId: true },
+            }).then(edge => edge !== null);
+            managerMatches.set(key, matches);
+        }
+        return await matches ? 'own_worker' : 'muted';
     };
+    return Object.assign(async (candidate: DeliveryMuteCandidate) => {
+        const result = await disposition(candidate);
+        return result === null ? null : result === 'muted';
+    }, { disposition });
 }
 
 export type AccountDeliveryMuteScopes = ReadonlyMap<string, readonly FollowDeliveryMuteScopeV1[] | null>;

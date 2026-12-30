@@ -18,7 +18,7 @@ import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, ty
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
-import type { UserMessage } from '@/api/types';
+import { quietClaimedFollowReport, type UserMessage } from '@/api/types';
 import { buildTrustedHostSessionInputAdmissionV1, assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import * as sessionEncryption from '@/session/transport/encryption/sessionEncryptionContext';
 import { encryptSessionPayload, encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -1658,6 +1658,51 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(outcome).toMatchObject({ type: 'no_pending' });
     expect(socketAckMock).toHaveBeenNthCalledWith(2, 'session-pending-admission-settlement-v1',
       expect.objectContaining({ decision: expect.objectContaining({ kind: 'reject', code: 'session_input_muted' }) }));
+  });
+
+  it.each([
+    { receiver: 'observer', delivery: 'next_turn', effectiveDelivery: null },
+    { receiver: 'starter', delivery: 'wake', effectiveDelivery: 'next_turn' },
+  ] as const)('replays a settled Follow input after the $receiver mutes its source', async ({ delivery, effectiveDelivery }) => {
+    const socket = createSocketStub();
+    const localId = 'settled-follow';
+    const followDeliveryV1 = { v: 1, delivery, event: { kind: 'update_posted' },
+      original: { sourceSessionId: 'worker', sourceMessage: { seq: 1, localId: 'report' } } } as const;
+    const host = buildTrustedHostSessionInputAdmissionV1('agent');
+    const request = { ...host.request, followDeliveryV1 };
+    const inputAdmissionReceipt = { v: 1 as const, issuer: 'authenticatedMachine' as const, followDeliveryV1,
+      admittedTarget: { homeId: 'home', accountId: 'owner', sessionId: 's1', machineId: 'machine', installationId: 'installation' } };
+    const authority = settleSessionInputRequestV1({ request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' });
+    const content = { t: 'plain' as const, v: {
+      role: 'user', content: { type: 'text', text: 'report' }, meta: withSessionInputAuthority({}, authority),
+    } };
+    axiosGetMock.mockResolvedValue({ status: 200, data: { scopes: [{ kind: 'sender_session', sessionId: 'worker' }] } });
+    socketAckMock.mockResolvedValueOnce({ ok: true, didMaterialize: true, localId,
+      didWrite: false, pendingCount: 1, pendingVersion: 2,
+      message: { id: null, seq: null, localId, messageRole: 'user', content, inputAdmissionReceipt,
+        createdAt: 1_000, updatedAt: 1_000, providerAction: 'send', deliveryState: { mode: 'provider', unresolved: true } },
+    }).mockResolvedValueOnce({ v: 1, result: { status: 'alreadyAccepted', localId } });
+    const deliver = vi.fn((_message: UserMessage) => true);
+    const contractResult = { mode: 'session_sync_v2_pending_input_v1' as const,
+      runtimeActivity: 'v2' as const, pendingInput: 'v1' as const, publisherAuthority: 'v1' as const,
+      sessionConnectionEpoch: 1, socket };
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionSyncPendingInputServerContractResult: () => contractResult,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+      getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+      applyPendingQueueState: vi.fn(() => true),
+      readEffectiveClaimedFollow: async () => effectiveDelivery,
+      deliverMaterializedUserMessageToAgentQueue: deliver,
+    });
+
+    await expect(api.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+      .resolves.toMatchObject({ type: 'materialized', localId });
+    expect(socketAckMock).toHaveBeenNthCalledWith(2, SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1,
+      expect.objectContaining({ localId, decision: expect.objectContaining({ kind: 'admit', finalContent: content }) }));
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(deliver.mock.calls[0]?.[0][quietClaimedFollowReport]).toBe(effectiveDelivery === 'next_turn' ? true : undefined);
   });
 
   it('opens a protected encrypted row once during final readmission', async () => {

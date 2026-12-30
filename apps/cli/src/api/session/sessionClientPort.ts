@@ -35,6 +35,8 @@ export type { SessionPersonalFollowCommit } from '@happier-dev/agent-session-hos
 export type SessionProviderInputConsumer = ((message: UserMessage) => boolean | void) & Readonly<{
   /** Must read the live queue: collected/dispatched inputs are not retained context. */
   readRetainedContextLocalIds?: () => readonly string[];
+  /** Those of them that are a muted worker's report, held quietly although it was offered as a wake. */
+  readQuietReportLocalIds?: () => readonly string[];
 }>;
 
 export type MaterializeNextPendingResult =
