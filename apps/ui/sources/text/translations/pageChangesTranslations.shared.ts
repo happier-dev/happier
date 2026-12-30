@@ -16,6 +16,7 @@ export type PageChangesCopy = Readonly<{
     buildBody: string;
     valueTitle: string;
     valueBody: string;
+    valueBodyReady: string;
     notInApp: string;
     noAddress: string;
     whichPage: string;
@@ -38,7 +39,7 @@ export type PageChangesCopy = Readonly<{
     howManyVersions: string;
     forExample: string;
     exampleVersions: string;
-    exampleBuild: string;
+    flagNote: string;
     whatTest: string;
     readyToStart: string;
     builtFirst: string;
@@ -51,6 +52,9 @@ export type PageChangesCopy = Readonly<{
     anotherValuePlaceholder: string;
     letAgent: string;
     composerFailed: string;
+    noFolder: string;
+    noFolderBody: string;
+    toProject: string;
     designNotOpened: string;
     designNotOpenedBody: string;
     sceneWish: string;
@@ -59,14 +63,38 @@ export type PageChangesCopy = Readonly<{
     sceneHeadline: string;
     sceneTitle: string;
     sceneButton: string;
+    quoted: string;
+    designFrom: string;
+    howMany: string;
+    whoDraws: string;
+    drawsAll: string;
+    twoAgents: string;
+    eachDraws: string;
+    versionsMenu: string;
+    oneVersion: string;
+    manyVersions: string;
+    forWhat: string;
+    forPlace: string;
+    siteNews: string;
+    siteLetter: string;
+    siteNewPieces: string;
+    siteBasket: string;
+    siteCheckout: string;
+    siteAlmostYours: string;
 }>;
 
-export function createPageChangesTranslations({ personAWeek, ...copy }: PageChangesCopy) {
+export function createPageChangesTranslations({ personAWeek, oneVersion, manyVersions, ...copy }: PageChangesCopy) {
     const peopleAWeek = fillTranslation<{ people: string }>(copy.peopleAWeek);
+    const versions = fillTranslation<{ count: number }>(manyVersions);
     return {
         pageChanges: {
             ...copy,
             peopleAWeek: ({ count, people }: { count: number; people: string }) => count === 1 ? personAWeek : peopleAWeek({ people }),
+            versionsChip: ({ count }: { count: number }) => count === 1 ? oneVersion : versions({ count }),
+            quoted: fillTranslation<{ text: string }>(copy.quoted),
+            designFrom: fillTranslation<{ when: string }>(copy.designFrom),
+            twoAgents: fillTranslation<{ first: string; second: string }>(copy.twoAgents),
+            forPlace: fillTranslation<{ place: string }>(copy.forPlace),
             ready: fillTranslation<{ count: number }>(copy.ready),
             takeAddress: fillTranslation<{ address: string }>(copy.takeAddress),
             forExample: fillTranslation<{ example: string }>(copy.forExample),

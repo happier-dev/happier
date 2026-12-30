@@ -14,6 +14,7 @@ import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/sele
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
 import type { ModelOption } from '@/sync/domains/models/modelOptions';
 
+import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import type { PermissionMode } from '@/constants/PermissionModes';
 import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -76,6 +77,10 @@ export type NewSessionEmbeddedHost = Readonly<{
      * close capsule).
      */
     statusTrailingActions?: React.ReactNode;
+    /** Chips for what this host's start is about, after the draft's own. */
+    extraActionChips?: readonly AgentInputExtraActionChip[];
+    /** The page around the composer says what the draft is for and wrote its Instructions: no origin line, no note under it, no warning on them. */
+    explainsDraft?: boolean;
     /** Receives the composer card's host view, where Docked seats its band (never on what is stacked above it). */
     composerPanelRef?: React.RefObject<View | null>;
     /** Opens a Session named by the composer's started line (Docked also folds its card as it goes). */

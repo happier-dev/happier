@@ -17,6 +17,7 @@ import { ClosedEnvironment } from './ClosedEnvironment';
 import { DeploymentDraftView } from './DeploymentDraftView';
 import { DeploymentFlagsView } from './DeploymentFlagsView';
 import { DeploymentFlagPage } from './DeploymentFlagPage';
+import { DeploymentNewChangePage } from './DeploymentNewChangePage';
 import { DeploymentTestsView, deploymentTestEntries } from './DeploymentTestsView';
 import { DeploymentTestPage } from './DeploymentTestPage';
 import type { DeploymentVersionActions, DeploymentVersionEffectResult } from './deploymentVersionViews';
@@ -116,6 +117,8 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     if (changeKey === undefined) {
         const here = closed ? undefined : items.flatMap((change) => change.environments).find((candidate) => candidate.environmentId === environmentId);
         if (closed && (lens === 'tests' || items.length + drafts.length === 0)) return <ClosedEnvironment environment={closed} openName={openName} />;
+        // The empty page of flags asks the question of New flag.
+        if (lens === 'flags' && mayDeploy && items.length + drafts.length === 0) return <DeploymentNewChangePage lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} kind="flag" first open={open} />;
         return lens === 'tests'
             ? <DeploymentTestsView entries={entries} readings={readings} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} onTakeOut={(key) => removeFlags([key])} removable={removable} />
             : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined}

@@ -13,12 +13,16 @@ import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/worksp
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { useWorkspaceRefsSelector } from '@/sync/store/hooks';
 
+/** An Agent that draws some of the versions, beside the one the Session starts. */
+export type VersionDrawer = Readonly<{ agentId: string; name: string }>;
+
 export type VisitorChangeDraftInput = Readonly<{
     projectSourceId: string;
     environmentId: string;
     purpose: 'versions' | 'flag' | 'value';
     page: Readonly<{ address: string; path: string; title: string | null }> | null;
     versions: number | null;
+    drawWith?: VersionDrawer | null;
     wish?: string;
 }>;
 
@@ -38,6 +42,7 @@ function visitorInstructions(serverId: string, input: VisitorChangeDraftInput) {
             ? [
                 `Use Design's Redesign a live page workflow. Read ${designActionName(DESIGN_ACTION_IDS.guide)} for Design's instructions.`,
                 `Use ${designActionName(DESIGN_ACTION_IDS.extract)} for the live page and ${designActionName(DESIGN_ACTION_IDS.panelStart)} to draw ${input.versions} designs.`,
+                ...(input.drawWith ? [`This Session’s own Agent and ${input.drawWith.name} (Agent id ${JSON.stringify(input.drawWith.agentId)}) share the drawing. Pass \`engines\` with ${input.versions} entries from execution.backends.enabled, taking turns between the two.`] : []),
                 `Pass \`visitorTest\` to panel/start as \`${JSON.stringify({ key: 'choose-a-new-short-key', environment })}\`, replacing the example key with a short new key of your choosing.`,
                 'The versions count is the number of alternative designs. The original is separate.',
                 'Present the designs and wait for the person to choose Build these before implementing anything.',
@@ -55,7 +60,7 @@ function visitorInstructions(serverId: string, input: VisitorChangeDraftInput) {
 }
 
 type ReadyDraft = Extract<VisitorChangeDraft, { status: 'ready' }>;
-type DraftEntry = Readonly<{ draftId: string; result: ReadyDraft; versions: number | null }>;
+type DraftEntry = Readonly<{ draftId: string; result: ReadyDraft; versions: number | null; drawWith: string | null }>;
 
 export type VisitorChangeDrafts = Readonly<{
     lifetime: ServerAccountScopeLifetime;
@@ -97,9 +102,10 @@ export function useVisitorChangeDraft(
         const { scope } = lifetime;
         const versions = input.purpose === 'versions' ? input.versions : null;
         if (input.purpose === 'versions' && (versions === null || !Number.isInteger(versions) || versions < 1 || versions > 4)) return;
+        const drawWith = versions === null ? null : input.drawWith?.agentId ?? null;
         const entry = holder.entries.get(key);
         if (entry) {
-            if (versions !== entry.versions) {
+            if (versions !== entry.versions || drawWith !== entry.drawWith) {
                 if (readNewSessionDraftFromRepository({ scope, draftId: entry.draftId })) {
                     writeNewSessionInstructionsToRepository({
                         scope,
@@ -108,7 +114,7 @@ export function useVisitorChangeDraft(
                         materializationIntent: 'seededContext',
                     });
                 }
-                holder.entries.set(key, { ...entry, versions });
+                holder.entries.set(key, { ...entry, versions, drawWith });
             }
             setOpened(previous => previous?.result === entry.result ? previous : { holder, key, result: entry.result });
             return;
@@ -149,7 +155,7 @@ export function useVisitorChangeDraft(
             return;
         }
         const result: ReadyDraft = { status: 'ready', params: hostParams };
-        holder.entries.set(key, { draftId: outcome.draftId, versions, result });
+        holder.entries.set(key, { draftId: outcome.draftId, versions, drawWith, result });
         setOpened({ holder, key, result });
     }, [checkout, holder, input, key, lifetime]);
 

@@ -23,7 +23,7 @@ import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRow
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { useWorkspaceRefsSelector } from '@/sync/store/hooks';
 
-export type FinishedDesign = Readonly<{ id: string; title: string; pictureUri: string | null }>;
+export type FinishedDesign = Readonly<{ id: string; title: string; pictureUri: string | null; updatedAt: number }>;
 const EMPTY: readonly FinishedDesign[] = [];
 type ExecuteDesignAction = (...args: Parameters<FrontDoorActionExecute>) => ReturnType<FrontDoorActionExecute>;
 
@@ -38,8 +38,8 @@ export async function readFinishedDesigns(execute: ExecuteDesignAction, projectK
             ...(cursor ? { cursor } : {}) }, { surface: 'ui', serverId, expectedAccountId: accountId, signal });
         requireActionSuccess(result);
         const page = ArtifactActionOutputSchemasV1['artifact.list'].parse(result.result);
-        for (const { artifactId, availability, header } of page.items) {
-            if (!availability && typeof header.title === 'string') rows.push({ id: artifactId, title: header.title, pictureUri: null });
+        for (const { artifactId, availability, header, updatedAt } of page.items) {
+            if (!availability && typeof header.title === 'string') rows.push({ id: artifactId, title: header.title, pictureUri: null, updatedAt });
         }
         cursor = page.nextCursor;
     } while (cursor);

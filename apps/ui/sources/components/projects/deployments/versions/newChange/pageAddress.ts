@@ -17,10 +17,3 @@ export function searchPages(pages: readonly DeploymentPage[], typed: string): re
     if (!words) return pages;
     return pages.filter((page) => page.path.toLowerCase().includes(words) || page.title?.toLowerCase().includes(words));
 }
-
-/** The last part of an address says best which page it is. */
-export function pathHeadline(path: string): string {
-    const part = path.split(/[?#]/)[0]!.split('/').filter(Boolean).at(-1);
-    if (!part) return '/';
-    try { return decodeURIComponent(part).replace(/[-_]+/g, ' '); } catch { return part; }
-}

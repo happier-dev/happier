@@ -116,7 +116,8 @@ describe('remembered launch profile through real New Session state', () => {
 
         const profileId = '2a78c879-4ecf-5323-9769-1007beb25305';
         const host = { params: { machineId: 'studio' }, targetServerId: savedHome.id,
-            setParams: () => {}, openDraft: () => {}, onHandedOff: () => {}, demanded: false };
+            setParams: () => {}, openDraft: () => {}, onHandedOff: () => {}, demanded: false,
+            extraActionChips: [{ key: 'about-this-page', render: () => null }] };
         const outcome = seedAndOpenNewSession({
             seed: { profileId, directoryIntent: { kind: 'path', path: '/home/owner' }, attachments: [{
                 attachmentLocalId: 'entry', value: { key: 'entry:56', value: { v: 1 }, presentation: { label: 'Issue #56' } },
@@ -135,6 +136,7 @@ describe('remembered launch profile through real New Session state', () => {
             return current.simpleProps;
         };
         expect(launcher().selectedProfileId).toBe(profileId);
+        expect(launcher().agentInputExtraActionChips?.map((chip) => chip.key)).toContain('about-this-page');
 
         const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [], secretBindings: {},
             definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Issue review', preferredAgentTargetKey: explicitTargetKey, createdAt: 1, updatedAt: 1 } } });

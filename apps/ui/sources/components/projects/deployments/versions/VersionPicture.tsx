@@ -12,6 +12,8 @@ const PICTURE_RATIO = 320 / 236;
 /** Words need less height than a page. */
 const WORDS_RATIO = 320 / 180;
 const LARGEST_WORDS_PX = 52;
+/** In a small tile a sentence stays a sentence; only a number stands large. */
+const TILE_WORDS = 0.1;
 /** A name in the code says little: it never takes a picture's room. */
 const CODE_HEIGHT_PX = 96;
 
@@ -28,7 +30,7 @@ function wordSize(text: string, widthPx: number, heightPx: number): number {
  * One version as it is known: its real picture, or the text or number itself, or the name it has in the code.
  * Nothing is drawn that somebody could take for a screenshot.
  */
-export const VersionPicture = React.memo(function VersionPicture({ version, heightPx, page = false, footPx = 0, testID }: Readonly<{
+export const VersionPicture = React.memo(function VersionPicture({ version, heightPx, page = false, footPx = 0, tone, testID }: Readonly<{
     version: Pick<DeploymentVersionChoiceView, 'value' | 'picture'>;
     /** A picture in a strip of its own height; otherwise it stands in its own proportions. */
     heightPx?: number;
@@ -36,6 +38,8 @@ export const VersionPicture = React.memo(function VersionPicture({ version, heig
     page?: boolean;
     /** Room at its lower edge for what lies on it: words stand above that. */
     footPx?: number;
+    /** A tile of its own colour, for a value that stands alone as its picture. */
+    tone?: Readonly<{ paper: string; ink: string }>;
     testID?: string;
 }>) {
     const [width, setWidth] = React.useState(0);
@@ -52,12 +56,13 @@ export const VersionPicture = React.memo(function VersionPicture({ version, heig
     }
     const code = value.kind === 'branch' || value.kind === 'page';
     const words = versionValueWords(value);
-    const size = code ? Math.min(16, Math.max(10, width / 18)) : wordSize(words, width || 320, heightPx ?? (width || 320) / (page ? PICTURE_RATIO : WORDS_RATIO));
+    const fits = wordSize(words, width || 320, heightPx ?? (width || 320) / (page ? PICTURE_RATIO : WORDS_RATIO));
+    const size = code ? Math.min(16, Math.max(10, width / 18)) : tone && value.kind === 'text' ? Math.min(fits, Math.round(width * TILE_WORDS)) : fits;
     return (
-        <View testID={testID} style={[styles.frame, styles.plain, code ? styles.code : null, page ? styles.page : null, height]} onLayout={onLayout}>
+        <View testID={testID} style={[styles.frame, styles.plain, code ? styles.code : null, page ? styles.page : null, tone ? { backgroundColor: tone.paper } : null, height]} onLayout={onLayout}>
             <View style={[styles.center, footPx > 0 ? { paddingBottom: footPx } : null]}>
                 {width === 0 ? null : (
-                    <Text style={[code ? styles.codeWords : styles.words, { fontSize: size, lineHeight: Math.round(size * 1.18), letterSpacing: code ? 0 : -size * 0.025 }]}
+                    <Text style={[code ? styles.codeWords : styles.words, { fontSize: size, lineHeight: Math.round(size * 1.18), letterSpacing: code ? 0 : -size * 0.025 }, tone ? { color: tone.ink } : null]}
                         numberOfLines={code ? 2 : 5} disableUiFontScaling>{words}</Text>
                 )}
             </View>

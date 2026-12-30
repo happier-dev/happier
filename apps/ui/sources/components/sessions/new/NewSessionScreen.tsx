@@ -492,7 +492,8 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
         () => buildSessionDraftSyncStatusBadge(exactDraft?.badgeStatus ?? null),
         [exactDraft?.badgeStatus],
     );
-    const authoringOriginValue = exactDraft?.authoringOrigin;
+    const hostExplainsDraft = useNewSessionEmbeddedHost()?.explainsDraft === true;
+    const authoringOriginValue = hostExplainsDraft ? undefined : exactDraft?.authoringOrigin;
     const authoringOriginCacheRef = React.useRef<{ value: unknown; key: string | null }>({ value: undefined, key: null });
     let authoringOriginKey: string | null;
     if (authoringOriginValue === undefined) {

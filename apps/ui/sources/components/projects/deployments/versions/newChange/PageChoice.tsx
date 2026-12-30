@@ -1,110 +1,157 @@
 import * as React from 'react';
+import { HappierFieldBoxHeightScope } from '@happier-dev/plugin-ui/presentation';
 import { Pressable, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { DeploymentPages } from '../useDeploymentPages';
-import { PageWindow } from './PageWindow';
+import { PagePicture } from './PagePicture';
 import { searchPages, typedPagePath } from './pageAddress';
 
-/** The pages people open most stand as pictures; the rest as rows. */
-const PICTURES = 6;
-const TILE_MIN_PX = 220;
+const NARROW_PX = 560;
+/** The page's one question: its field stands taller than a list's search. */
+const SEARCH_HEIGHT_PX = 40;
 const TILE_GAP_PX = 20;
+const TILE_GAP_NARROW_PX = 12;
+
+export type PagePictures = Readonly<Record<string, string>>;
 
 export function weekWords(page: Readonly<{ visitorsPerWeek: number | null }>): string | null {
     return page.visitorsPerWeek === null ? null : t('pageChanges.peopleAWeek', { count: page.visitorsPerWeek, people: formatWithCachedNumberFormatter(page.visitorsPerWeek) });
 }
 
 /** Which page it is about: the ones people open, or any address. */
-export const PageChoice = React.memo(function PageChoice({ pages, typed, onTyped, onChoose, onTurnOnInsights }: Readonly<{
+export const PageChoice = React.memo(function PageChoice({ pages, pictures, typed, onTyped, onChoose, onTurnOnInsights }: Readonly<{
     pages: DeploymentPages;
+    /** By path. A page without one is a line with its address. */
+    pictures: PagePictures;
     typed: string;
     onTyped: (typed: string) => void;
     onChoose: (path: string) => void;
     onTurnOnInsights: () => void;
 }>) {
+    const { theme } = useUnistyles();
     const [width, setWidth] = React.useState(0);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
+    const narrow = width < NARROW_PX;
     const found = searchPages(pages.pages, typed);
     const path = typedPagePath(typed, pages.address);
     const offered = path !== null && !found.some((page) => page.path === path) ? path : null;
-    const columns = Math.max(1, Math.min(3, Math.floor((width + TILE_GAP_PX) / (TILE_MIN_PX + TILE_GAP_PX))));
-    const pictured = columns > 1 ? found.slice(0, PICTURES) : [];
-    const rows = found.slice(pictured.length);
-    const tileWidth = Math.floor((width - TILE_GAP_PX * (columns - 1)) / columns);
-    const host = pages.address === null ? null : new URL(pages.address).host;
+    const pictured = found.filter((page) => pictures[page.path] !== undefined);
+    const rows = found.filter((page) => pictures[page.path] === undefined);
+    const columns = narrow ? 2 : 3;
+    const gap = narrow ? TILE_GAP_NARROW_PX : TILE_GAP_PX;
+    const tileWidth = Math.floor((width - gap * (columns - 1)) / columns);
     const submit = () => {
         const only = offered ?? (found.length === 1 ? found[0]!.path : null);
         if (only !== null) onChoose(only);
     };
+    const uncounted = pages.status === 'notCounted';
     return (
-        <View style={styles.root} onLayout={onLayout}>
-            <CompactSearchField testID="new-change.page-search" value={typed} onChangeText={onTyped} placeholder={t('pageChanges.searchPage')} onSubmitEditing={submit} />
-            {offered ? <PageRow testID="new-change.typed" path={offered} words={t('pageChanges.takeAddress', { address: offered })} onPress={() => onChoose(offered)} /> : null}
-            {width > 0 && pictured.length > 0 ? (
-                <View style={styles.tiles}>
-                    {pictured.map((page) => (
-                        <Pressable key={page.path} testID={`new-change.page.${page.path}`} accessibilityRole="button" accessibilityLabel={[page.title ?? page.path, weekWords(page)].filter(Boolean).join('. ')}
-                            onPress={() => onChoose(page.path)} style={{ width: tileWidth }}>
-                            {({ hovered }: { hovered?: boolean }) => (<>
-                                <PageWindow host={host} path={page.path} active={hovered === true} />
-                                <Text variant="label" emphasis="semiBold" style={styles.name} numberOfLines={1}>{page.title ?? page.path}</Text>
-                                {weekWords(page) ? <Text variant="body" style={styles.quiet}>{weekWords(page)}</Text> : null}
-                            </>)}
-                        </Pressable>
-                    ))}
+        <View onLayout={onLayout} style={styles.root}>
+            {width === 0 ? null : <>
+                <View style={[styles.find, narrow ? styles.findNarrow : null]}>
+                    <View style={narrow ? null : styles.findField}>
+                        <HappierFieldBoxHeightScope heightPx={SEARCH_HEIGHT_PX}><FieldTextInput testID="new-change.page-search" value={typed} onChangeText={onTyped} placeholder={t('pageChanges.searchPage')} accessibilityLabel={t('pageChanges.searchPage')}
+                            onSubmitEditing={submit} autoCapitalize="none" leading={<View style={styles.glass}><Icon name="magnifying-glass" size={16} color={theme.colors.text.secondary} /></View>} /></HappierFieldBoxHeightScope>
+                    </View>
                 </View>
-            ) : null}
-            {rows.length > 0 ? <View>{rows.map((page) => <PageRow key={page.path} testID={`new-change.page.${page.path}`} path={page.path} words={page.title ?? page.path} side={weekWords(page)} onPress={() => onChoose(page.path)} />)}</View> : null}
-            {pages.status === 'ready' && found.length === 0 && !offered ? (
-                <Text variant="body" style={styles.note}>{t(typed.trim() ? 'pageChanges.noSuchPage' : 'pageChanges.noPagesYet')}</Text>
-            ) : null}
-            {pages.status === 'failed' ? <Text variant="body" style={styles.note}>{t('pageChanges.pagesFailed')}</Text> : null}
-            {pages.status === 'notCounted' && !typed.trim() ? (
-                <View style={styles.uncounted}>
-                    <View style={styles.uncountedPicture}><PageWindow host={host} path="/" active={false} /></View>
-                    <Text variant="heading" emphasis="semiBold" style={styles.name}>{t('pageChanges.notCountedTitle')}</Text>
-                    <Text variant="body" style={[styles.quiet, styles.centered]}>{t('pageChanges.notCountedBody')}</Text>
-                    <RoundButton testID="new-change.count" size="normal" display="secondary" title={t('visitorVersions.turnOnInsights')} onPress={onTurnOnInsights} />
-                </View>
-            ) : null}
+                {offered ? (
+                    <Pressable testID="new-change.typed" accessibilityRole="button" accessibilityLabel={t('pageChanges.takeAddress', { address: offered })} onPress={() => onChoose(offered)}
+                        style={({ hovered }: { hovered?: boolean }) => [styles.typed, hovered ? styles.hovered : null]}>
+                        <Icon name="globe" size={16} color={theme.colors.text.secondary} />
+                        <View style={styles.grow}><MiddleEllipsisText variant="body" style={styles.ink} value={t('pageChanges.takeAddress', { address: offered })} /></View>
+                        <Icon name="caret-right" size={14} color={theme.colors.text.secondary} />
+                    </Pressable>
+                ) : null}
+                {pictured.length > 0 ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: gap, rowGap: narrow ? 18 : 24 }}>
+                        {pictured.map((page) => (
+                            <Pressable key={page.path} testID={`new-change.page.${page.path}`} accessibilityRole="button" accessibilityLabel={[page.title ?? page.path, weekWords(page)].filter(Boolean).join('. ')}
+                                onPress={() => onChoose(page.path)} style={{ width: tileWidth }}>
+                                {({ hovered }: { hovered?: boolean }) => (<>
+                                    <PagePicture address={page.path} picture={pictures[page.path]!} active={hovered === true} />
+                                    <Text variant="label" emphasis="semiBold" style={styles.tileName} numberOfLines={1}>{page.title ?? page.path}</Text>
+                                    {weekWords(page) ? <Text variant="body" style={styles.quiet}>{weekWords(page)}</Text> : null}
+                                </>)}
+                            </Pressable>
+                        ))}
+                    </View>
+                ) : null}
+                {rows.length > 0 ? (
+                    <View style={pictured.length > 0 ? styles.rowsAfterTiles : null}>
+                        {rows.map((page, index) => <PageRow key={page.path} page={page} narrow={narrow} first={index === 0} onPress={() => onChoose(page.path)} />)}
+                    </View>
+                ) : null}
+                {pages.status === 'ready' && found.length === 0 && !offered ? (
+                    <Text variant="body" style={styles.note}>{t(typed.trim() ? 'pageChanges.noSuchPage' : 'pageChanges.noPagesYet')}</Text>
+                ) : null}
+                {pages.status === 'failed' ? <Text variant="body" style={styles.note}>{t('pageChanges.pagesFailed')}</Text> : null}
+                {uncounted && !offered ? (
+                    <View style={styles.uncounted}>
+                        <View style={styles.uncountedMark}><Icon name="chart-line" size={24} color={theme.colors.text.primary} /></View>
+                        <Text variant="heading" emphasis="semiBold" style={styles.uncountedTitle}>{t('pageChanges.notCountedTitle')}</Text>
+                        <Text variant="body" style={styles.uncountedBody}>{t('pageChanges.notCountedBody')}</Text>
+                        <RoundButton testID="new-change.count" size="normal" title={t('visitorVersions.turnOnInsights')} onPress={onTurnOnInsights} />
+                    </View>
+                ) : null}
+            </>}
         </View>
     );
 });
 
-function PageRow({ path, words, side, onPress, testID }: Readonly<{ path: string; words: string; side?: string | null; onPress: () => void; testID: string }>) {
+function PageRow({ page, narrow, first, onPress }: Readonly<{ page: DeploymentPages['pages'][number]; narrow: boolean; first: boolean; onPress: () => void }>) {
     const { theme } = useUnistyles();
+    const week = weekWords(page);
+    // Without a title the address is the name, and then it stands once.
+    const name = page.title ?? page.path;
     return (
-        <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={[words, side].filter(Boolean).join('. ')} onPress={onPress}
-            style={({ hovered }: { hovered?: boolean }) => [styles.row, hovered ? styles.rowHovered : null]}>
-            <Icon name="globe" size={17} color={theme.colors.text.secondary} />
-            <View style={styles.rowWords}>
-                {words === path ? <MiddleEllipsisText variant="label" emphasis="semiBold" style={styles.rowName} value={words} /> : <Text variant="label" emphasis="semiBold" style={styles.name} numberOfLines={1}>{words}</Text>}
-            </View>
-            {side ? <Text variant="body" style={styles.quiet}>{side}</Text> : <Icon name="caret-right" size={14} color={theme.colors.text.secondary} />}
-        </Pressable>
+        <View style={first ? null : styles.rowLine}>
+            <Pressable testID={`new-change.page.${page.path}`} accessibilityRole="button" accessibilityLabel={[name, week].filter(Boolean).join('. ')} onPress={onPress}
+                style={({ hovered }: { hovered?: boolean }) => [styles.row, narrow ? styles.rowNarrow : null, hovered ? styles.hovered : null]}>
+                <Icon name="globe" size={16} color={theme.colors.text.secondary} />
+                <View style={styles.rowWords}>
+                    <View style={styles.shrinks}>{page.title ? <Text variant="body" emphasis="medium" style={styles.ink} numberOfLines={1}>{name}</Text> : <MiddleEllipsisText variant="body" emphasis="medium" style={styles.ink} value={name} />}</View>
+                    {page.title && !narrow ? <Text variant="meta" style={styles.path} numberOfLines={1}>{page.path}</Text> : null}
+                </View>
+                {week ? <Text variant="body" style={[styles.quiet, styles.week]}>{week}</Text> : null}
+            </Pressable>
+        </View>
     );
 }
 
 const styles = StyleSheet.create((theme) => ({
-    root: { gap: theme.space.s24, paddingTop: theme.space.s16, paddingBottom: theme.space.s40 },
-    tiles: { flexDirection: 'row', flexWrap: 'wrap', columnGap: TILE_GAP_PX, rowGap: theme.space.s24 },
-    name: { color: theme.colors.text.primary, marginTop: theme.space.s10 },
+    root: { width: '100%', maxWidth: 820, alignSelf: 'center', minHeight: 420 },
+    find: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, width: '100%', maxWidth: 620, alignSelf: 'center', marginBottom: 26 },
+    findNarrow: { flexDirection: 'column', alignItems: 'stretch', gap: theme.space.s12, marginBottom: theme.space.s20 },
+    glass: { marginRight: theme.space.s6 },
+    findField: { flex: 1, minWidth: 0 },
+    typed: { flexDirection: 'row', alignItems: 'center', gap: 11, width: '100%', maxWidth: 620, minHeight: 48, alignSelf: 'center', marginTop: -14, marginBottom: theme.space.s24, paddingHorizontal: theme.space.s14,
+        borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.edge.cardFill },
+    hovered: { backgroundColor: theme.colors.surface.inset },
+    grow: { flex: 1, minWidth: 0 },
+    shrinks: { flexShrink: 1, minWidth: 0 },
+    ink: { color: theme.colors.text.primary },
     quiet: { color: theme.colors.text.secondary },
-    centered: { textAlign: 'center' },
-    note: { color: theme.colors.text.secondary, paddingVertical: theme.space.s12 },
-    row: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minHeight: 48, paddingHorizontal: theme.space.s8, borderBottomWidth: 1, borderColor: theme.colors.border.default },
-    rowHovered: { backgroundColor: theme.colors.surface.inset },
-    rowWords: { flex: 1, minWidth: 0 },
-    rowName: { color: theme.colors.text.primary },
-    uncounted: { alignItems: 'center', gap: theme.space.s8, paddingVertical: theme.space.s16, maxWidth: 460, alignSelf: 'center' },
-    uncountedPicture: { width: 260, marginBottom: theme.space.s8 },
+    tileName: { color: theme.colors.text.primary, marginTop: theme.space.s10 },
+    rowsAfterTiles: { marginTop: theme.space.s24 },
+    rowLine: { borderTopWidth: 1, borderColor: theme.colors.border.default },
+    row: { flexDirection: 'row', alignItems: 'center', gap: 11, minHeight: 44, marginHorizontal: -10, paddingHorizontal: 10, borderRadius: 8 },
+    rowNarrow: { minHeight: 48 },
+    rowWords: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'baseline', gap: 11 },
+    path: { ...Typography.mono(), color: theme.colors.text.secondary, flexShrink: 1, minWidth: 0 },
+    week: { flexShrink: 0, fontVariant: ['tabular-nums'] },
+    note: { color: theme.colors.text.secondary, textAlign: 'center', paddingVertical: theme.space.s12 },
+    uncounted: { alignItems: 'center', paddingTop: 34, paddingHorizontal: theme.space.s24, paddingBottom: 26, borderRadius: 16, backgroundColor: theme.colors.surface.inset },
+    uncountedMark: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.edge.cardFill, marginBottom: theme.space.s12 },
+    uncountedTitle: { color: theme.colors.text.primary, fontSize: 17, lineHeight: 24, letterSpacing: -0.2, textAlign: 'center' },
+    uncountedBody: { color: theme.colors.text.secondary, maxWidth: 440, textAlign: 'center', marginTop: theme.space.s6, marginBottom: theme.space.s16 },
 }));

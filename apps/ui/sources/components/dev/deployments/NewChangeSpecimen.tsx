@@ -3,16 +3,28 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { NewChangeView } from '@/components/projects/deployments/versions/newChange/NewChangeView';
+import { ExampleLine, NoteLine } from '@/components/projects/deployments/versions/newChange/ExampleLine';
 import { askedValues, readyChanges } from '@/components/projects/deployments/versions/newChange/ReadyChoices';
 import type { DeploymentPages } from '@/components/projects/deployments/versions/useDeploymentPages';
 import { createVisitorFlags } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
-export const NEW_CHANGE_STATES = ['test', 'test-app', 'flag', 'flag-app', 'pages', 'pages-uncounted', 'say', 'say-flag', 'have', 'have-none', 'values', 'values-none'] as const;
+export const NEW_CHANGE_STATES = ['test', 'test-app', 'flag', 'flag-app', 'flag-first', 'pages', 'pages-pictures', 'pages-uncounted', 'say', 'say-flag', 'have', 'have-none', 'values', 'values-none'] as const;
 export type NewChangeSpecimenState = (typeof NEW_CHANGE_STATES)[number];
 
 const NOOP = () => {};
+const PLACES = [{ environmentId: 'env-production', name: 'production' }, { environmentId: 'env-app', name: 'phone app' }];
+const PICTURES = Object.fromEntries(['/newsletter', '/', '/shop/soup-bowl'].map((path, index) => [path, `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 236"><rect width="320" height="236" fill="${['#e7d9c3', '#c9d6c4', '#d3cbe0'][index]}"/></svg>`)}`]));
 const PAGES: DeploymentPages = { status: 'ready', address: 'https://shop.example.com', pages: ([['/newsletter', 7400], ['/', 7380], ['/shop/soup-bowl', 4200], ['/presents', 2600], ['/shop/teapot', 1300],
     ['/about', 1120], ['/checkout', 610], ['/help/glazes', 480], ['/help/how-long-does-a-parcel-take-and-what-does-it-cost-abroad', 1]] as const).map(([path, visitorsPerWeek]) => ({ path, title: null, visitorsPerWeek })) };
+
+/** The fixture's one number, asked four ways. */
+function manyValues(flags: ReturnType<typeof createVisitorFlags>) {
+    const [first] = askedValues(flags, 'env-production');
+    return first ? ([['Free delivery', { kind: 'number', number: 50 }], ['Greeting on the first page', { kind: 'text', text: 'Made by the river' }],
+        ['Most pieces in one order', { kind: 'number', number: 60 }], ['Thank-you after an order', { kind: 'text', text: 'Order received' }]] as const).map(([title, value], index) => ({
+        change: { ...first.change, key: `value-${index}`, title }, version: { ...first.version, choices: first.version.choices.map((choice) => ({ ...choice, value })) },
+    })) : [];
+}
 
 /** New test and New flag, question by question, over fixture data (lab agents-at-work-1227, stories 14 and 15). */
 export function NewChangeSpecimen({ state }: Readonly<{ state: NewChangeSpecimenState }>) {
@@ -21,17 +33,23 @@ export function NewChangeSpecimen({ state }: Readonly<{ state: NewChangeSpecimen
     const none = state.endsWith('none');
     return (
         <View testID="visitor-versions-specimen" style={styles.root}>
-            <NewChangeView key={state} kind={flag ? 'flag' : 'test'} pages={state === 'pages-uncounted' ? { ...PAGES, status: 'notCounted', pages: [] } : PAGES}
-                outOfReach={state.endsWith('app') ? 'app' : null} ready={none ? [] : readyChanges(flags, 'env-production')} values={none ? [] : askedValues(flags, 'env-production')}
-                designs={none ? [] : [{ id: 'design-1', title: 'Newsletter with a letter', pictureUri: null }]}
+            <NewChangeView key={state} first={state === 'flag-first'} kind={flag ? 'flag' : 'test'} pages={state === 'pages-uncounted' ? { ...PAGES, status: 'notCounted', pages: [] } : PAGES}
+                outOfReach={state.endsWith('app') ? 'app' : null} ready={none ? [] : readyChanges(flags, 'env-production')} values={none ? [] : manyValues(flags)}
+                designs={none ? [] : [{ id: 'design-1', title: 'Newsletter with a letter', pictureUri: null, updatedAt: Date.now() - 6 * 86_400_000 }]}
+                pictures={state.endsWith('pictures') ? PICTURES : undefined} places={PLACES} placeId="env-production" onPlace={NOOP}
+                initialPath={state === 'say' ? '/newsletter' : null}
                 initialStep={state.startsWith('pages') ? 'pageForVersions' : state.startsWith('say') ? 'say' : state.startsWith('have') ? 'have' : state.startsWith('values') ? 'value' : 'ask'}
                 onBack={NOOP} onStartReady={NOOP} onOpenValue={NOOP} onBuildDesign={NOOP} onTurnOnInsights={NOOP}
-                renderComposer={(say) => <View style={styles.composer} aria-label={JSON.stringify(say)} />} />
+                renderComposer={(say, { example, note }) => (<>
+                    <View style={styles.composer} aria-label={JSON.stringify(say)} />
+                    {example ? <ExampleLine example={example} hidden={false} onPress={NOOP} /> : null}
+                    {note ? <NoteLine>{note}</NoteLine> : null}
+                </>)} />
         </View>
     );
 }
 
 const styles = StyleSheet.create((theme) => ({
     root: { flex: 1, backgroundColor: theme.colors.surface.base },
-    composer: { height: 126, borderRadius: theme.borderRadius.xxl, borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.edge.cardFill },
+    composer: { height: 126, marginTop: 8, marginBottom: 32, borderRadius: theme.borderRadius.xxl, borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.edge.cardFill },
 }));

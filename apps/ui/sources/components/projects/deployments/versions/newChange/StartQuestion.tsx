@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Pressable, View, type LayoutChangeEvent } from 'react-native';
+import { Platform, Pressable, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
@@ -10,6 +10,7 @@ import { START_SCENE_COMPACT_WIDTH_PX, START_SCENE_HEIGHT_PX, StartSceneArt, typ
 /** Three pictures beside each other need this much; below it each card lies down. */
 const SIDE_BY_SIDE_PX = 720;
 const CARD_GAP_PX = 20;
+const CARD_MAX_PX = 326;
 
 export type StartWay = Readonly<{
     id: string;
@@ -23,6 +24,10 @@ export type StartWay = Readonly<{
     onPress?: () => void;
 }>;
 
+// Lines of about the same length, where the platform can.
+export const BALANCED = Platform.OS === 'web' ? ({ textWrap: 'balance' } as const) : null;
+const PRETTY = Platform.OS === 'web' ? ({ textWrap: 'pretty' } as const) : null;
+
 /** The ways to begin, each shown under way. */
 export const StartQuestion = React.memo(function StartQuestion({ ways }: Readonly<{ ways: readonly StartWay[] }>) {
     const [width, setWidth] = React.useState(0);
@@ -30,7 +35,7 @@ export const StartQuestion = React.memo(function StartQuestion({ ways }: Readonl
     const compact = width < SIDE_BY_SIDE_PX;
     return (
         <View style={[styles.ways, compact ? null : styles.waysWide]} onLayout={onLayout}>
-            {width === 0 ? null : ways.map((way) => <WayCard key={way.id} way={way} compact={compact} cardWidth={(width - CARD_GAP_PX * (ways.length - 1)) / ways.length} />)}
+            {width === 0 ? null : ways.map((way) => <WayCard key={way.id} way={way} compact={compact} cardWidth={Math.min(CARD_MAX_PX, (width - CARD_GAP_PX * (ways.length - 1)) / ways.length)} />)}
         </View>
     );
 });
@@ -41,12 +46,12 @@ const WayCard = React.memo(function WayCard({ way, compact, cardWidth }: Readonl
     const content = (<>
         <View style={[compact ? styles.pictureCompact : styles.picture, onPress ? null : styles.dimmed]}><StartSceneArt scene={way.scene} compact={compact} cardWidth={cardWidth} /></View>
         <View style={[styles.words, compact ? styles.wordsCompact : null]}>
-            <Text variant="heading" emphasis="semiBold" style={onPress ? styles.title : styles.quiet}>{way.title}</Text>
-            <Text variant="body" style={styles.quiet}>{way.body}</Text>
+            <Text variant="heading" emphasis="semiBold" style={[styles.title, compact ? styles.titleCompact : null, BALANCED, onPress ? null : styles.quiet]}>{way.title}</Text>
+            <Text variant="body" style={[styles.body, PRETTY]}>{way.body}</Text>
             {way.ready && onPress ? (
                 <View style={styles.ready}>
-                    <Icon name="check-circle" size={15} color={theme.colors.state.success.foreground} />
-                    <Text variant="body" emphasis="semiBold" style={styles.readyWords}>{way.ready}</Text>
+                    <Icon name="check-circle" size={14} color={theme.colors.state.success.foreground} />
+                    <Text variant="body" emphasis="medium" style={styles.readyWords}>{way.ready}</Text>
                 </View>
             ) : null}
         </View>
@@ -62,20 +67,22 @@ const WayCard = React.memo(function WayCard({ way, compact, cardWidth }: Readonl
 });
 
 const styles = StyleSheet.create((theme) => ({
-    ways: { gap: theme.space.s12, paddingTop: theme.space.s20, paddingBottom: theme.space.s40, minHeight: 420 },
-    waysWide: { flexDirection: 'row', gap: CARD_GAP_PX },
-    card: { borderRadius: theme.borderRadius.xxl, borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.edge.cardFill, overflow: 'hidden' },
-    cardWide: { flex: 1, minWidth: 0 },
-    cardCompact: { flexDirection: 'row', minHeight: 172 },
-    cardHovered: { borderColor: theme.colors.text.tertiary },
+    ways: { gap: theme.space.s10, minHeight: 420 },
+    waysWide: { flexDirection: 'row', justifyContent: 'center', gap: CARD_GAP_PX },
+    card: { borderRadius: 18, borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.edge.cardFill, overflow: 'hidden' },
+    cardWide: { flex: 1, minWidth: 0, maxWidth: CARD_MAX_PX },
+    cardCompact: { flexDirection: 'row', minHeight: 170, borderRadius: 16 },
+    cardHovered: { transform: [{ translateY: -2 }], boxShadow: '0 12px 34px rgba(40, 25, 10, 0.12)' },
     cardOff: { backgroundColor: 'transparent' },
     picture: { height: START_SCENE_HEIGHT_PX, borderBottomWidth: 1, borderColor: theme.colors.border.default },
     pictureCompact: { width: START_SCENE_COMPACT_WIDTH_PX, borderRightWidth: 1, borderColor: theme.colors.border.default },
     dimmed: { opacity: 0.4 },
-    words: { padding: theme.space.s20, paddingBottom: theme.space.s24, gap: theme.space.s6 },
-    wordsCompact: { flex: 1, minWidth: 0, justifyContent: 'center', padding: theme.space.s14 },
-    title: { color: theme.colors.text.primary },
+    words: { paddingHorizontal: theme.space.s20, paddingTop: 18, paddingBottom: theme.space.s20, gap: 5 },
+    wordsCompact: { flex: 1, minWidth: 0, justifyContent: 'center', paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s12 },
+    title: { fontSize: 17, lineHeight: 23, letterSpacing: -0.3, color: theme.colors.text.primary },
+    titleCompact: { fontSize: 16, lineHeight: 21 },
     quiet: { color: theme.colors.text.secondary },
-    ready: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, marginTop: theme.space.s4 },
+    body: { color: theme.colors.text.secondary, lineHeight: 20 },
+    ready: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, marginTop: 5 },
     readyWords: { color: theme.colors.state.success.foreground },
 }));

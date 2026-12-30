@@ -5868,7 +5868,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         invite: isBotDraft,
         getName: sessionNameStore.getPrompt,
         bridge: instructionsChipBridge,
-    }) : null, [draftServerId, instructionsCreation, isBotDraft, sessionNameStore.getPrompt, instructionsChipBridge]);
+        written: embeddedHost?.explainsDraft === true,
+    }) : null, [draftServerId, instructionsCreation, isBotDraft, sessionNameStore.getPrompt, instructionsChipBridge, embeddedHost?.explainsDraft]);
     // "Machine default" names the profile the chosen Machine gives my Sessions there (OWNER Q4).
     const approvalProfileChip = React.useMemo(() => {
         const followsMachine = approvalProfileDecision.source === 'machine';
@@ -5881,9 +5882,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         });
     }, [approvalProfileDecision, approvalProfileId, approvalProfiles.displayProfiles, approvalProfileMachineDefault, approvalProfiles.ready,
         approvalProfiles.selectedDescriptor, approvalProfiles.requestCatalog, changeApprovalProfile]);
+    const hostActionChips = embeddedHost?.extraActionChips;
     const composerExtraActionChips = React.useMemo(
-        () => [...agentInputExtraActionChips, ...(instructionsChip ? [instructionsChip] : []), approvalProfileChip],
-        [agentInputExtraActionChips, instructionsChip, approvalProfileChip],
+        () => [...agentInputExtraActionChips, ...(instructionsChip ? [instructionsChip] : []), approvalProfileChip, ...(hostActionChips ?? [])],
+        [agentInputExtraActionChips, instructionsChip, approvalProfileChip, hostActionChips],
     );
     const presetEdited = React.useMemo(() => {
         if (!draftPersistenceEnabled || !preset || !('name' in preset) || typeof preset.name !== 'string' || !previewStart?.ok

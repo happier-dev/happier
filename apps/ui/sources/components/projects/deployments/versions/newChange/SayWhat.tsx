@@ -3,64 +3,49 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { weekWords } from './PageChoice';
-import { PageWindow } from './PageWindow';
-
-const COUNTS = [1, 2, 3, 4] as const;
+import { PagePicture } from './PagePicture';
 
 /** The page it is about, and the ordinary composer under it. */
-export const SayWhat = React.memo(function SayWhat({ host, page, versions, onVersions, onAnotherPage, example, children }: Readonly<{
+export const SayWhat = React.memo(function SayWhat({ host, page, picture, onAnotherPage, children }: Readonly<{
     host: string | null;
-    page: Readonly<{ path: string; title: string | null; visitorsPerWeek: number | null; picture?: string | null }> | null;
-    /** How many designs to draw; null when one thing gets built. */
-    versions: number | null;
-    onVersions: (count: number) => void;
+    page: Readonly<{ path: string; title: string | null; visitorsPerWeek: number | null }> | null;
+    picture: string | null;
     onAnotherPage: () => void;
-    /** What somebody could write; null once they have said it. */
-    example: string | null;
     children: React.ReactNode;
 }>) {
-    const week = page ? weekWords(page) : null;
+    const phone = useDeviceType() === 'phone';
+    const week = page && !phone ? weekWords(page) : null;
     return (
         <View style={styles.root}>
             {page ? (
-                <View style={styles.page}>
-                    <PageWindow host={host} path={page.path} picture={page.picture} active={false} />
+                <View style={[styles.page, phone ? null : styles.pageWide]}>
+                    <PagePicture address={`${host ?? ''}${page.path === '/' && host ? '' : page.path}`} picture={picture} size="large" />
                     <View style={styles.line}>
-                        <Text variant="body" emphasis="semiBold" style={styles.name} numberOfLines={1}>{page.title ?? page.path}</Text>
+                        {page.title ? <Text variant="body" emphasis="semiBold" style={styles.name} numberOfLines={1}>{page.title}</Text> : null}
+                        <Text variant="meta" style={styles.path} numberOfLines={1}>{page.path}</Text>
                         {week ? <Text variant="body" style={styles.quiet} numberOfLines={1}>{week}</Text> : null}
-                        <View style={styles.end}><TextLinkButton testID="new-change.another-page" size="body" label={t('pageChanges.anotherPage')} onPress={onAnotherPage} /></View>
+                        <View style={styles.end}><TextLinkButton testID="new-change.another-page" size="body" tone="strong" presentation="inline" label={t('pageChanges.anotherPage')} onPress={onAnotherPage} /></View>
                     </View>
                 </View>
             ) : null}
             {children}
-            <View style={styles.foot}>
-                {versions === null ? null : (
-                    <View style={styles.count}>
-                        <Text variant="body" style={[styles.quiet, styles.countWords]}>{t('pageChanges.howManyVersions')}</Text>
-                        <SegmentedTabBar testIDPrefix="new-change.versions" accessibilityLabel={t('pageChanges.howManyVersions')} presentation="segmented" segmentSizing="content"
-                            tabs={COUNTS.map((count) => ({ id: String(count), label: String(count) }))} activeTabId={String(versions)} onSelectTab={(id) => onVersions(Number(id))} />
-                    </View>
-                )}
-                {example === null ? null : <Text variant="body" style={[styles.quiet, styles.example]}>{t('pageChanges.forExample', { example })}</Text>}
-            </View>
         </View>
     );
 });
 
 const styles = StyleSheet.create((theme) => ({
-    root: { gap: theme.space.s16, paddingTop: theme.space.s16, paddingBottom: theme.space.s40 },
-    page: { width: '100%', maxWidth: 480, alignSelf: 'center', gap: theme.space.s10 },
-    line: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s10 },
-    end: { marginLeft: 'auto' },
+    root: { width: '100%', maxWidth: 700, alignSelf: 'center' },
+    page: { width: '100%', maxWidth: 500, alignSelf: 'center', marginBottom: 10 },
+    pageWide: { marginTop: -8 },
+    line: { flexDirection: 'row', alignItems: 'baseline', gap: 9, marginTop: 11 },
+    end: { marginLeft: 'auto', flexShrink: 0 },
     name: { color: theme.colors.text.primary, flexShrink: 1 },
-    quiet: { color: theme.colors.text.secondary },
-    foot: { alignItems: 'center', gap: theme.space.s16 },
-    countWords: { flexShrink: 0 },
-    count: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
-    example: { textAlign: 'center' },
+    path: { ...Typography.mono(), color: theme.colors.text.secondary, flexShrink: 1, minWidth: 0 },
+    quiet: { color: theme.colors.text.secondary, flexShrink: 0 },
 }));

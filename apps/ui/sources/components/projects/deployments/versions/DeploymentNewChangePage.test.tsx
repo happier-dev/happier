@@ -6,7 +6,7 @@ import { DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
-import { standardCleanup } from '@/dev/testkit';
+import { act, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import { t } from '@/text';
@@ -54,14 +54,31 @@ async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy:
     return { screen, close: async () => { await screen.unmount(); account.dispose(); } };
 }
 
-it.each(['tests', 'flags'] as const)('asks how to start from the New button of an Environment without any %s, and goes back to the list', async (lens) => {
-    const { screen, close } = await openPage(lens, true);
+it('asks how to start from the New button of an Environment without any tests, and goes back to the list', async () => {
+    const { screen, close } = await openPage('tests', true);
     try {
-        await waitForHomeGovernance(() => expect(screen.findByTestId(`visitor-${lens}.empty.new`)).not.toBeNull());
-        await screen.pressByTestIdAsync(`visitor-${lens}.empty.new`);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('visitor-tests.empty.new')).not.toBeNull());
+        await screen.pressByTestIdAsync('visitor-tests.empty.new');
         await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.ask')).not.toBeNull());
         await screen.pressByTestIdAsync('new-change.back');
-        await waitForHomeGovernance(() => expect(screen.findByTestId(`visitor-${lens}.empty.new`)).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('visitor-tests.empty.new')).not.toBeNull());
+    } finally {
+        await close();
+    }
+});
+
+it('begins the first flag right on the empty page, and says when no computer holds the folder', async () => {
+    const { screen, close } = await openPage('flags', true);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.ask')).not.toBeNull());
+        expect(screen.findByTestId('new-change.back')).toBeNull();
+        await act(async () => {
+            for (const node of screen.root.findAll((candidate) => typeof candidate.props.onLayout === 'function')) node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 904, height: 420 } } });
+        });
+        await screen.pressByTestIdAsync('new-change.agent');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.no-folder-action')).not.toBeNull());
+        await screen.pressByTestIdAsync('new-change.back');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.ask')).not.toBeNull());
     } finally {
         await close();
     }
