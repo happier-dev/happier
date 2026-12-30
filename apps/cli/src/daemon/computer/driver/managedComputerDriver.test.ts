@@ -93,6 +93,28 @@ describe('native primary-display and macOS contract', () => {
     } finally { release.resolve(); await source.close(); }
   });
 
+  it.each(['refused', 'invalid', 'thrown'] as const)('reports the earlier scroll step when the next step is %s', async failure => {
+    const directions: unknown[] = [];
+    const source = createComputerCaptureSource({ sessionId: 'partial-scroll', target, executablePath: '/managed/native-driver' });
+    native.call.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'get_window_state') return captureResult();
+      if (name === 'scroll') {
+        directions.push(args.direction);
+        if (directions.length === 2) {
+          if (failure === 'thrown') throw new Error('Native transport closed');
+          return { structuredContent: failure === 'refused' ? { effect: 'refused' } : {} };
+        }
+      }
+      return { structuredContent: { effect: 'confirmed', evidence: [{ kind: 'window_change' }] } };
+    });
+    try {
+      const capture = await source.observe();
+      expect(await source.input(capture.captureId, { kind: 'wheel', x: 10, y: 20, deltaX: 2, deltaY: 3 }, 'agent'))
+        .toMatchObject({ status: 'interrupted', completion: 'unknown', inputResult: { status: 'verified', property: 'window_change' } });
+      expect(directions).toEqual(['right', 'up']);
+    } finally { await source.close(); }
+  });
+
   it.each(['stop', 'take control', 'stop sharing', 'finish'] as const)(
     'delivers long Unicode text in order and drains only the current native piece on %s', async mode => {
       const expected = 'a👩🏽‍💻e\u0301\n'.repeat(1_000);

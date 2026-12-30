@@ -6,7 +6,7 @@ import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '
 import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/browser/context/privacy';
 import { browserCaptureElements } from '@happier-dev/protocol/browser/context/sensitiveFieldRule';
 import { addBrowserSensitiveTextForms, collectBrowserSensitiveFieldValues } from '@happier-dev/protocol/browser/context/textMasking';
-import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, BROWSER_LOCATOR_READERS_RUNTIME, safeBrowserElementReference, isBrowserElementDisabled, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, BROWSER_LOCATOR_READERS_RUNTIME, safeBrowserElementReference, isBrowserElementDisabled, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserFocusedElement, resolveBrowserLocatorElements, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget } from '@happier-dev/protocol/browser/automation/locators';
 import { synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
@@ -367,6 +367,8 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   var prepareBrowserFieldValue = ${prepareBrowserFieldValue.toString()};
   var normalizeBrowserAutomationLocator = ${normalizeBrowserAutomationLocator.toString()};
   var isBrowserElementDisabled = ${isBrowserElementDisabled.toString()};
+  var readBrowserFocusedElement = ${readBrowserFocusedElement.toString()};
+  var resolveBrowserTextEntryTarget = ${resolveBrowserTextEntryTarget.toString()};
   ${BROWSER_LOCATOR_READERS_RUNTIME}
   var resolveBrowserLocatorElements = ${resolveBrowserLocatorElements.toString()};
   var resolveBrowserPointerTarget = ${resolveBrowserPointerTarget.toString()};
@@ -413,30 +415,38 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
   }
 
-  function setAutomationValue(node, value, append, prepared, locateReplacement) {
-    var readValue = function (element) {
-      return String(('value' in element ? element.value : element.textContent) || '');
-    };
-    var nextText = prepared ? prepared.value : (append ? readValue(node) : '') + value;
+  function setAutomationValue(node, prepared, locateReplacement) {
     var matched = false;
     try {
-      if (prepared) prepared.set.call(node, nextText);
-      else if ('value' in node) node.value = nextText;
-      else node.textContent = nextText;
+      prepared.set.call(node, prepared.value);
       matched = true;
-      // The DOM may normalize the value. Verify what it accepted after the page handles the events.
-      var expected = prepared ? prepared.value : readValue(node);
       var notified = dispatchAutomationEvent(node, 'input');
       notified = dispatchAutomationEvent(node, 'change') && notified;
       if (!notified) return { errorCode: 'runtime_unavailable', matched: matched };
       var target = node.isConnected ? { element: node } : locateReplacement();
       var current = target.element;
-      var errorCode = target.errorCode || (current && (!prepared || isNativeTextField(current)) && readValue(current) === expected
+      var errorCode = target.errorCode || (current && isNativeTextField(current) && current.value === prepared.value
         ? null : 'field_value_rejected');
       return { errorCode: errorCode, matched: matched };
     } catch (_error) {
       return { errorCode: 'runtime_unavailable', matched: matched };
     }
+  }
+
+  function insertAutomationText(editor, text, append) {
+    var root = editor.getRootNode();
+    var selection = root.getSelection?.() || document.getSelection();
+    if (!selection) return false;
+    if (!append || !editor.contains(selection.anchorNode) || !editor.contains(selection.focusNode)) {
+      selection.selectAllChildren(editor);
+      if (append) selection.collapseToEnd();
+    }
+    // Let custom editors handle the input themselves. The browser's editing command retains the
+    // selected markup and undo history and sends the input event if it performs the insertion.
+    var beforeInput = new InputEvent('beforeinput', {
+      bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: text
+    });
+    return !editor.dispatchEvent(beforeInput) || document.execCommand('insertText', false, text);
   }
 
   function handleAutomationSnapshot(command, startedAt) {
@@ -488,33 +498,41 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     var directEdit = command.commandName === 'setValue';
     var append = !directEdit && payload.append !== false;
     try {
-      if (isBrowserElementDisabled(node) || node.readOnly || node.tagName.toLowerCase() === 'select' || (directEdit && !isNativeTextField(node))) {
+      var focused = !node;
+      var target = node || readBrowserFocusedElement(document);
+      var field = target && resolveBrowserTextEntryTarget(target, isBrowserElementDisabled, directEdit ? 'setValue' : 'type');
+      if (!field) {
         postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
         return;
       }
-      var prepared = null;
-      if (isNativeTextField(node)) {
-        var prototype = node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        prepared = prepareBrowserFieldValue(node, (append ? node.value : '') + text, prototype);
+      if (isNativeTextField(field)) {
+        var prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        var prepared = prepareBrowserFieldValue(field, (append ? field.value : '') + text, prototype);
         if (!prepared) {
           postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
           return;
         }
-      }
-      if (!directEdit || node.value !== prepared.value) {
-        if (typeof node.focus === 'function') node.focus();
-        var result = setAutomationValue(node, text, append, prepared, function () {
-          return automationEditTarget(payload, directEdit);
-        });
-        if (result.errorCode) {
-          postAutomationResult(command, startedAt, false, { matched: result.matched }, result.errorCode);
+        if (!directEdit || field.value !== prepared.value) {
+          field.focus();
+          var result = setAutomationValue(field, prepared, function () {
+            return focused ? { element: readBrowserFocusedElement(document) } : automationEditTarget(payload, directEdit);
+          });
+          if (result.errorCode) {
+            postAutomationResult(command, startedAt, false, { matched: result.matched }, result.errorCode);
+            return;
+          }
+        }
+      } else {
+        field.focus();
+        if (readBrowserFocusedElement(document) !== field || !insertAutomationText(field, text, append)) {
+          postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
           return;
         }
       }
       postAutomationResult(command, startedAt, true, {
         matched: true,
         textLength: text.length,
-        element: summarizeAutomationElement(node)
+        element: summarizeAutomationElement(field)
       });
     } catch (_error) {
       postAutomationResult(command, startedAt, false, {}, 'runtime_unavailable');
@@ -868,7 +886,9 @@ export const INJECTED_ELEMENTS_RUNTIME = `
       if (${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ action }) => isBrowserAutomationMutatingActionKind(action)).map(({ action }) => action))}.indexOf(message.commandName) !== -1) {
         var payload = message.payload || {};
         var visibleTarget = ${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ handler }) => renderedTargetHandlers.has(handler)).map(({ action }) => action))}.indexOf(message.commandName) !== -1;
-        var target = visibleTarget ? automationEditTarget(payload, message.commandName === 'setValue') : null;
+        var focusedType = message.commandName === 'type' && payload.locator == null && payload.selector == null
+          && !normalizeBrowserAutomationLocator(payload);
+        var target = visibleTarget && !focusedType ? automationEditTarget(payload, message.commandName === 'setValue') : null;
         if (target && target.errorCode
             && (target.errorCode === 'selector_ambiguous' || message.commandName !== 'press' || payload.locator || payload.selector)) {
           postAutomationResult(message, startedAt, false, {}, target.errorCode);

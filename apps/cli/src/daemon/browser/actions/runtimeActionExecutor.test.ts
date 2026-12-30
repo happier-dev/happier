@@ -291,7 +291,7 @@ it.each([
   { actionKind: 'type', changed: false }, { actionKind: 'type', changed: true },
   { actionKind: 'click', changed: false }, { actionKind: 'click', changed: true },
 ] as const)('binds approved $actionKind to the listed page after navigation (changed while pending: $changed)', async ({ actionKind, changed }) => {
-  const path = await createRealAutomationPath('Submit');
+  const path = await createRealAutomationPath('Submit', undefined, undefined, actionKind === 'type' ? 'INPUT' : 'BUTTON');
   try {
     const broker = createBrowserDaemonControlBroker();
     broker.registerAdapter(path.control);
@@ -333,10 +333,10 @@ it.each([
 });
 
 async function createRealAutomationPath(name: string, featureGate: BrowserDaemonFeatureGate = allowAllBrowserGate(),
-  beforePageCommand?: (method: string) => Promise<void>) {
+  beforePageCommand?: (method: string) => Promise<void>, tagName: 'BUTTON' | 'INPUT' = 'BUTTON') {
   const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
   const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
-  const element = { id: 'submit', nodeType: 1, tagName: 'BUTTON', textContent: name, children: [], parentElement: null,
+  const element = { id: 'submit', nodeType: 1, tagName, type: tagName === 'INPUT' ? 'text' : undefined, textContent: name, children: [], parentElement: null,
     matches: (selector: string) => selector !== ':disabled', closest: () => null, getAttribute: () => null, getBoundingClientRect: () => ({ left: 20, top: 14, width: 40, height: 20 }),
     getClientRects: () => [{ left: 20, top: 14, width: 40, height: 20 }], scrollIntoView: () => {}, focus: () => { document.activeElement = element; } };
   const document = { activeElement: null as object | null, body: { innerText: 'Welcome back' }, querySelectorAll: (selector: string) => selector.startsWith('#') && selector !== '#submit' ? [] : [element], querySelector: (selector: string) => selector === '#submit' ? element : null };

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,6 +52,7 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
             await vi.waitFor(async () => expect(await evaluate('Boolean(document.querySelector("iframe").contentDocument?.querySelector("#framed"))')).toBe(true));
             const bridge = createControlAdapterAutomationTransport({ adapter, contextCapture: {
                 transport: cdp, interactions, resolvePageHandle: adapter.resolvePageHandle, getNavigationState: adapter.getNavigationState,
+                awaitInitialDocument: adapter.awaitInitialDocument,
             } });
             type Edit = 'click' | 'tap' | 'type' | 'setValue' | 'select' | 'focus' | 'press' | 'upload';
             const managed = (actionKind: Edit, payload: Record<string, unknown>) => bridge.dispatchInputCommand!({
@@ -76,6 +78,58 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
                 })});
                 return { ok: page.lastReply?.ok, errorCode: page.lastReply?.errorCode };
             })()`);
+            for (const [carrier, execute] of [['managed', managed], ['installed', installed]] as const) {
+                await evaluate(`document.body.insertAdjacentHTML('beforeend',
+                    '<div class="type-fixture"><div id="ordinary" tabindex="0"><b>Original</b></div>' +
+                    '<input id="readonly" readonly value="Original"><fieldset disabled><input id="disabled" value="Original"></fieldset>' +
+                    '<input id="aria-disabled" aria-disabled="true" value="Original">' +
+                    '<div id="rich" contenteditable><b id="rich-child">ab</b><i>cd</i></div></div>');`);
+                for (const field of ['ordinary', 'readonly', 'disabled', 'aria-disabled']) {
+                    expect.soft(await execute('type', { locator: '#' + field, text: 'X' }), carrier)
+                        .toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
+                }
+                expect.soft(await evaluate('document.querySelector("#ordinary").innerHTML')).toBe('<b>Original</b>');
+                expect.soft(await evaluate('Array.from(document.querySelectorAll(".type-fixture input"), el => el.value)'))
+                    .toEqual(['Original', 'Original', 'Original']);
+                await evaluate(`(() => {
+                    const rich = document.querySelector('#rich');
+                    rich.focus();
+                    getSelection().collapse(rich.firstChild.firstChild, 1);
+                })()`);
+                expect.soft(await execute('type', { locator: '#rich-child', text: 'X' }), carrier).toMatchObject({ ok: true });
+                expect.soft(await evaluate('[document.querySelector("#rich b")?.textContent, document.querySelector("#rich i")?.textContent]'), carrier)
+                    .toEqual(['aXb', 'cd']);
+                await evaluate(`document.querySelector('#rich').addEventListener('beforeinput', event => {
+                    event.preventDefault();
+                    const tail = event.target.querySelector('i');
+                    if (tail) tail.append('!' + event.data);
+                }, { once: true });`);
+                expect.soft(await execute('type', { locator: '#rich', text: 'Y' }), carrier).toMatchObject({ ok: true });
+                expect.soft(await evaluate('document.querySelector("#rich").textContent'), carrier).toBe('aXbcd!Y');
+                await evaluate(`(() => {
+                    const host = document.querySelector('.type-fixture');
+                    const root = host.attachShadow({ mode: 'open' });
+                    root.innerHTML = '<div contenteditable><b>ab</b><i>cd</i></div>';
+                    root.firstElementChild.focus();
+                    root.getSelection().collapse(root.querySelector('b').firstChild, 1);
+                })()`);
+                expect.soft(await execute('type', { text: 'X' }), carrier).toMatchObject({ ok: true });
+                expect.soft(await evaluate('Array.from(document.querySelector(".type-fixture").shadowRoot.querySelectorAll("b, i"), el => el.textContent)'), carrier)
+                    .toEqual(['aXb', 'cd']);
+                await evaluate('document.querySelector(".type-fixture").remove()');
+            }
+            await evaluate(`document.body.insertAdjacentHTML("beforeend", '<input id="focused-readonly" readonly>'); document.querySelector("#focused-readonly").focus()`);
+            expect.soft(await managed('type', { text: 'X' })).toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
+            expect.soft(await installed('type', { text: 'X' })).toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
+            await evaluate('document.querySelector("#focused-readonly").remove()');
+            // A keyboard editor can leave focus on a textarea hidden offscreen instead of its visible surface.
+            await evaluate(`document.body.insertAdjacentHTML('beforeend',
+                '<textarea id="editor-input" style="position:fixed;left:-1000px"></textarea>');
+                document.querySelector('#editor-input').focus();`);
+            expect.soft(await managed('type', { text: 'X' })).toMatchObject({ ok: true });
+            expect.soft(await evaluate('document.querySelector("#editor-input").value')).toBe('X');
+            await evaluate('document.querySelector("#editor-input").remove()');
+
             const observations: unknown[] = [];
             for (const [carrier, execute] of [['managed', managed], ['installed', installed]] as const) {
                 expect(await execute('type', { selector: '#single', text: 'ok' })).toMatchObject({ ok: true });
@@ -229,6 +283,57 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
                 .toEqual(['native frame', 'fixture.txt']);
             expect(await managed('upload', { selector: '#managed-file', files: [{ name: 'fixture.txt', text: 'file' }] })).toMatchObject({ ok: true });
             expect(await evaluate('document.querySelector("#managed-file").files[0].name')).toBe('fixture.txt');
+            // Hold the original document in loading, then release a late field or navigate through a redirect.
+            const server = createServer((request, response) => {
+                if (request.url === '/redirect') {
+                    response.writeHead(302, { Location: '/destination' }).end();
+                } else if (request.url === '/destination') {
+                    response.writeHead(200, { 'Content-Type': 'text/html' }).end('<input id="late">');
+                } else if (request.url === '/start') {
+                    response.writeHead(200, { 'Content-Type': 'text/html' });
+                    response.write('<!doctype html><body>Waiting for the field');
+                    pendingDocument = response;
+                } else {
+                    response.writeHead(404).end();
+                }
+            });
+            let pendingDocument: import('node:http').ServerResponse | undefined;
+            server.listen(0, '127.0.0.1');
+            await once(server, 'listening');
+            try {
+                const address = server.address();
+                if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+                const origin = 'http://127.0.0.1:' + address.port;
+                const trace = vi.spyOn(cdp, 'dispatchPageCommand');
+                try {
+                    for (const redirects of [false, true]) {
+                        await cdp.dispatchPageCommand({ ...handle, method: 'Page.navigate', params: { url: origin + '/start' } });
+                        await vi.waitFor(async () => expect(await evaluate('location.pathname + ":" + document.readyState')).toBe('/start:loading'));
+                        trace.mockClear();
+                        const input = bridge.dispatchInputCommand!({
+                            ...view, actionKind: 'type', navigationGeneration: adapter.getNavigationState(view)!.navigationGeneration,
+                            deadlineMs: Date.now() + 5_000, payload: { locator: '#late', text: 'arrived' },
+                        });
+                        await vi.waitFor(() => expect(trace.mock.calls.some(([call]) =>
+                            call.method === 'Runtime.evaluate' && call.params?.expression === 'document.readyState')).toBe(true));
+                        if (redirects) {
+                            await evaluate('void (location.href = "/redirect")');
+                            await vi.waitFor(async () => expect(await evaluate('location.pathname')).toBe('/destination'));
+                        } else {
+                            pendingDocument!.end('<input id="late">');
+                        }
+                        expect.soft(await input).toMatchObject(redirects
+                            ? { ok: false, errorCode: 'stale_navigation' } : { ok: true });
+                        expect.soft(await evaluate('document.querySelector("#late").value')).toBe(redirects ? '' : 'arrived');
+                        pendingDocument?.end();
+                    }
+                } finally {
+                    trace.mockRestore();
+                }
+            } finally {
+                server.closeAllConnections();
+                await new Promise<void>(resolve => server.close(() => resolve()));
+            }
         } finally {
             try {
                 await interactions.dispose();

@@ -263,6 +263,45 @@ export function isBrowserElementDisabled(element: Readonly<{
   return element.matches(':disabled') || !!element.closest('[aria-disabled="true"]');
 }
 
+type BrowserTextEntryNode = Readonly<{
+  tagName: string;
+  type?: string;
+  readOnly?: boolean;
+  isContentEditable?: boolean;
+  parentElement?: BrowserTextEntryNode | null;
+}>;
+
+/** Resolve the editing host, or allow existing browser key delivery when no locator was supplied. */
+export function resolveBrowserTextEntryTarget<E extends BrowserTextEntryNode>(
+  element: E, isDisabled: (element: E) => boolean, mode: 'type' | 'setValue' | 'focused',
+): BrowserTextEntryNode | null {
+  if (isDisabled(element)) return null;
+  const tag = element.tagName.toLowerCase();
+  if (tag === 'input' || tag === 'textarea') {
+    if (element.readOnly) return null;
+    if (mode !== 'setValue' && tag === 'input'
+      && !/^(text|search|tel|url|email|password|number)$/.test(element.type ?? '')) return null;
+    return element;
+  }
+  if (mode !== 'setValue' && element.isContentEditable) {
+    let host: BrowserTextEntryNode = element;
+    while (host.parentElement?.isContentEditable) host = host.parentElement;
+    return host;
+  }
+  // Focus can belong to a frame, canvas, or a component that handles browser input itself.
+  return mode === 'focused' && tag !== 'select' ? element : null;
+}
+
+type BrowserFocusNode<E> = Readonly<{ shadowRoot?: { activeElement: E | null } | null }>;
+
+export function readBrowserFocusedElement<E extends BrowserFocusNode<E>>(
+  page: Readonly<{ activeElement: E | null }>,
+): E | null {
+  let element = page.activeElement;
+  while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+  return element;
+}
+
 /** Determine a native field's accepted value without touching the live control. Serialized by both page runtimes. */
 export function prepareBrowserFieldValue(
   field: Readonly<{ cloneNode(deep: boolean): unknown }>, value: string, valuePrototype: object,

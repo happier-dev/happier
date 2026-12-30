@@ -253,6 +253,12 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     if (observation) captureBinding = undefined;
     const nativeTarget = target.kind === 'display' ? { target: { kind: 'desktop', display_id: 'primary' } }
       : { pid: target.pid, window_id: target.windowId };
+    let lastStep: Extract<ComputerDriverInputResult, { status: 'verified' | 'dispatched' }> | undefined;
+    const unknownSettlement = (code?: string): ComputerDriverInputResult => {
+      native.quarantine();
+      return { status: 'interrupted', completion: 'unknown', ...(code !== undefined ? { code } : {}),
+        ...(lastStep ? { inputResult: lastStep } : {}) };
+    };
     let admitted = false;
     try {
       if (process.platform === 'darwin' || target.kind === 'display') {
@@ -340,7 +346,6 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
           : { ...nativeTarget, ...call.args, delivery_mode: deliveryMode });
       };
       let result: NativeToolResult = { structuredContent: { effect: 'unverifiable' } };
-      let completedTextPiece = false;
       let stoppedBeforeNextCall = false;
       for (const call of calls) {
         if (context?.signal?.aborted) {
@@ -370,11 +375,12 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
           result = await deliver({ ...call, args });
         }
         if (result.isError || result.structuredContent?.effect === 'refused') break;
-        if (operation.kind === 'type') {
-          const effect = result.structuredContent?.effect;
-          if (effect !== 'confirmed' && effect !== 'unverifiable' && effect !== 'suspected_noop') break;
-          completedTextPiece = true;
-        }
+        const effect = result.structuredContent?.effect;
+        if (effect !== 'confirmed' && effect !== 'unverifiable' && effect !== 'suspected_noop') return unknownSettlement();
+        const evidence = effect === 'confirmed' ? inputEvidenceSchema.safeParse(result.structuredContent?.evidence).data?.[0] : undefined;
+        // A single call with an invalid confirmation still has unknown settlement.
+        if (effect === 'confirmed' && !evidence && calls.length === 1) return unknownSettlement();
+        lastStep = evidence ? { status: 'verified', property: evidence.kind } : { status: 'dispatched' };
       }
       if (result.isError || result.structuredContent?.effect === 'refused') {
         const code = nativeRefusalCode(result);
@@ -397,26 +403,16 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
         if ((operation.kind === 'click' && (code === 'capture_action_refused' || code === 'capture_id_invalid' || code === 'capture_not_found'
           || code === 'capture_target_mismatch' || code === 'point_outside_window' || code === 'capture_expired'
           || code === 'capture_generation_mismatch' || code === 'capture_frame_mismatch' || code === 'capture_coordinate_invalid'))
-          || (operation.kind === 'type' && !completedTextPiece && code === 'browser_field_needs_keystrokes')
-          || (refusedBackgroundClass && !completedTextPiece)) return { status: 'failed', code };
-        native.quarantine();
-        return { status: 'interrupted', completion: 'unknown', code };
+          || (operation.kind === 'type' && !lastStep && code === 'browser_field_needs_keystrokes')
+          || (refusedBackgroundClass && !lastStep)) return { status: 'failed', code };
+        return unknownSettlement(code);
       }
-      const effect = result.structuredContent?.effect;
-      const evidence = effect === 'confirmed' && (calls.length === 1 || stoppedBeforeNextCall)
-        ? inputEvidenceSchema.safeParse(result.structuredContent?.evidence).data?.[0] : undefined;
-      if (evidence || (effect === 'confirmed' && calls.length > 1) || effect === 'unverifiable' || effect === 'suspected_noop') {
-        const settlement = evidence ? { status: 'verified', property: evidence.kind } as const : { status: 'dispatched' } as const;
-        if (stoppedBeforeNextCall) return { status: 'interrupted', completion: 'known', inputResult: settlement,
-          ...(completedTextPiece ? { code: 'text_partially_typed' } : {}) };
-        return settlement;
-      }
-      native.quarantine();
-      return { status: 'interrupted', completion: 'unknown' };
+      if (stoppedBeforeNextCall) return { status: 'interrupted', completion: 'known', inputResult: lastStep,
+        ...(operation.kind === 'type' && lastStep ? { code: 'text_partially_typed' } : {}) };
+      return calls.length === 1 && lastStep ? lastStep : { status: 'dispatched' };
     } catch (error) {
       if (!admitted) return { status: 'failed', code: error instanceof ComputerDriverError ? error.code : 'driver_unavailable' };
-      native.quarantine();
-      return { status: 'interrupted', completion: 'unknown' };
+      return unknownSettlement();
     }
   };
   const captureFrame: ManagedComputerDriver['captureFrame'] = async (target, options) => {

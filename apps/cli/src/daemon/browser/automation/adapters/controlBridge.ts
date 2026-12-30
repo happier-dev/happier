@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserActiveTargetV1Schema, normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
 import { browserViewContextId, browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import type { BrowserCheckExpectationV1 } from '@happier-dev/protocol/browser/automation/v1';
-import { isBrowserElementDisabled, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, resolveBrowserPointerTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { isBrowserElementDisabled, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserFocusedElement, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { readBrowserCheckUrl, synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 import type { BrowserAutomationSecretFillRequestV1, BrowserAutomationActionRequestV1, BrowserAutomationJavaScriptDialogSummaryV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
@@ -143,13 +143,14 @@ function activeTargetExpression(locator: ParsedLocator): string {
 
 const protectedOperandExpression = `const protectedOperand = (${synthesizeBrowserCheckPrivacyPredicate()})(el);`;
 
-// Text sent without a locator enters the focused field. The field rule reads one
-// document, so a field inside a frame counts as protected.
-const focusedFieldProtectedExpression = `(() => {
-    let el = document.activeElement;
-    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-    if (!el) return false;
-    return el.tagName === 'IFRAME' || el.tagName === 'FRAME' || (${synthesizeBrowserCheckPrivacyPredicate()})(el);
+// A field inside a frame counts as protected because this predicate reads one document.
+const focusedOperandExpression = (typing: boolean) => `(() => {
+    const el = (${readBrowserFocusedElement.toString()})(document);
+    if (!el) return {};
+    return {
+      protectedOperand: el.tagName === 'IFRAME' || el.tagName === 'FRAME' || (${synthesizeBrowserCheckPrivacyPredicate()})(el),
+      ${typing ? `rejected: !(${resolveBrowserTextEntryTarget.toString()})(el, ${isBrowserElementDisabled.toString()}, 'focused')` : ''}
+    };
   })()`;
 
 // Reads the matched element's center and optionally focuses it. Never carries field values.
@@ -159,20 +160,21 @@ function elementCenterReader(
   requireFocus: boolean,
   visible: boolean,
   observeOperand: boolean,
-  rejectSelect = false,
+  typing = false,
 ): string {
   return `(target => {
     if ('errorCode' in target) return target;
     const el = target.element;
-    ${rejectSelect ? "if (el instanceof HTMLSelectElement) return { errorCode: 'field_value_rejected' };" : ''}
+    ${typing ? `const focusTarget = (${resolveBrowserTextEntryTarget.toString()})(el, ${isBrowserElementDisabled.toString()}, 'type');
+    if (!focusTarget) return { errorCode: 'field_value_rejected' };` : 'const focusTarget = el;'}
     ${prepareInput ? "el.scrollIntoView({ block: 'center', inline: 'center' });" : ''}
-    ${prepareInput ? "if (typeof el.focus === 'function') { try { el.focus(); } catch {} }" : ''}
+    ${prepareInput ? "if (typeof focusTarget.focus === 'function') { try { focusTarget.focus(); } catch {} }" : ''}
     const r = el.getBoundingClientRect();
     // An inline element can wrap: its union rectangle's center may hit empty
     // space between lines. Pointer input belongs inside an actual fragment.
     const pointRect = ${visible ? 'el.getClientRects()[target.fragmentIndex]' : 'el.getClientRects()[0] ?? r'};
     if (!pointRect ${visible ? "|| pointRect.width <= 0 || pointRect.height <= 0" : ""}) return null;
-    ${requireFocus ? 'if (document.activeElement !== el) return null;' : ''}
+    ${requireFocus ? `if (${typing ? `(${readBrowserFocusedElement.toString()})(document)` : 'document.activeElement'} !== focusTarget) return null;` : ''}
     ${activeTargetExpression(locator)}
     ${observeOperand ? protectedOperandExpression : ''}
     return { x: pointRect.left + pointRect.width / 2, y: pointRect.top + pointRect.height / 2, activeTarget
@@ -216,7 +218,7 @@ function fieldEditExpression(selector: string | ParsedLocator, value: string, ac
 
 const setValueBody = `
     const isField = el => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
-    if (!isField(el) || el.readOnly || isDisabled(el)) return 'field_value_rejected';
+    if (!(${resolveBrowserTextEntryTarget.toString()})(el, isDisabled, 'setValue')) return 'field_value_rejected';
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const prepared = (${prepareBrowserFieldValue.toString()})(el, value, proto);
     if (!prepared) return 'field_value_rejected';
@@ -968,14 +970,17 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     };
 
     /** An element can still be on its way while the page loads, so a missing one is looked for until loading ends. */
-    const lookWhileLoading = async (look: () => Promise<unknown>, missing: (value: unknown) => boolean): Promise<unknown> => {
+    const lookWhileLoading = async (look: () => Promise<unknown>, missing: (value: unknown) => boolean) => {
       for (let loaded = false; ; ) {
         const value = await look();
         if (!missing(value) || loaded || (command.deadlineMs === undefined && !command.signal)
-          || (command.deadlineMs !== undefined && Date.now() >= command.deadlineMs)) return value;
+          || (command.deadlineMs !== undefined && Date.now() >= command.deadlineMs)) return { value };
         const readiness = evaluateValue(await readAndCheck('document.readyState'));
         loaded = readiness !== 'loading' && readiness !== 'interactive';
         if (!loaded) await delay(100, undefined, { signal: command.signal });
+        // A retry can outlive the admitted document. Ask the same owner used before the first lookup.
+        const document = await contextCapture.awaitInitialDocument?.(command);
+        if (document && document !== 'committed') return { errorCode: document };
       }
     };
 
@@ -989,12 +994,14 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       const legacyFirstMatch = command.actionKind === 'upload';
       const target = synthesizeLocatorTargetExpression(parsed, !visible, legacyFirstMatch);
       const center = elementCenterReader(parsed, prepareInput, requireFocus, visible, observeOperand, command.actionKind === 'type');
-      const value = await lookWhileLoading(
+      const lookup = await lookWhileLoading(
         async () => evaluateValue(await readAndCheck(`${center}(${target})`, prepareInput)),
         found => {
           const errorCode = record(found)?.errorCode;
           return !readPoint(found) && (errorCode === undefined || errorCode === 'selector_not_found');
         });
+      if (lookup.errorCode) return { ok: false, errorCode: lookup.errorCode } as const;
+      const { value } = lookup;
       const point = readPoint(value);
       const errorCode = record(value)?.errorCode;
       if (!point) return { ok: false, errorCode: errorCode === 'selector_ambiguous' || errorCode === 'field_value_rejected'
@@ -1002,9 +1009,13 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       publishActiveTarget(value);
       return { ok: true, point, protectedOperand: record(value)?.protectedOperand === true } as const;
     };
-    const observeOperand = async (target: Readonly<{ protectedOperand: boolean }> | null) =>
-      (target ? target.protectedOperand : evaluateValue(await readAndCheck(focusedFieldProtectedExpression)) === true)
-        ? { protectedOperand: true as const } : {};
+    const observeOperand = async (target: Readonly<{ protectedOperand: boolean }> | null, typing = false) => {
+      const operand = target ?? record(evaluateValue(await readAndCheck(focusedOperandExpression(typing))));
+      return {
+        rejected: operand && 'rejected' in operand && operand.rejected === true,
+        protection: operand?.protectedOperand === true ? { protectedOperand: true as const } : {},
+      };
+    };
     const reviewsForms = command.payload.reviewForm === true;
     const asStop = (review: BrowserAutomationCdpPageQueryResult): BrowserAutomationCdpInputResult | null =>
       !review.ok ? review : review.interactionResult ? { ...review, ok: false, errorCode: 'policy_denied' } : null;
@@ -1114,7 +1125,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const target = selector ? await resolveTargetPoint(selector, true, true, true, true) : null;
           if (target && !target.ok) return target;
           const text = typeof command.payload.text === 'string' ? command.payload.text : '';
-          const protection = await observeOperand(target);
+          const { rejected, protection } = await observeOperand(target, true);
+          if (rejected) return { ok: false, errorCode: 'field_value_rejected', ...protection };
           try {
             await send('Input.insertText', { text }, target?.point);
             return { ok: true, ...protection };
@@ -1127,9 +1139,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           if (!selector) return { ok: false, errorCode: 'unsupported_action' };
           const value = typeof command.payload.value === 'string' ? command.payload.value : '';
           const { actionKind } = command;
-          const outcome = record(await lookWhileLoading(
+          const lookup = await lookWhileLoading(
             async () => evaluateValue(await read(fieldEditExpression(selector, value, actionKind), true)),
-            edited => record(edited)?.result === 'selector_not_found' && record(edited)?.matched !== true));
+            edited => record(edited)?.result === 'selector_not_found' && record(edited)?.matched !== true);
+          if (lookup.errorCode) return { ok: false, errorCode: lookup.errorCode };
+          const outcome = record(lookup.value);
           publishActiveTarget(outcome);
           const result = outcome?.result;
           const protection = outcome?.protectedOperand === true ? { protectedOperand: true as const } : {};
@@ -1206,8 +1220,10 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
               return value?.errorCode !== 'selector_ambiguous'
                 && ((!fromCoordinates && !readPoint(value?.from)) || (!toCoordinates && !readPoint(value?.to)));
             };
-            const points = record(await lookWhileLoading(
-              async () => evaluateValue(await readAndCheck(expression, true)), missing));
+            const lookup = await lookWhileLoading(
+              async () => evaluateValue(await readAndCheck(expression, true)), missing);
+            if (lookup.errorCode) return { ok: false, errorCode: lookup.errorCode };
+            const points = record(lookup.value);
             if (points?.errorCode === 'selector_ambiguous') return { ok: false, errorCode: 'selector_ambiguous' };
             from ??= readPoint(points?.from);
             to ??= readPoint(points?.to);
@@ -1240,7 +1256,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const text = pressText(command.payload, mask);
           const stopped = text === '\r' ? await stopBeforeSending('Enter') : text === ' ' ? await stopBeforeSending('Space') : null;
           if (stopped) return stopped;
-          const protection = printable === undefined ? {} : await observeOperand(target);
+          const protection = printable === undefined ? {} : (await observeOperand(target)).protection;
           await send('Input.dispatchKeyEvent', { type: 'keyDown', ...keyParams, ...(text ? { text } : {}) });
           await send('Input.dispatchKeyEvent', { type: 'keyUp', ...keyParams });
           return { ok: true, ...protection };

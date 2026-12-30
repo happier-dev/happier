@@ -529,7 +529,10 @@ describe('control adapter automation transport bridge', () => {
 
   it.each(['type', 'focus'] as const)('refuses %s when the requested element cannot take focus', async actionKind => {
     const previous = bridgeElement({ tagName: 'input', textContent: '', rect: { left: 0, top: 0, width: 80, height: 20 } });
-    const target = bridgeElement({ tagName: 'input', textContent: '', rect: { left: 100, top: 0, width: 80, height: 20 } });
+    const target = {
+      ...bridgeElement({ tagName: 'input', textContent: '', rect: { left: 100, top: 0, width: 80, height: 20 } }),
+      type: 'text', matches: () => false, closest: () => null,
+    };
     const documentValue = { activeElement: previous, querySelector: () => target, querySelectorAll: () => [target] };
     let inserted = '';
     const boundary = await inputSettlementBoundary(expression => evaluateBridgeExpression(expression, documentValue), (method, params) => {
