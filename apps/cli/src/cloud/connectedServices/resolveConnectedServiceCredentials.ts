@@ -30,7 +30,11 @@ import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLo
 import { resolveConnectedServiceAccountMode } from './resolveConnectedServiceAccountMode';
 
 type ProfileHealthApi = Readonly<{
-  listConnectedServiceProfiles?(input: Readonly<{ serviceId: ConnectedServiceId; forceRefresh: true }>): Promise<Readonly<{
+  listConnectedServiceProfiles?(input: Readonly<{
+    serviceId: ConnectedServiceId;
+    forceRefresh: true;
+    signal?: AbortSignal;
+  }>): Promise<Readonly<{
     serviceId: ConnectedServiceId;
     profiles: readonly Readonly<{ profileId: string; status: ConnectedServiceCredentialHealthStatusV1 }>[];
   }>>;
@@ -54,17 +58,22 @@ export async function readConnectedServiceProfileHealths(input: Readonly<{
   api: ProfileHealthApi;
   serviceId: ConnectedServiceId;
   profileIds: readonly string[];
+  signal?: AbortSignal;
 }>): Promise<ReadonlyMap<string, ConnectedServiceProfileHealth>> {
+  input.signal?.throwIfAborted();
   if (input.profileIds.length === 0) return new Map();
   const profiles = await input.api.listConnectedServiceProfiles?.({
     serviceId: input.serviceId, forceRefresh: true,
+    ...(input.signal ? { signal: input.signal } : {}),
   }).catch((error: unknown) => {
+    input.signal?.throwIfAborted();
     logger.warn('[CONNECTED SERVICES] Could not read current profile health', {
       serviceId: input.serviceId,
       error: serializeAxiosErrorForLog(error),
     });
     return null;
   });
+  input.signal?.throwIfAborted();
   const current = profiles?.serviceId === input.serviceId
     ? new Map(profiles.profiles.map(profile => [profile.profileId, profile.status]))
     : null;

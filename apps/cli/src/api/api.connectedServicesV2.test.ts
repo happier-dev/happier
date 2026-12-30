@@ -10,6 +10,7 @@ import {
 } from '@happier-dev/protocol';
 
 import { ApiClient } from './api';
+import { readConnectedServiceProfileHealths } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
 import { logger } from '@/ui/logger';
 import { resetServerEndpointFailureLogSamplingForTests } from './client/serverEndpointFailureLog';
 import type { Credentials } from '@/persistence';
@@ -601,6 +602,32 @@ describe('ApiClient connected services v2', () => {
       profiles: [expect.objectContaining({ profileId: 'current' })],
     });
     expect(mockGet).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts an in-progress profile health read without cancelling another caller', async () => {
+    const api = await ApiClient.create(createTestCredentials());
+    const controller = new AbortController();
+    const reason = new Error('reconnect superseded this read');
+    const response = {
+      status: 200,
+      data: { serviceId: 'openai-codex', profiles: [] },
+    };
+    mockGet.mockImplementation((_url, options: { signal?: AbortSignal }) => {
+      if (!options.signal) return Promise.resolve(response);
+      const { signal } = options;
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+
+    const health = readConnectedServiceProfileHealths({
+      api, serviceId: 'openai-codex', profileIds: ['work'], signal: controller.signal,
+    });
+    const shared = api.listConnectedServiceProfiles({ serviceId: 'openai-codex' });
+    controller.abort(reason);
+
+    await expect(health).rejects.toBe(reason);
+    await expect(shared).resolves.toMatchObject({ profiles: [] });
   });
 
   it('invalidates connected-service profile list cache after sealed credential writes', async () => {

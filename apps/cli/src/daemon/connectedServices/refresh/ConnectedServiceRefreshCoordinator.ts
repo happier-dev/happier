@@ -951,6 +951,7 @@ export class ConnectedServiceRefreshCoordinator {
         api: this.params.api,
         serviceId: binding.serviceId,
         profileIds: [profileId],
+        ...(input.signal ? { signal: input.signal } : {}),
       })).get(profileId);
       input.signal?.throwIfAborted();
       if (input.isCurrent?.() === false) return;
