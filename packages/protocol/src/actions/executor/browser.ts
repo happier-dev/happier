@@ -9,7 +9,8 @@ import { resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { BrowserCommandDispatchResultV1Schema } from '../../browser/control/v1.js';
 import { BrowserAutomationActionRequestV1Schema, BrowserAutomationActionResultV1Schema, BrowserReviewedClickPayloadV1Schema,
-  type BrowserAutomationActionRequestV1, type BrowserAutomationActionResultV1 } from '../../browser/automation/v1.js';
+  type BrowserAutomationActionInputV1, type BrowserAutomationActionResultV1 } from '../../browser/automation/v1.js';
+import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '../specs/browser.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import { isActionExecuteFailure, readActionFailureCauseV1 } from '../actionExecutionResult.js';
 
@@ -69,13 +70,13 @@ function withFormReview(args: RuntimeActionDispatchArgs<BrowserRuntimeActionId>)
   if (args.actionId !== 'browser.automation.tap' && args.actionId !== 'browser.automation.press'
     || args.context.shareConsentGranted !== true
       && (!args.context.approvedActionReplay?.artifactId || isBrowserStepOfPresentPerson(args.context))) return args.input;
-  const request = BrowserAutomationActionRequestV1Schema.parse(args.input);
+  const request = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[args.actionId].parse(args.input);
   return { ...request, payload: { ...request.payload, reviewForm: true } };
 }
 
 /** Reads the page for a step that is about to be asked about. Only what a read takes goes along, not the step's dialog answer. */
-async function readForReview(args: RuntimeActionDispatchArgs<BrowserRuntimeActionId>, request: BrowserAutomationActionRequestV1,
-  payload: BrowserAutomationActionRequestV1['payload']): Promise<unknown> {
+async function readForReview(args: RuntimeActionDispatchArgs<BrowserRuntimeActionId>, request: BrowserAutomationActionInputV1,
+  payload: BrowserAutomationActionInputV1['payload']): Promise<unknown> {
   const requestId = `${request.automationRequestId}:review`;
   const result = await executeBrowserRuntimeAction({
     actionId: 'browser.automation.queryElements',
@@ -102,7 +103,7 @@ async function readForReview(args: RuntimeActionDispatchArgs<BrowserRuntimeActio
 export async function readBrowserFormBeforeInputApproval(
   args: RuntimeActionDispatchArgs<'browser.automation.tap' | 'browser.automation.press'>,
 ): Promise<ActionExecuteResult | null> {
-  const request = BrowserAutomationActionRequestV1Schema.parse(args.input);
+  const request = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[args.actionId].parse(args.input);
   const result = await readForReview(args, request, { ...request.payload, reviewForm: request.actionKind });
   const inspected = BrowserAutomationActionResultV1Schema.safeParse(result);
   if (inspected.success) {
@@ -119,8 +120,8 @@ export async function readBrowserFormBeforeInputApproval(
 export async function prepareBrowserReviewedClick(
   args: RuntimeActionDispatchArgs<BrowserRuntimeActionId>,
 ): Promise<{ input: unknown } | ActionExecuteResult | null> {
+  if (!('reviewedClick' in readRecord(readRecord(args.input).payload))) return null;
   const request = BrowserAutomationActionRequestV1Schema.parse(args.input);
-  if (!request.payload || !('reviewedClick' in request.payload)) return null;
   const click = BrowserReviewedClickPayloadV1Schema.safeParse(request.payload);
   if (!click.success) return { ok: false, errorCode: 'invalid_parameters', error: 'Provide the Send button for review.' };
   const locator = click.data.reviewedClick.locator;

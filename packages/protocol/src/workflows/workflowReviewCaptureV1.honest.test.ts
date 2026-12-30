@@ -44,9 +44,13 @@ describe('capturing an honest Browser test', () => {
   it('keeps a failed query step open with its expected text even when the next step recorded a check', () => {
     const draft = capture([{ verdict: 'failed', expected }, { verification: 'checked', actions: [check] }]);
     expect(draft.unresolved).toEqual([{ stepId: 'step-1', occurrence: 1, name: 'Reload', reason: 'needs_check', expected }]);
-    expect(draft.definition?.blocks.slice(1)).toMatchObject([
+    const replay = draft.definition?.blocks.slice(1);
+    expect(replay).toMatchObject([
       { actionId: query.actionId }, { actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 },
     ]);
+    for (const step of replay ?? []) {
+      expect(step).not.toHaveProperty('input.navigationGeneration');
+    }
   });
 
   it.each([expected, undefined])('leaves a draft open when passed steps only replay queries (expected: %s)', expected => {

@@ -3,7 +3,7 @@ import { BrowserActiveTargetV1Schema } from '@happier-dev/protocol/browser/event
 import type { BrowserActiveTargetV1, BrowserCommandV1, BrowserCommandDispatchResultV1, BrowserEventV1, BrowserAutomationActionKindV1, BrowserAutomationActionResultV1, BrowserAutomationControllerKindV1, BrowserAutomationControllerStateV1, BrowserAutomationErrorCodeV1, BrowserAutomationRequesterKindV1, BrowserAutomationRequesterRefV1, BrowserAutomationTimelineEntryV1, BrowserAutomationTimelineV1 } from '@happier-dev/protocol';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import type { RuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
-import { BrowserAutomationActionResultV1Schema, BrowserCheckPayloadV1Schema, BrowserExactReviewedClickPayloadV1Schema, BrowserAutomationTimelineEntryV1Schema, BrowserAutomationTimelineV1Schema, isBrowserAutomationMutatingActionKind, isBrowserAutomationPageObservationV1 } from '@happier-dev/protocol/browser/automation/v1';
+import { BrowserAutomationActionResultV1Schema, BrowserCheckPayloadV1Schema, BrowserExactReviewedClickPayloadV1Schema, BrowserAutomationTimelineEntryV1Schema, BrowserAutomationTimelineV1Schema, hasPortableBrowserAutomationOperandsV1, isBrowserAutomationMutatingActionKind, isBrowserAutomationPageObservationV1 } from '@happier-dev/protocol/browser/automation/v1';
 
 import { executeBrowserAutomationAction, readBrowserAutomationReviewEvidence, type BrowserAutomationReviewCheck } from './actions';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -307,6 +307,9 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
 
   async function execute(request: BrowserAutomationExecutionRequest, context?: BrowserCommandScope, actionId?: RuntimeActionIdV1) {
     const runtime = runtimeFor(request);
+    // Replayed locators have no previous observation to preserve, even in a legacy test
+    // whose input still includes the preceding step's generation.
+    const followsCurrentDocument = context?.workflowAction === true && hasPortableBrowserAutomationOperandsV1(request);
     const recordsReviewAction = actionId && request.requestedBy === 'agent'
       && (context?.callerSessionId === request.browserSessionId
         || context?.sessionBrowserPolicy?.sessionId === request.browserSessionId);
@@ -372,13 +375,12 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       return failureResult(runtime, request, controlEpoch, 'human_interrupted');
     }
     const requestedGeneration = request.navigationGeneration;
-    if ((mutating || requestedGeneration !== undefined) && requestedGeneration !== runtime.navigationGeneration) {
+    if (!followsCurrentDocument && (mutating || requestedGeneration !== undefined || context?.workflowAction)
+      && requestedGeneration !== runtime.navigationGeneration) {
       return failureResult(runtime, request, controlEpoch, 'stale_navigation');
     }
 
-    const navigationGenerationBefore = runtime.navigationGeneration;
-    const navigationGenerationAfter = navigationGenerationBefore;
-
+    const admittedGeneration = runtime.navigationGeneration;
     let inputAdmitted = false;
     const effect = async (signal: AbortSignal) => {
       if (ownsInput) {
@@ -390,12 +392,13 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         emitController(request);
       }
       try {
+        const navigationGenerationBefore = followsCurrentDocument
+          ? input.adapter.getNavigationGeneration?.(request) ?? admittedGeneration : admittedGeneration;
         return await executeBrowserAutomationAction({
-          request,
+          request: followsCurrentDocument ? { ...request, navigationGeneration: navigationGenerationBefore } : request,
           adapter: input.adapter,
           controlEpoch,
           navigationGenerationBefore,
-          navigationGenerationAfter,
           getNavigationGenerationAfter: () => input.adapter.getNavigationGeneration?.(request) ?? navigationGenerationBefore,
           now,
           generateTimelineEntryId,

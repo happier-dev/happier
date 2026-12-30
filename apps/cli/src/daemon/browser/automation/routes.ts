@@ -1,11 +1,11 @@
 import { BrowserAutomationActionResultV1Schema, resolveBrowserAutomationActionRequester, BrowserAutomationCancelActiveResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/browser';
-import type { BrowserAutomationActionRequestV1, BrowserAutomationActionResultV1, BrowserAutomationCancelActiveResultV1, ActionExecutorContext, BrowserAutomationTimelineV1, RuntimeActionIdV1 } from '@happier-dev/protocol';
+import type { BrowserAutomationActionResultV1, BrowserAutomationCancelActiveResultV1, ActionExecutorContext, BrowserAutomationTimelineV1, RuntimeActionIdV1 } from '@happier-dev/protocol';
 
 import type { BrowserAutomationDaemonService } from './service';
 import type { BrowserAutomationViewRef } from './owners';
 import { BrowserAutomationSecretFillRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
-import type { BrowserConfidentialFillPreparation } from './adapters/types';
+import type { BrowserAutomationExecutionRequest, BrowserConfidentialFillPreparation } from './adapters/types';
 import type { SurfaceInputControl } from '../../surfaces/inputControl';
 import { browserCommandScope } from '../control/types';
 
@@ -136,11 +136,15 @@ export function createBrowserAutomationRoutes(input: Readonly<{
       if (!parsed.success) return invalidParameters;
       // Runtime dispatch selects the automation Action family; its ActionSpec already parses
       // the request and enforces the action-specific kind at this ingress.
-      const request = parsed.data as BrowserAutomationActionRequestV1;
+      const request = parsed.data as BrowserAutomationExecutionRequest;
 
       const requestedBy = resolveBrowserAutomationActionRequester(request.requestedBy, context?.authority);
-      if (!requestedBy) return invalidParameters;
-      return input.service.execute({ ...request, requestedBy }, browserCommandScope(context), actionId);
+      const workflowAction = context?.actionCaller?.kind === 'workflowRun'
+        && request.requestedBy === 'system' && request.requesterRef.kind === 'workflow';
+      if (!requestedBy || (request.navigationGeneration === undefined && !workflowAction)) return invalidParameters;
+      return input.service.execute({ ...request, requestedBy }, {
+        ...browserCommandScope(context), ...(workflowAction ? { workflowAction: true } : {}),
+      }, actionId);
     },
   };
 }

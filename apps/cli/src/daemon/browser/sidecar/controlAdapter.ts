@@ -238,13 +238,20 @@ type BoundView = BrowserSidecarCdpPageHandle & {
     state: BrowserSidecarNavigationState;
     navigationEvent?: Extract<BrowserEventV1, { kind: 'navigationStateChanged' }>;
     loaderId?: string;
-    initialDocumentReaders?: Set<(result: InitialDocumentResult) => void>;
+    pendingDocument?: PendingDocument;
     frameId?: string;
     captureScoped?: true;
     detachLifetime?: () => void;
 };
 
 type InitialDocumentResult = 'committed' | 'runtime_unavailable' | 'view_closed' | 'stale_navigation';
+type DocumentResult = InitialDocumentResult | 'beforeunload';
+type DocumentWaitResult = DocumentResult | 'deadline' | 'user_canceled';
+type PendingDocument = {
+    kind: 'open' | 'navigate' | 'reload' | 'history';
+    startedLoaderId?: string;
+    readers: Set<(result: DocumentResult) => void>;
+};
 type AwaitInitialDocument = (view: Readonly<{
     browserSessionId: string;
     viewId: string;
@@ -343,11 +350,11 @@ export function createBrowserSidecarCdpControlAdapter(
         unsubscribeCdp = undefined;
     }
 
-    function settleInitialDocument(view: BoundView, result: InitialDocumentResult): void {
-        const readers = view.initialDocumentReaders;
-        if (!readers) return;
-        delete view.initialDocumentReaders;
-        for (const resolve of readers) resolve(result);
+    function settleDocument(view: BoundView, result: DocumentResult): void {
+        const pending = view.pendingDocument;
+        if (!pending) return;
+        delete view.pendingDocument;
+        for (const resolve of pending.readers) resolve(result);
     }
 
     const awaitInitialDocument: AwaitInitialDocument = async request => {
@@ -355,14 +362,20 @@ export function createBrowserSidecarCdpControlAdapter(
         if (!view) return 'view_closed';
         if (view.state.navigationGeneration !== request.navigationGeneration) return 'stale_navigation';
         if (request.signal?.aborted) return 'user_canceled';
-        const readers = view.initialDocumentReaders;
-        if (!readers) return 'committed';
-        let result: InitialDocumentResult = 'runtime_unavailable';
+        if (!view.pendingDocument) return 'committed';
+        const result = await waitForDocument(view.pendingDocument, request);
+        if (result === 'committed' && view.state.navigationGeneration !== request.navigationGeneration) return 'stale_navigation';
+        return result === 'beforeunload' || result === 'deadline' ? 'runtime_unavailable' : result;
+    };
+
+    async function waitForDocument({ readers }: PendingDocument, request: BrowserSidecarCdpCommandScope):
+        Promise<DocumentWaitResult> {
+        let result: DocumentResult = 'runtime_unavailable';
         const outcome = await waitForChangeOrDeadline({
             signal: request.signal,
             remainingMs: request.deadlineMs === undefined ? undefined : request.deadlineMs - Date.now(),
             waitForChange: signal => new Promise<void>(resolve => {
-                const onSettled = (settled: InitialDocumentResult) => {
+                const onSettled = (settled: DocumentResult) => {
                     result = settled;
                     resolve();
                 };
@@ -371,12 +384,13 @@ export function createBrowserSidecarCdpControlAdapter(
             }),
         });
         if (outcome === 'aborted') return 'user_canceled';
+        if (outcome === 'deadline') return 'deadline';
         return result;
-    };
+    }
 
     function unbindView(view: BoundView, sourceDestroyed = false, unavailableReason?: string): BrowserEventV1 {
         view.detachLifetime?.();
-        settleInitialDocument(view, 'view_closed');
+        settleDocument(view, 'view_closed');
         const event: BrowserEventV1 = { eventId: `cdp:${++eventSequence}`, occurredAt: Date.now(),
             browserSessionId: view.browserSessionId, viewId: view.viewId, navigationGeneration: view.state.navigationGeneration,
             ...(unavailableReason ? { kind: 'adapterUnavailable', adapterKind: 'chromiumSidecar', reasonCode: unavailableReason }
@@ -468,14 +482,16 @@ export function createBrowserSidecarCdpControlAdapter(
         if ((address === '' || address === 'about:blank') && view.loaderId === undefined && !view.openerViewId && view.state.currentUrl) return;
         const loaderId = typeof frame.loaderId === 'string' ? frame.loaderId : undefined;
         // Opening reserves a generation for the requested document, even if it commits after bootstrap.
-        const changedDocument = !bootstrap && (!view.initialDocumentReaders || unreachable)
+        const changedDocument = !bootstrap && (view.pendingDocument?.kind !== 'open' || unreachable)
             && loaderId !== undefined && loaderId !== view.loaderId;
         view.loaderId = loaderId ?? view.loaderId;
         view.state = { ...view.state, navigationGeneration: view.state.navigationGeneration + (changedDocument ? 1 : 0),
             ...(url.success ? { currentUrl: url.data } : {}),
             loadingState: failedNavigation ? 'failed'
                 : bootstrap ? view.state.loadingState : navigationType === 'BackForwardCacheRestore' ? 'ready' : 'loading' };
-        if (loaderId !== undefined) settleInitialDocument(view, unreachable ? 'runtime_unavailable' : 'committed');
+        if (changedDocument || view.pendingDocument?.kind === 'open' && loaderId !== undefined) {
+            settleDocument(view, unreachable ? 'runtime_unavailable' : 'committed');
+        }
         publishState(view);
         // A restored document is complete without another frameStoppedLoading notification.
         if (navigationType === 'BackForwardCacheRestore' && boundViews.get(browserViewKey(view)) === view) void refreshHistory(view);
@@ -562,6 +578,11 @@ export function createBrowserSidecarCdpControlAdapter(
     function handleCdpEvent(notification: BrowserSidecarCdpEventNotification): void {
         if (disposed) return;
         const params = notification.params ?? {};
+        if (notification.method.startsWith('Network.')) {
+            if (notification.method !== 'Network.responseReceived' || params.type !== 'Document') return;
+            const response = recordValue(params.response);
+            if (response?.status !== 204 && response?.status !== 205) return;
+        }
         const target = recordValue(params.targetInfo);
         if (notification.method === 'Target.targetCreated') {
             if (target?.type !== 'page' || typeof target.targetId !== 'string' || typeof target.openerId !== 'string'
@@ -575,7 +596,9 @@ export function createBrowserSidecarCdpControlAdapter(
             return;
         }
         if (notification.method === 'Target.targetDestroyed') attachingTargets.delete(String(params.targetId));
-        const matchesTarget = (candidate: BoundView) => notification.method === 'Target.targetInfoChanged'
+        const matchesTarget = (candidate: BoundView) => notification.method === 'Browser.downloadWillBegin'
+            ? candidate.frameId !== undefined && candidate.frameId === params.frameId
+            : notification.method === 'Target.targetInfoChanged'
             ? candidate.targetId === target?.targetId : notification.method === 'Target.targetDestroyed'
                 ? candidate.targetId === params.targetId : candidate.sessionId !== undefined && candidate.sessionId === notification.sessionId;
         let view = [...boundViews.values()].find(matchesTarget);
@@ -591,12 +614,27 @@ export function createBrowserSidecarCdpControlAdapter(
         const bound = boundViews.get(browserViewKey(view)) === view;
         if (notification.method === 'Target.targetDestroyed') {
             unbindView(view, true);
+        } else if (notification.method === 'Page.javascriptDialogOpening' && params.type === 'beforeunload') {
+            settleDocument(view, 'beforeunload');
+        } else if ((notification.method === 'Browser.downloadWillBegin' || notification.method === 'Page.downloadWillBegin')
+            && params.frameId === view.frameId) {
+            settleDocument(view, 'runtime_unavailable');
+        } else if (notification.method === 'Page.frameStartedNavigating' && params.frameId === view.frameId) {
+            const pending = view.pendingDocument;
+            if ((pending?.kind === 'reload' || pending?.kind === 'history') && typeof params.loaderId === 'string') {
+                pending.startedLoaderId = params.loaderId;
+            }
+        } else if (notification.method === 'Network.responseReceived' && params.frameId === view.frameId
+            && view.pendingDocument?.kind === 'history' && view.pendingDocument.startedLoaderId !== undefined
+            && view.pendingDocument.startedLoaderId === params.loaderId) {
+            settleDocument(view, 'runtime_unavailable');
         } else if (notification.method === 'Page.frameNavigated') {
             const frame = recordValue(params.frame);
             if (frame) updateFrame(view, frame, params.type === 'BackForwardCacheRestore' ? params.type : 'Navigation');
         } else if (notification.method === 'Page.navigatedWithinDocument' && params.frameId === view.frameId) {
             const url = BrowserHttpUrlV1Schema.safeParse(params.url);
             view.state = { ...view.state, navigationGeneration: view.state.navigationGeneration + 1, ...(url.success ? { currentUrl: url.data } : {}) };
+            if (view.pendingDocument?.kind === 'navigate' || view.pendingDocument?.kind === 'history') settleDocument(view, 'committed');
             publishState(view);
             if (bound) {
                 void refreshHistory(view);
@@ -607,7 +645,11 @@ export function createBrowserSidecarCdpControlAdapter(
             || ((notification.method === 'Page.frameStartedLoading' || notification.method === 'Page.frameStoppedLoading') && params.frameId === view.frameId)) {
             if (!view.frameId || (view.captureScoped && view.state.loadingState === 'failed')) return;
             view.state = { ...view.state, loadingState: notification.method === 'Page.frameStartedLoading' ? 'loading' : 'ready' }; publishState(view);
-            if (notification.method === 'Page.frameStoppedLoading') settleInitialDocument(view, 'runtime_unavailable');
+            if (notification.method === 'Page.frameStoppedLoading'
+                && (view.pendingDocument?.kind === 'open' || view.pendingDocument?.kind === 'reload' && view.pendingDocument.startedLoaderId !== undefined)) {
+                // A history restore can stop loading before Chromium reports its commit.
+                settleDocument(view, 'runtime_unavailable');
+            }
             if (bound && notification.method !== 'Page.frameStartedLoading') void refreshHistory(view);
         } else if (notification.method === 'Target.targetInfoChanged') {
             const title = BrowserTitleChangedEventV1Schema.shape.title.safeParse(target?.title);
@@ -663,33 +705,52 @@ export function createBrowserSidecarCdpControlAdapter(
                 method: 'Page.stopLoading',
             }).then(() => true, () => false);
         };
-        const navigation = method === 'Page.navigate' || method === 'Page.reload' || method === 'Page.navigateToHistoryEntry';
+        const navigation = method === 'Page.navigate' ? 'navigate'
+            : method === 'Page.reload' ? 'reload'
+                : method === 'Page.navigateToHistoryEntry' ? 'history' : undefined;
+        let pending: PendingDocument | undefined;
         try {
             scope.signal?.throwIfAborted();
+            if (navigation && input.transport.subscribeCdpEvents) {
+                settleDocument(boundView, 'stale_navigation');
+                pending = { kind: navigation, readers: new Set() };
+                boundView.pendingDocument = pending;
+            }
             if (navigation) scope.signal?.addEventListener('abort', interruptNavigation, { once: true });
-            if (navigation) settleInitialDocument(boundView, 'stale_navigation');
+            const document = pending && waitForDocument(pending, scope);
             issued = true;
-            const reply = await input.transport.dispatchPageCommand({
+            const acknowledgement = input.transport.dispatchPageCommand({
                 // Once issued, abort must not discard the CDP acknowledgement before drain.
                 ...(scope.deadlineMs !== undefined ? { deadlineMs: scope.deadlineMs } : {}),
                 targetId: boundView.targetId,
                 ...(boundView.sessionId ? { sessionId: boundView.sessionId } : {}),
                 method,
                 ...(params ? { params } : {}),
-            });
+            }).then(reply => ({ reply }));
+            // A beforeunload dialog can suspend the acknowledgement. Closure or a known
+            // non-commit can also finish the wait before Chromium replies to the command.
+            const outcome = await (document ? Promise.race([acknowledgement, document.then(result =>
+                result === 'committed' || result === 'user_canceled' ? acknowledgement : { result })]) : acknowledgement);
             if (stopLoading && !(await stopLoading)) return cdpFailure(command, 'unknown');
-            if (method === 'Page.navigate' && boundView.captureScoped && scope.signal) {
-                const response = recordValue(reply);
+            if (method === 'Page.navigate' && 'reply' in outcome) {
+                const response = recordValue(outcome.reply);
                 if (typeof response?.errorText === 'string' || response?.isDownload === true) {
                     return failed(command, 'adapter_unavailable', 'Chromium could not load the requested website.', false, 'known');
                 }
-                return await waitForCapturePage(command, boundView, scope.signal, { previousGeneration: navigationGeneration });
+            }
+            if (document) {
+                const result = 'result' in outcome ? outcome.result : await document;
+                if (result === 'view_closed') return failed(command, 'view_not_found', 'Browser sidecar does not own this view.', false, 'known');
+                if (result !== 'committed') return cdpFailure(command, result === 'runtime_unavailable' || result === 'stale_navigation' ? 'known' : 'unknown');
+                if (method === 'Page.navigate' && boundView.captureScoped && scope.signal) {
+                    return await waitForCapturePage(command, boundView, scope.signal, { previousGeneration: navigationGeneration });
+                }
             }
             // Page.stopLoading acknowledges that navigations and resource fetches stopped.
             // Publish that engine fact before the response can trail its terminal CDP event.
             if (command.kind === 'stop' && readBoundView(command) === boundView
                 && boundView.state.navigationGeneration === navigationGeneration) {
-                settleInitialDocument(boundView, 'runtime_unavailable');
+                settleDocument(boundView, 'runtime_unavailable');
                 boundView.state = { ...boundView.state, loadingState: 'ready' };
                 publishState(boundView);
             }
@@ -697,6 +758,7 @@ export function createBrowserSidecarCdpControlAdapter(
         } catch (error) {
             return cdpFailure(command, !issued || isBrowserSidecarCdpCommandNotDispatched(error) ? 'known' : 'unknown');
         } finally {
+            if (pending && boundView.pendingDocument === pending) settleDocument(boundView, 'runtime_unavailable');
             if (navigation) scope.signal?.removeEventListener('abort', interruptNavigation);
             // Even a failed navigation must retain admission until its cancellation settles.
             await stopLoading;
@@ -715,6 +777,13 @@ export function createBrowserSidecarCdpControlAdapter(
 
         try {
             scope.signal?.throwIfAborted();
+            if (input.transport.subscribeCdpEvents) {
+                // A history restore can stop loading before commit. Listen for a matching
+                // no-content document response, and let Chromium finish any renderer swap
+                // before the browser-side history lookup.
+                await input.transport.dispatchPageCommand({ ...scope, targetId: boundView.targetId,
+                    ...(boundView.sessionId ? { sessionId: boundView.sessionId } : {}), method: 'Network.enable' });
+            }
             const history = await input.transport.dispatchPageCommand({
                 ...(scope.deadlineMs !== undefined ? { deadlineMs: scope.deadlineMs } : {}),
                 targetId: boundView.targetId,
@@ -873,7 +942,7 @@ export function createBrowserSidecarCdpControlAdapter(
                 ...(page.sessionId ? { sessionId: page.sessionId } : {}),
                 ...(lifetime ? { captureScoped: true } : {}),
                 ...(currentUrl.success && !lifetime && !page.initialNavigationAborted && input.transport.subscribeCdpEvents
-                    ? { initialDocumentReaders: new Set<(result: InitialDocumentResult) => void>() } : {}),
+                    ? { pendingDocument: { kind: 'open', readers: new Set() } } : {}),
             };
             attachingTargets.set(page.targetId, openedView);
             try {
@@ -897,7 +966,7 @@ export function createBrowserSidecarCdpControlAdapter(
             if (previous) openedView.state = { ...openedView.state,
                 navigationGeneration: previous.state.navigationGeneration + 1 + openedView.state.navigationGeneration };
             previous?.detachLifetime?.();
-            if (previous) settleInitialDocument(previous, 'stale_navigation');
+            if (previous) settleDocument(previous, 'stale_navigation');
             boundViews.set(key, openedView);
             terminalViews.delete(key);
             targetToClose = previous?.targetId !== page.targetId ? previous?.targetId : undefined;
@@ -973,7 +1042,7 @@ export function createBrowserSidecarCdpControlAdapter(
             const view = boundViews.get(key);
             if (!view) return;
             view.detachLifetime?.();
-            settleInitialDocument(view, 'view_closed');
+            settleDocument(view, 'view_closed');
             boundViews.delete(key);
             emitLifecycle({ type: 'unbound', browserSessionId: view.browserSessionId, viewId: view.viewId, transferred: true });
             releaseCdpListener();

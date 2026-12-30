@@ -2,7 +2,8 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import { isBundledAgentId } from '@happier-dev/agents';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import type { ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
-import { BrowserAutomationActionRequestV1Schema, BrowserCheckPayloadV1Schema, type BrowserCheckExpectationV1 } from '@happier-dev/protocol/browser/automation/v1';
+import { BrowserAutomationActionKindV1Schema, BrowserAutomationActionRequestV1Schema, BrowserCheckPayloadV1Schema, hasPortableBrowserAutomationOperandsV1, type BrowserCheckExpectationV1 } from '@happier-dev/protocol/browser/automation/v1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { WorkflowReviewCaptureResultV1 } from '@happier-dev/protocol/workflows/workflowDiscussionCaptureV1';
 import type { WorkflowActionLeafV1, WorkflowDefinitionV1, WorkflowInputDefinition, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -207,7 +208,6 @@ const input = (name: string) => ({ kind: 'input', name } as const);
 const fallback = (declared: WorkflowInputDefinition, value: WorkflowInputDefinition['default']): WorkflowInputDefinition =>
   ({ ...declared, required: false, default: value });
 
-/** A step an Agent does in the test's own page, and the generation the next recorded step continues from. */
 function agentStep(item: ReviewTestStep, id: string, task: 'step' | 'secret' | 'check', agentId: AgentId | null, inputs: WorkflowStep['input']): WorkflowStep {
   const { title } = item.step;
   const expected = task === 'check' ? item.needsCheck?.expected.trim() : item.step.expected;
@@ -219,20 +219,34 @@ function agentStep(item: ReviewTestStep, id: string, task: 'step' | 'secret' | '
     ...(!secret && expected ? [`${task === 'check' ? 'This' : 'Then this'} must hold: ${expected}`] : []),
     'The inputs are the browser session ID and the view ID of that page. Work only in it, with the Browser Actions.',
     ...(secret ? ['The third input names a Saved Secret. Enter it with the confidential secret fill; never ask for, read or repeat its value.'] : []),
-    `Answer with the page’s navigation generation after ${secret ? 'the fill' : 'that'}. If ${secret ? 'the fill can’t be done' : 'it can’t be done, or what must hold doesn’t'}, give no such answer and say what you saw.`,
+    `Report completion only if ${secret ? 'the fill succeeds' : 'the step is done and any expectation holds'}. If it fails, say what you saw.`,
   ].join('\n');
   return { kind: 'step', id, name: title, document: { text, references: [], attachments: [] },
     execution: agentId && isBundledAgentId(agentId) ? { agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId] } }
       : { participant: input('agent') },
     input: inputs,
-    result: { kind: 'json', schema: { type: 'object', required: ['navigationGeneration'], additionalProperties: false,
-      properties: { navigationGeneration: { type: 'integer', minimum: 0 } } } } };
+    result: { kind: 'json', schema: { type: 'object', required: ['completed'], additionalProperties: false,
+      properties: { completed: { type: 'boolean', const: true } } } } };
+}
+
+/** An older capture tied each leaf to the last. A portable leaf can stand alone when its predecessor is left out. */
+function withoutLegacyCaptureGeneration(leaf: WorkflowActionLeafV1, action: ReviewTryItStepResultV1['actions'][number],
+  text: ReviewTestText | undefined): WorkflowActionLeafV1 {
+  const { navigationGeneration, payload, ...otherInputs } = leaf.input;
+  if (navigationGeneration?.kind !== 'result' || !payload || leaf.input.dialogResponse) return leaf;
+  const authoredKind = leaf.input.actionKind;
+  const kind = authoredKind?.kind === 'literal' ? BrowserAutomationActionKindV1Schema.safeParse(authoredKind.value).data : undefined;
+  const operands = payload.kind === 'literal' ? readRecord(payload.value)
+    : payload.kind === 'object' ? Object.fromEntries(Object.entries(payload.fields).map(([field, reference]) => [
+      field, reference.kind === 'literal' ? reference.value : field === 'expect' ? text?.proposed?.inputValue ?? recordedCheck(action) : undefined,
+    ])) : null;
+  if (!kind || !operands || !hasPortableBrowserAutomationOperandsV1({ actionKind: kind, payload: operands })) return leaf;
+  return { ...leaf, input: { ...otherInputs, payload } };
 }
 
 /**
  * The definition the person saves: the captured one with their decisions. A step given to an Agent is done by it whole,
- * a Saved Secret replaces only what was entered, at its place, and a step left out is gone whole. Every later Action
- * continues from the one before it.
+ * a Saved Secret replaces only what was entered, at its place, and a step left out is gone whole.
  */
 export function buildReviewTest(params: Readonly<{
   definition: WorkflowDefinitionV1;
@@ -268,7 +282,6 @@ export function buildReviewTest(params: Readonly<{
     return name;
   };
   let checks = 0;
-  let previous: WorkflowActionLeafV1['input'][string] | null = null;
   steps.forEach((item, index) => {
     const decision = decisions[item.key] ?? (item.open ? 'leave_out' : null);
     let entered = 0;
@@ -281,7 +294,6 @@ export function buildReviewTest(params: Readonly<{
       }
       stepOf.set(id, item.key);
       kept.push(agentStep(item, id, task, agentId, [...browser, ...(secret ? [input(secret)] : [])]));
-      previous = { kind: 'result', producer: { blockId: id, scope: { kind: 'current' } }, path: ['navigationGeneration'] };
     };
     if (decision === 'leave_out' || decision === 'agent') {
       for (const { leaf } of item.leaves) dropped.add(leaf.id);
@@ -299,9 +311,8 @@ export function buildReviewTest(params: Readonly<{
       }
       if (!leaf) return;
       stepOf.set(leaf.id, item.key);
-      kept.push(previous ? { ...leaf, input: { ...leaf.input, navigationGeneration: previous } } : leaf);
-      previous = { kind: 'result', producer: { blockId: leaf.id, scope: { kind: 'current' } }, path: ['navigationGenerationAfter'] };
       const text = item.texts.find(own => own.at === at);
+      kept.push(withoutLegacyCaptureGeneration(leaf, action, text));
       const written = text ? writtenText(text, address) : null;
       if (!text || written === null) return;
       const expected = text.does === 'expects' ? text.proposed?.inputValue ?? recordedCheck(action) : null;

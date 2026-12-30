@@ -84,6 +84,56 @@ describe('browser automation routes', () => {
         .toMatchObject({ errorCode: 'invalid_parameters' });
     } finally { parse.mockRestore(); service.dispose(); }
   });
+  it('uses the committed page for Workflow locators while preserving document-bound Action requests', async () => {
+    let generation = 0;
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport: {
+      ownsView: () => true,
+      getNavigationGeneration: () => generation,
+      dispatchControlCommand: async () => { throw new Error('unexpected navigation'); },
+      dispatchPageQuery: async () => ({ ok: true }),
+      dispatchInputCommand: async () => ({ ok: true }),
+    } }) });
+    const r = createBrowserAutomationRoutes({ service });
+    const workflow = { ...accountAutomationContext, actionCaller: { kind: 'workflowRun', runId: 'workflow',
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo' } } } as const;
+    const request = clickRequest({ requestedBy: 'system', requesterRef: { kind: 'workflow', id: 'workflow' } });
+    try {
+      const first = await r.dispatch('browser.automation.click', request, workflow);
+      expect(first).toMatchObject({ status: 'succeeded', navigationGenerationAfter: 0 });
+      generation = 1;
+      const next = { ...request, automationRequestId: 'next', navigationGeneration: 0 };
+      expect(await r.dispatch('browser.automation.click', next, workflow))
+        .toMatchObject({ status: 'succeeded', navigationGenerationBefore: 1 });
+      expect(await r.dispatch('browser.automation.snapshot', { ...next, actionKind: 'snapshot', payload: {} }, workflow))
+        .toMatchObject({ status: 'succeeded', navigationGenerationBefore: 1 });
+      expect(await r.dispatch('browser.automation.queryElements', { ...next, actionKind: 'queryElements',
+        payload: { locator: 'read-only=button:nth-child(2)' } }, workflow))
+        .toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+      expect(await r.dispatch('browser.automation.queryElements', { ...next, actionKind: 'queryElements',
+        navigationGeneration: undefined, payload: { reviewForm: 'press', key: 'Tab' } }, workflow))
+        .toMatchObject({ status: 'succeeded', navigationGenerationBefore: 1 });
+      expect(await r.dispatch('browser.automation.queryElements', { ...next, actionKind: 'queryElements',
+        payload: { locator: '#submit', form: true } }, workflow))
+        .toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+      expect(await r.dispatch('browser.automation.drag', { ...next, actionKind: 'drag',
+        payload: { from: { selector: '#submit', x: 1, y: 1 }, to: '#target' } }, workflow))
+        .toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+      expect(await r.dispatch('browser.automation.click', { ...next, navigationGeneration: undefined,
+        payload: { x: 1, y: 1 } }, workflow))
+        .toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+      expect(await r.dispatch('browser.automation.click', { ...next, payload: { locator: '#submit', x: 1, y: 1 } }, workflow))
+        .toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+      expect(await r.dispatch('browser.automation.click', { ...next, requestedBy: 'agent' }, workflow))
+        .toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+      expect(await r.dispatch('browser.automation.click', { ...next, requestedBy: 'user' }, presentUserContext))
+        .toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+      expect(await r.dispatch('browser.automation.click', { ...next, navigationGeneration: undefined }, accountAutomationContext))
+        .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      expect(await r.dispatch('browser.automation.click', next, accountAutomationContext))
+        .toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+    } finally { service.dispose(); }
+  });
+
   it('refuses confidential entry when the actual adapter cannot prove a focused field', async () => {
     const { routes: r, service } = routes();
     try {

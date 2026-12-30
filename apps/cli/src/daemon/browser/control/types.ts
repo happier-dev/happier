@@ -21,6 +21,8 @@ export type BrowserCommandScope = Readonly<{
   sessionBrowserPolicy?: AdmittedSessionBrowserPolicyV1;
   /** The Session that asked. An Agent on its own computer has no policy signed by the Home. */
   callerSessionId?: string;
+  /** Stamped only for direct Browser Actions of an admitted Workflow Run. */
+  workflowAction?: true;
   sessionHome?: Readonly<{ sessionId: string; serverId: string }>;
   requester?: Readonly<{
     actorAccountId?: string;

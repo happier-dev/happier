@@ -1,7 +1,6 @@
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1, readBrowserVoiceActionBindingV1 } from '../actions/actionIdsBrowser.js';
 import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '../actions/specs/browser.js';
-import { BrowserAutomationActionRequestV1Schema, BrowserCheckPayloadV1Schema, readBrowserPrintablePressKey, type BrowserAutomationActionRequestV1 } from '../browser/automation/v1.js';
-import { normalizeBrowserAutomationLocator } from '../browser/automation/locators.js';
+import { BrowserAutomationActionRequestV1Schema, BrowserCheckPayloadV1Schema, hasPortableBrowserAutomationOperandsV1, readBrowserPrintablePressKey, type BrowserAutomationActionRequestV1 } from '../browser/automation/v1.js';
 import { type JsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import type { ReviewTryItActionV1, ReviewTryItReportV1, ReviewTryItStepResultV1 } from '../reviews/reviewTryItV1.js';
 import type { WorkflowReviewCaptureRequestV1, WorkflowReviewCaptureResultV1 } from './workflowDiscussionCaptureV1.js';
@@ -13,10 +12,6 @@ export type ReviewCapturedRequest = { request: BrowserAutomationActionRequestV1;
 export type ReviewCapturedRequests = ReadonlyMap<ReviewTryItActionV1, ReviewCapturedRequest>;
 const literal = (value: JsonValue) => ({ kind: 'literal', value } as const);
 const input = (name: string) => ({ kind: 'input', name } as const);
-const result = (blockId: string, path: (string | number)[]) => ({
-  kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path,
-});
-const openedView = (...path: (string | number)[]) => result('open_app', ['open_page', ...path]);
 
 function stringInput(name: string, description: string): WorkflowInputDefinition {
   return { name, description, required: true, valueType: 'string' };
@@ -84,23 +79,18 @@ function replayBrowserStep(step: ReviewTryItStepResultV1, inputs: WorkflowInputD
       continue;
     }
     const recorded = recovered?.request ?? readStoredBrowserRequest(action);
-    if (!recorded || recorded.dialogResponse || 'reviewedClick' in recorded.payload
+    if (!recorded || !hasPortableBrowserAutomationOperandsV1(recorded)
       || (recorded.timeoutMs === undefined && recorded.actionKind !== 'check')) {
       unresolved.push({ ...evidence, reason: 'needs_agent' });
       continue;
     }
     const { actionKind, timeoutMs, payload } = recorded;
-    const coordinateOnly = ('x' in payload || 'y' in payload) && !normalizeBrowserAutomationLocator(payload);
-    const dragWithoutLocators = actionKind === 'drag' && (!normalizeBrowserAutomationLocator({ locator: payload.from })
-      || !normalizeBrowserAutomationLocator({ locator: payload.to }));
     const operands = StrictJsonValueSchema.safeParse(payload);
-    if (!operands.success || coordinateOnly || dragWithoutLocators || actionKind === 'answerDialog'
-      || actionKind === 'upload' || actionKind === 'download' || actionKind === 'getActionTimeline') {
+    if (!operands.success) {
       unresolved.push({ ...evidence, reason: 'needs_agent' });
       continue;
     }
     const id = `step_${actions.length + 1}`;
-    const previous = actions.at(-1);
     let payloadBinding: WorkflowActionLeafV1['input'][string] = literal(operands.data);
     if (recovered?.operand) {
       const name = `${id}_operand`;
@@ -127,8 +117,6 @@ function replayBrowserStep(step: ReviewTryItStepResultV1, inputs: WorkflowInputD
     }
     actions.push({ kind: 'action', id, name: step.title, actionId: action.actionId, input: {
       v: literal(1),
-      navigationGeneration: previous ? result(previous.id, ['navigationGenerationAfter'])
-        : openedView('events', 'last', 'navigationGeneration'),
       requestedBy: literal('system'),
       actionKind: literal(actionKind),
       payload: payloadBinding,

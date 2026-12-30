@@ -1,4 +1,5 @@
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { BrowserActiveTargetV1Schema } from '../events/activeTarget.js';
 import { SecretFillScopeV1Schema } from '../../computer/v1.js';
@@ -256,8 +257,11 @@ const BrowserAutomationActionRequestFieldsSchema = lazyZodSchema(() => z.strictO
   }));
 
 function checkBrowserAutomationActionRequest(
-  request: z.infer<typeof BrowserAutomationActionRequestFieldsSchema>, context: z.core.$RefinementCtx,
+  request: BrowserAutomationActionInputV1, context: z.core.$RefinementCtx,
 ): void {
+  if (request.navigationGeneration === undefined && (request.requestedBy !== 'system' || request.requesterRef.kind !== 'workflow')) {
+    context.addIssue({ code: 'custom', path: ['navigationGeneration'], message: 'A navigation generation is required outside Workflow replay.' });
+  }
   if (request.timeoutMs === undefined && request.requestedBy !== 'user' && request.actionKind !== 'check') {
     context.addIssue({ code: 'custom', path: ['timeoutMs'], message: 'Automation requires a caller deadline.' });
   }
@@ -311,11 +315,45 @@ function checkBrowserAutomationActionRequest(
 export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() =>
   BrowserAutomationActionRequestFieldsSchema.check(z.superRefine(checkBrowserAutomationActionRequest)));
 export type BrowserAutomationActionRequestV1 = z.infer<typeof BrowserAutomationActionRequestV1Schema>;
+export type BrowserAutomationActionInputV1 = Omit<z.infer<typeof BrowserAutomationActionRequestFieldsSchema>, 'navigationGeneration'> & {
+  navigationGeneration?: number;
+};
+
+/** Such operands can be resolved again in a new document without carrying an old element or position. */
+export function hasPortableBrowserAutomationOperandsV1(
+  { actionKind, payload, dialogResponse }: Pick<BrowserAutomationActionRequestV1, 'actionKind' | 'payload' | 'dialogResponse'>,
+): boolean {
+  if (dialogResponse || 'x' in payload || 'y' in payload || 'reviewedClick' in payload) return false;
+  const locator = normalizeBrowserAutomationLocator(payload);
+  if (locator?.strategy === 'read-only') return false;
+  switch (actionKind) {
+    case 'navigate': case 'reload': case 'goBack': case 'goForward':
+    case 'getStatus': case 'snapshot': case 'semanticSnapshot': case 'getInteractionState':
+    case 'type': case 'press': case 'scroll':
+      return true;
+    case 'queryElements': return payload.form !== true && (locator !== null || payload.reviewForm === 'press');
+    case 'check': return locator !== null || BrowserCheckPayloadV1Schema.safeParse(payload).data?.expect.kind === 'url';
+    case 'waitFor': case 'click': case 'tap': case 'hover': case 'focus': case 'select': case 'setValue':
+      return locator !== null;
+    case 'drag': {
+      if ('phase' in payload) return false;
+      const endpoints = [payload.from ?? payload.source ?? payload.locator, payload.to ?? payload.target ?? payload.destination];
+      return endpoints.every(endpoint => {
+        const operand = readRecord(endpoint);
+        const target = normalizeBrowserAutomationLocator({ locator: endpoint });
+        return !('x' in operand || 'y' in operand) && target !== null && target.strategy !== 'read-only';
+      });
+    }
+    default:
+      return false;
+  }
+}
 
 /** The same request for one kind. An intersection with a loose shape would let a misplaced field through unsaid. */
 export function createBrowserAutomationActionInputSchema<const TActionKind extends BrowserAutomationActionKindV1>(actionKind: TActionKind) {
   return lazyZodSchema(() => z.strictObject({
     ...BrowserAutomationActionRequestFieldsSchema.shape,
+    navigationGeneration: z.optional(NonNegativeIntSchema),
     actionKind: z.literal(actionKind),
     ...(actionKind === 'check' ? { payload: BrowserCheckPayloadV1Schema } : {}),
   }).check(z.superRefine(checkBrowserAutomationActionRequest)));

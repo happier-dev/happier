@@ -709,11 +709,37 @@ it('puts the Saved Secret where the secret was entered, and keeps what was done 
   const { checks, definition, stepOf } = buildReviewTest({ definition: draft.definition!, steps: readReviewTestSteps(draft, [entered]), decisions: { enter: 'secret' }, address: 'https://replay.test', agentId: null });
   const [, click, fill, check] = definition.blocks;
   expect([click, fill, check]).toMatchObject([{ actionId: 'browser.automation.click' }, { kind: 'step', input: expect.arrayContaining([{ kind: 'input', name: 'saved_secret' }]) },
-    { actionId: 'browser.automation.check', input: { navigationGeneration: { kind: 'result', producer: { blockId: fill!.id } } } }]);
+    { actionId: 'browser.automation.check' }]);
+  expect(click).not.toHaveProperty('input.navigationGeneration');
+  expect(check).not.toHaveProperty('input.navigationGeneration');
+  expect(fill).not.toHaveProperty('result.schema.properties.navigationGeneration');
   expect(definition.inputs).toContainEqual(expect.objectContaining({ default: { kind: 'url', match: 'equals', value: 'https://replay.test/invoices' } }));
   // Trying it can point at the step whatever part of it stops.
   expect(definition.blocks.slice(1).map(block => stepOf.get(block.id))).toEqual(['enter', 'enter', 'enter']);
   expect(checks).toBe(1);
+  expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
+});
+
+it('can omit a step from a draft captured before current-page replay', () => {
+  const reported = step('sign-in', 'sign-in', 'Open invoices', [act_('click', { locator: '#open' }),
+    act_('check', { locator: 'main', expect: { kind: 'visible' } })], { verification: 'checked' });
+  const steps = [
+    { ...reported, stepId: 'open', actions: reported.actions.slice(0, 1) },
+    { ...reported, stepId: 'ready', actions: reported.actions.slice(1) },
+  ];
+  const draft = captureWorkflowReviewV1({ kind: 'review', reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa',
+    scenarios: [{ scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 }] }, { ...REPORT, steps }).drafts[0]!;
+  const [setup, first, second] = draft.definition!.blocks;
+  if (!setup || first?.kind !== 'action' || second?.kind !== 'action') throw new Error('Expected captured actions');
+  const legacy: WorkflowDefinitionV1 = { ...draft.definition!, blocks: [setup, first, {
+    ...second, input: { ...second.input, navigationGeneration: {
+      kind: 'result', producer: { blockId: first.id, scope: { kind: 'current' } }, path: ['navigationGenerationAfter'],
+    } },
+  }] };
+  const { definition } = buildReviewTest({ definition: legacy, steps: readReviewTestSteps({ ...draft, definition: legacy }, steps),
+    decisions: { open: 'leave_out' }, address: '', agentId: null });
+  expect(definition.blocks.map(block => block.id)).toEqual([setup.id, second.id]);
+  expect(definition.blocks[1]).not.toHaveProperty('input.navigationGeneration');
   expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
 });
 

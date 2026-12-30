@@ -1312,6 +1312,10 @@ describe('control adapter automation transport bridge', () => {
     const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
     const { surface, calls } = fakeContextCapture(method => {
       if (method === 'Page.navigate') for (const listener of listeners) listener({ method: 'Page.javascriptDialogOpening', sessionId: HANDLE.sessionId, params: { type: 'alert', message: 'private' } });
+      if (method === 'Page.handleJavaScriptDialog') for (const listener of listeners) listener({
+        method: 'Page.frameNavigated', sessionId: HANDLE.sessionId,
+        params: { frame: { id: 'main-frame', loaderId: 'navigated-document', url: 'https://example.test' } },
+      });
       return {};
     });
     const boundary = { ...surface.transport, openPage: async () => HANDLE, dispatchBrowserCommand: async () => ({}), subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };

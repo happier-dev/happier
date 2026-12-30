@@ -5999,7 +5999,10 @@ it.each([
 
 it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as const)('owns the Browser for an ordinary %s Workflow start', async (kind) => {
   const { captureWorkflowReviewV1 } = await import('@happier-dev/protocol/workflows/workflowReviewCaptureV1');
-  const { BrowserAutomationActionRequestV1Schema } = await import('@happier-dev/protocol/browser/automation/v1');
+  const { createBrowserAutomationCdpAdapter } = await import('../browser/automation/adapters/cdp');
+  type Query = import('../browser/automation/adapters/cdp').BrowserAutomationCdpPageQueryInput;
+  const { createBrowserAutomationDaemonService } = await import('../browser/automation/service');
+  const { createBrowserAutomationRoutes } = await import('../browser/automation/routes');
   const { readBrowserSurfaceSessionAccountIdV1 } = await import('@happier-dev/protocol/browser/session/surfaceId');
   const { createBrowserStoragePartitionOwner } = await import('../browser/storage/partitions');
   const { createBrowserProfileStore, deriveSessionBrowserProfileId } = await import('../browser/profiles/store');
@@ -6046,7 +6049,12 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
   ] } : kind === 'helper' ? { ...draft, blocks: [
     { kind: 'workflow', id: 'sign_in', workflowRef: childId, input: { app_url: { kind: 'input', name: 'app_url' } } },
     { ...checkPage, input: { ...checkPage.input, navigationGeneration: { kind: 'literal', value: 1 } } },
-  ] } : kind === 'saved' ? { ...child, blocks: [...child.blocks, secondPage] }
+  ] } : kind === 'saved' ? { ...child, blocks: [child.blocks[0]!, setup, {
+    ...checkPage, input: { ...checkPage.input, navigationGeneration: {
+      kind: 'result', producer: { blockId: setup.id, scope: { kind: 'current' } },
+      path: [openPage.id, 'events', 'last', 'navigationGeneration'],
+    } },
+  }, secondPage] }
     : kind === 'late open' ? { ...draft, blocks: [{ ...setup, body: [{ ...openPage, timeoutMs: 200 }] }, checkPage] } : child;
   const storage = createWorkflowRunStorageTestkit({ runId, accountId: requester, machineId, origin: { kind: 'direct' } });
   const owner = createWorkflowRunActionOwner({
@@ -6080,7 +6088,7 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
   const closedAtPurge: boolean[] = [];
   let lateAnswer = false;
   const commands: BrowserCommand[] = [];
-  const checks: ReturnType<typeof BrowserAutomationActionRequestV1Schema.parse>[] = [];
+  const checks: Query[] = [];
   const broker = createBrowserDaemonControlBroker();
   broker.registerAdapter({
     adapterKind: 'chromiumSidecar', supportsOpenView: () => true, ownsView: ({ viewId }) => open.has(viewId),
@@ -6143,27 +6151,34 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
   await featureGate.refresh();
   const met = kind !== 'inline';
   const openFailed = kind === 'open failure' || kind === 'late open';
-  const browserRuntime = createBrowserDaemonRuntimeActionExecutor({ control, featureGate });
-  const runtimeActionExecute: typeof browserRuntime = async args => {
-    if (args.actionId !== 'browser.automation.check') return await browserRuntime(args);
-    const check = BrowserAutomationActionRequestV1Schema.parse(args.input);
-    expect(open.has(check.viewId)).toBe(true);
-    checks.push(check);
-    return { v: 1, automationRequestId: check.automationRequestId, status: 'succeeded', durationMs: 1,
-      adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
-      navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
-      check: { met, expected: 'visible', observed: met ? 'visible' : 'missing' } };
-  };
+  const automationService = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport: {
+    ownsView: ({ viewId }) => open.has(viewId),
+    // Open reported generation 1; an independent navigation committed before this step.
+    getNavigationGeneration: () => 2,
+    dispatchControlCommand: async () => { throw new Error('Unexpected Browser automation navigation'); },
+    dispatchPageQuery: async query => {
+      checks.push(query);
+      return { ok: true, data: { check: { met, expected: 'visible', observed: met ? 'visible' : 'missing' } } };
+    },
+  } }) });
+  const runtimeActionExecute = createBrowserDaemonRuntimeActionExecutor({ control, featureGate,
+    automation: createBrowserAutomationRoutes({ service: automationService }) });
   const action = {
     executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
     buildContext: async (execution: Parameters<typeof buildWorkflowActionContext>[0]) =>
       ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
     observeRun: async () => { throw new Error('Recorded Browser checks do not launch an Agent Run'); },
   };
+  const automationRequestIds: string[] = [];
   const result = await workflowDaemonProcess({ directory, storage, accountId: requester, sessionInput: sessionInputBoundary(), action })({
     runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness,
     acceptedEnvelope: storage.acceptedEnvelope()!,
-  });
+  }).then(result => {
+    for (const check of checks) {
+      automationRequestIds.push(...automationService.getTimeline(check).entries.map(entry => entry.automationRequestId));
+    }
+    return result;
+  }).finally(() => automationService.dispose());
   expect(result).toMatchObject(met && !openFailed ? { state: 'succeeded' } : { state: 'failed', reason: openFailed ? 'workflow_not_set_up' : 'workflow_tests_failed' });
   if (!met) expect(openRowProgress(storage, rowFor(storage, 'step_1')!).reason?.code).toBe('browser_check_not_met');
   const opens = commands.filter(command => command.kind === 'openView');
@@ -6187,12 +6202,12 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
   expect(openWhenRulesStopped).toEqual([]);
   expect(lateAnswer).toBe(kind === 'late open');
   const checkedOpens = openFailed ? [] : kind === 'suite' ? opens.slice(1) : opens.slice(0, 1);
-  expect(checks.map(check => [check.browserSessionId, check.viewId])).toEqual(checkedOpens
-    .map(command => [command.browserSessionId, command.viewId]));
+  expect(checks.map(check => [check.browserSessionId, check.viewId, check.navigationGeneration])).toEqual(checkedOpens
+    .map(command => [command.browserSessionId, command.viewId, 2]));
   if (!openFailed && kind !== 'helper') {
     expect(rulesSet.mock.calls.map(([id]) => id)).toEqual(checks.map(check => check.browserSessionId));
   }
-  const requests = [...commands.map(command => command.commandId), ...checks.map(check => check.automationRequestId)];
+  const requests = [...commands.map(command => command.commandId), ...automationRequestIds];
   expect(new Set(requests).size).toBe(requests.length);
 });
 

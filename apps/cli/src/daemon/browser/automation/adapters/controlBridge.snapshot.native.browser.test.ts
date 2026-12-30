@@ -679,8 +679,47 @@ it.skipIf(!executable)('reads the requested document on the first snapshot while
     const clickRequested = Promise.withResolvers<void>();
     const partSent = Promise.withResolvers<void>();
     const finishPart = Promise.withResolvers<void>();
+    let filterRequests = 0;
+    let rejectNavigation = false;
     const server = createServer(async (request, response) => {
         if (request.url === '/never') return;
+        if (request.url === '/no-content') { response.writeHead(204).end(); return; }
+        if (request.url === '/download') {
+            response.writeHead(200, { 'Content-Type': 'application/octet-stream',
+                'Content-Disposition': 'attachment; filename="fixture.bin"' }).end('download');
+            return;
+        }
+        if (request.url === '/unreachable') { response.destroy(); return; }
+        if (request.url === '/sometimes') {
+            if (rejectNavigation) { response.writeHead(204).end(); return; }
+            response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+            response.end('<!doctype html><p>Sometimes available</p>');
+            return;
+        }
+        if (request.url === '/evict-sometimes') {
+            response.writeHead(200, { 'Content-Type': 'text/html', 'Set-Cookie': 'bfcache-fixture=changed; HttpOnly' });
+            response.end('<!doctype html><p>Changed session</p>');
+            return;
+        }
+        if (request.url === '/route') {
+            response.writeHead(200, { 'Content-Type': 'text/html' });
+            response.end(`<!doctype html><button id="push">Go</button><main></main><script>
+                document.querySelector('#push').onclick = () => setTimeout(() => {
+                    history.pushState({}, '', '/later');
+                    document.querySelector('main').innerHTML = '<button id="next">Next</button>';
+                }, 200);
+            </script>`);
+            return;
+        }
+        if (request.url === '/filter') {
+            if (filterRequests++ > 0) await delay(50);
+            response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+            response.end(`<!doctype html>
+                <select id="filter"><option value="all">All</option><option value="paid">Paid</option></select>
+                <button id="save" onclick="document.querySelector('#result').textContent = document.querySelector('#filter').value">Save filter</button>
+                <p id="result">all</p>`);
+            return;
+        }
         if (request.url?.startsWith('/clicked')) { clicksReceived.push(request.url); response.end(); return; }
         if (request.url === '/click') {
             clickRequested.resolve();
@@ -775,6 +814,88 @@ it.skipIf(!executable)('reads the requested document on the first snapshot while
             expect(await partClick).toMatchObject({ status: 'succeeded' });
             await expect.poll(() => clicksReceived).toEqual(['/clicked/late-page', '/clicked/late-part']);
 
+            const filter = { ...view, viewId: 'filter' };
+            expect(await open('filter', filter.viewId)).toMatchObject({ status: 'dispatched' });
+            const act = (automationRequestId: string, action: Parameters<typeof service.execute>[0]['actionKind'],
+                generation: number, payload: Record<string, unknown> = {}) => service.execute({
+                v: 1, ...filter, automationRequestId, actionKind: action, payload, navigationGeneration: generation,
+                requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'fixture' }, timeoutMs: 5_000,
+            });
+            let generation = 0;
+            for (let iteration = 0; iteration < 20; iteration++) {
+                expect(await act(`filter-look-${iteration}`, 'snapshot', generation)).toMatchObject({ status: 'succeeded' });
+                expect(await act(`filter-select-${iteration}`, 'select', generation,
+                    { locator: '#filter', value: 'paid' })).toMatchObject({ status: 'succeeded' });
+                expect(await act(`filter-save-${iteration}`, 'click', generation,
+                    { selector: '#save' })).toMatchObject({ status: 'succeeded' });
+                expect((await act(`filter-check-saved-${iteration}`, 'snapshot', generation)).resultSummary?.visibleText).toContain('paid');
+                const reload = await act(`filter-reload-${iteration}`, 'reload', generation);
+                const after = await act(`filter-look-after-reload-${iteration}`, 'snapshot', reload.navigationGenerationAfter);
+                expect({ reloadStatus: reload.status, generation: reload.navigationGenerationAfter,
+                    lookStatus: after.status, lookError: after.errorCode, visibleText: after.resultSummary?.visibleText }).toEqual({
+                    reloadStatus: 'succeeded', generation: generation + 1,
+                    lookStatus: 'succeeded', lookError: undefined, visibleText: expect.stringMatching(/\ball$/),
+                });
+                generation = reload.navigationGenerationAfter;
+            }
+            expect(filterRequests).toBe(21);
+
+            const routed = { ...view, viewId: 'route' };
+            expect(await open('route', routed.viewId)).toMatchObject({ status: 'dispatched' });
+            const routes = createBrowserAutomationRoutes({ service });
+            const workflow = { authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId: 'fixture' } } as const;
+            const clickRoute = {
+                v: 1, ...routed, automationRequestId: 'route-click', actionKind: 'click', payload: { locator: '#push' },
+                navigationGeneration: 0, requestedBy: 'system', requesterRef: { kind: 'workflow', id: 'fixture' }, timeoutMs: 5_000,
+            };
+            const changed = Promise.withResolvers<void>();
+            const offRoute = contextCapture.subscribeBrowserEvents?.(event => {
+                if (event.kind === 'navigationStateChanged' && event.viewId === routed.viewId
+                    && event.navigationGeneration === 1) changed.resolve();
+            });
+            if (!offRoute) throw new Error('Missing Chromium navigation events');
+            try {
+                const first = BrowserAutomationActionResultV1Schema.parse(
+                    await routes.dispatch('browser.automation.click', clickRoute, workflow));
+                expect(first).toMatchObject({ status: 'succeeded', navigationGenerationAfter: 0 });
+                await changed.promise;
+                const next = {
+                    ...clickRoute, automationRequestId: 'route-next', payload: { locator: '#next' },
+                    navigationGeneration: first.navigationGenerationAfter,
+                };
+                expect(await routes.dispatch('browser.automation.click', next, workflow))
+                    .toMatchObject({ status: 'succeeded', navigationGenerationBefore: 1, navigationGenerationAfter: 1 });
+                expect(await service.execute({
+                    ...next, actionKind: 'click', requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'fixture' },
+                    automationRequestId: 'agent-old-route',
+                })).toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+            } finally { offRoute(); }
+
+            const navigate = (path: string) => adapter.dispatchCommand({ ...filter, kind: 'navigate', commandId: `nav-${path}`,
+                url: `http://127.0.0.1:${address.port}/${path}` }, { deadlineMs: Date.now() + 5_000 });
+            const history = (kind: 'goBack' | 'goForward') => adapter.dispatchCommand({ ...filter, kind, commandId: kind },
+                { deadlineMs: Date.now() + 5_000 });
+            expect(await navigate('immediate')).toMatchObject({ status: 'dispatched', events: [{ navigationGeneration: generation + 1 }] });
+            expect(await history('goBack')).toMatchObject({ status: 'dispatched', events: [{ navigationGeneration: generation + 2 }] });
+            expect((await act('back-document', 'snapshot', generation + 2)).resultSummary?.visibleText).toMatch(/\ball$/);
+            expect(await history('goForward')).toMatchObject({ status: 'dispatched', events: [{ navigationGeneration: generation + 3 }] });
+            expect((await act('forward-document', 'snapshot', generation + 3)).resultSummary?.visibleText).toBe('First document contents');
+
+            expect(await navigate('no-content')).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'adapter_unavailable' } });
+            expect(await navigate('download')).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'adapter_unavailable' } });
+            expect(await navigate('unreachable')).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'adapter_unavailable' } });
+
+            expect(await navigate('sometimes')).toMatchObject({ status: 'dispatched' });
+            rejectNavigation = true;
+            const rejectedReload = await adapter.dispatchCommand({ ...filter, kind: 'reload', commandId: 'reload-no-content' },
+                { deadlineMs: Date.now() + 5_000 });
+            expect(rejectedReload).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'adapter_unavailable' } });
+
+            // Chromium evicts the no-store document when the cookie changes, so going back hits the 204 endpoint.
+            expect(await navigate('evict-sometimes')).toMatchObject({ status: 'dispatched' });
+            const rejectedBack = await history('goBack');
+            expect(rejectedBack).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'adapter_unavailable' } });
+
             expect(await open('never', 'never')).toMatchObject({ status: 'dispatched' });
             expect(await click('never', '#save', 250)).toMatchObject({ status: 'failed', errorCode: 'runtime_unavailable' });
             expect(await snapshot('never', 250)).toMatchObject({ status: 'failed', errorCode: 'runtime_unavailable' });
@@ -793,4 +914,4 @@ it.skipIf(!executable)('reads the requested document on the first snapshot while
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
         await rm(profile, { recursive: true, force: true, maxRetries: 8 });
     }
-}, 40_000);
+}, 60_000);

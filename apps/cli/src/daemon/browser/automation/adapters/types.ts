@@ -1,28 +1,21 @@
 import type {
   BrowserAutomationActionKindV1,
-  BrowserAutomationActionRequestV1,
   BrowserAutomationActionStatusV1,
   BrowserAutomationErrorCodeV1,
   BrowserAutomationFidelityV1,
-  BrowserAutomationMutatingActionKindV1,
   BrowserSemanticAdapterKindV1,
   BrowserActiveTargetV1,
   BrowserInteractionResultV1,
 } from '@happier-dev/protocol';
-import type { BrowserAutomationSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
+import type { BrowserAutomationActionInputV1, BrowserAutomationSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { ConfidentialSecretFillTarget } from '../../../surfaces/confidentialSecretFill';
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 import type { BrowserCommandScope } from '../../control/types';
 
 export type BrowserConfidentialFillPreparation = ConfidentialSecretFillTarget | Extract<SecretFillSettlementV1, { status: 'refused' }>;
 
-/** CLI-local reads can follow the live view without a page generation binding. */
-export type BrowserAutomationExecutionRequest = BrowserAutomationActionRequestV1 | (
-  Omit<BrowserAutomationActionRequestV1, 'actionKind' | 'navigationGeneration'> & Readonly<{
-    actionKind: Exclude<BrowserAutomationActionKindV1, BrowserAutomationMutatingActionKindV1>;
-    navigationGeneration?: undefined;
-  }>
-);
+/** Workflow leaves arrive without a page pin; the service supplies it before execution. CLI-local reads may remain unbound. */
+export type BrowserAutomationExecutionRequest = BrowserAutomationActionInputV1;
 
 /**
  * The leaf result a browser automation adapter produces for a single action. The
