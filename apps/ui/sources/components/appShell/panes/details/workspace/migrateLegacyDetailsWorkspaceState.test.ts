@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildTriageEntryRouteSegmentV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import {
     applyCloseDetailsOverlay,
@@ -10,6 +11,7 @@ import {
     applySplitDetailsGroup,
     createEmptyPaneDetailsState,
 } from './detailsWorkspaceReducer';
+import { createPluginDetailsDestinationTab } from './pluginDetailsDestinationResource';
 import {
     migrateLegacyDetailsWorkspaceState,
     serializeDetailsWorkspaceState,
@@ -28,6 +30,44 @@ function createFileTab(path: string) {
 }
 
 describe('migrateLegacyDetailsWorkspaceState', () => {
+    it('does not reopen the Details pane for an unsaved Discussion Task draft', () => {
+        const draft = createPluginDetailsDestinationTab({
+            destination: { pluginId: 'happier.triage', localId: 'discussion-task-details' },
+            instanceKey: '248b494b-f651-4c62-9fb5-2177296990d4',
+            title: 'Triage',
+        });
+        const open = applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab: draft, openAs: 'pinned' });
+        expect(open.isOpen).toBe(true);
+        const restored = migrateLegacyDetailsWorkspaceState(JSON.parse(JSON.stringify(serializeDetailsWorkspaceState(open))));
+        expect(restored).toMatchObject({ isOpen: false, root: null });
+        expect(Object.keys(restored.tabsByKey)).toEqual([]);
+    });
+
+    it('drops old draft and saved placeholders and keeps addressable Task and Session resource tabs', () => {
+        const taskAddress = buildTriageEntryRouteSegmentV1({
+            source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-saved'),
+        });
+        const draftId = '248b494b-f651-4c62-9fb5-2177296990d4';
+        const destination = (localId: string, instanceKey: string) => createPluginDetailsDestinationTab({
+            destination: { pluginId: 'happier.triage', localId },
+            instanceKey,
+            title: 'Triage',
+        });
+        const task = destination('discussion-task-details', taskAddress);
+        const staleSaved = destination('discussion-task-details', `${draftId}:saved`);
+        const sessionDraft = destination('resource-details', draftId);
+        const pullRequest = destination('resource-details', 'https://github.com/acme/repo/pull/42');
+        const open = [task, pullRequest, staleSaved, sessionDraft].reduce(
+            (details, tab) => applyOpenDetailsTab(details, { tab, openAs: 'pinned' }),
+            createEmptyPaneDetailsState(),
+        );
+        const restored = migrateLegacyDetailsWorkspaceState(JSON.parse(JSON.stringify(serializeDetailsWorkspaceState(open))));
+        expect(restored.isOpen).toBe(true);
+        expect(Object.keys(restored.tabsByKey).sort()).toEqual([task.key, pullRequest.key].sort());
+        expect(restored.groupsById['group:1']).toMatchObject({ tabKeys: [task.key, pullRequest.key], activeTabKey: pullRequest.key });
+        expect(restored.tabsByKey[task.key]?.resource).toEqual(task.resource);
+    });
+
     it('restores a viewer source without serializing its live host binding', () => {
         const source = createFileTab('demo.cast');
         const selected = { key: 'plugin-viewer', kind: 'pluginDetailsDestination', title: 'Recording',

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readTriageDetailsTabAddressV1 } from '@happier-dev/triage-protocol/v1';
 import { useDetailsTabPresentationField } from '../workspace/detailsTabLifetime';
 import { DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD } from '../workspace/detailsWorkspaceTypes';
 import { I18nManager, Platform, ScrollView, View } from 'react-native';
@@ -848,8 +849,7 @@ export function bindPluginDetailsDestinationOpenSurface(input: Readonly<{
     binding?: BoundPluginSurfaceBinding;
     openSurface?: PluginSurfaceOpenHandler;
     /**
-     * A tab opened with a one-shot launch is that launch's mount: settling it hands the tab back to this Details
-     * owner, which closes it exactly as its own close control does (the pane returns to what it showed before).
+     * Settling hands the current tab back to this Details owner, which closes it exactly as its own close control does.
      */
     closeOwnTab?: () => void;
 }>): BoundPluginSurfaceBinding | undefined {
@@ -1374,16 +1374,17 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
         tabKey,
     });
     const launch = staged ?? (deliveredIsCurrent ? currentDelivered : null);
-    // A tab opened with a one-shot launch may settle back to this owner; one stable binding per launch, so the
-    // mount's handlers (and its single settlement) survive re-renders.
+    // A staged launch or a directly addressed Task can hand its tab back to the Details owner.
     const closeTab = props.details.callbacks.closeTab;
     const launchBinding = launch?.binding;
     const launched = launch?.input !== undefined || launchBinding?.openableWorkspaceFile !== undefined;
+    const restoredTask = React.useMemo(() =>
+        readTriageDetailsTabAddressV1(resource.destination, resource.instanceKey)?.kind === 'task', [resource]);
     const surfaceBinding = React.useMemo(() => bindPluginDetailsDestinationOpenSurface({
         binding: launchBinding,
         openSurface,
-        ...(launched && closeTab ? { closeOwnTab: () => closeTab(tabKey) } : {}),
-    }), [closeTab, launchBinding, launched, openSurface, tabKey]);
+        ...((launched || restoredTask) && closeTab ? { closeOwnTab: () => closeTab(tabKey) } : {}),
+    }), [closeTab, launchBinding, launched, openSurface, restoredTask, tabKey]);
     const deviceType = useDeviceType();
     // Resolve current authority and the exact private handoff before granting
     // the File host's phone placement. A durable tab/input is not that custody.

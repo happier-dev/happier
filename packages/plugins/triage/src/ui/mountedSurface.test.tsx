@@ -16,6 +16,7 @@ import { defineUiSurface, formatHappierAsOfTime, type PluginUiEphemeralSharedSco
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import type { PluginUiContextEnrichmentV1, PluginUiUpdateEntityDragDropRequestV1, RenderSurface, SelectActionInputResult } from '@happier-dev/plugin-sdk/ui';
 import {
+    buildTriageEntryRouteSegmentV1,
     REVIEW_TRIAGE_SOURCE_V1,
     reviewTriageLocalRefV1,
     TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
@@ -983,6 +984,48 @@ describe('the mounted PRs & Issues surface', () => {
         expect(harness.scanCalls.count).toBe(0);
     });
 
+    it('reopens the saved Task beside its Discussion with only the retained address', async () => {
+        const scope = { serverId: 'home-a', accountId: 'account-a' };
+        const task: TaskList['todos'][number] = {
+            id: 'task-saved', ownerAccountId: scope.accountId, createdBy: scope.accountId, title: 'Check the sales figures',
+            state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, version: 1,
+        };
+        const harness = createHarness({ noExternalSources: true, details: true, readInternalTasks: async () => ({
+            status: 'ok', scope, todos: [task], undoneOrder: [task.id], completedOrder: [],
+        }) });
+        harness.state.readExactEntryTitle = async id => id === task.id ? task.title : 'Another Task';
+        const destination = { pluginId: PLUGIN_MANIFEST.id, localId: 'discussion-task-details' };
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.id) };
+        let instanceKey: string | undefined;
+        let launchInput: Parameters<typeof createPluginUiTestkit>[0]['launchInput'];
+        expect(await openTriageEntryDetails({
+            hostApi: {
+                openSurface: async (_destination, input, options) => {
+                    instanceKey = options?.instanceKey;
+                    launchInput = input;
+                },
+                openResource: async () => {},
+            },
+            entryRef,
+            sourceInstance: { source: INTERNAL_TASK_SOURCE_V1,
+                sourceInstanceId: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId },
+            detailsTab: { destination, instanceKey: '248b494b-f651-4c62-9fb5-2177296990d4:saved' },
+        })).toEqual({ kind: 'opened' });
+        const context = {
+            ...sourceContextFixture(harness),
+            mount: { kind: 'destination' as const, destination, container: 'detailsTab' as const,
+                ...(instanceKey === undefined ? {} : { instanceKey }) },
+        };
+        const original = await mountSurface(renderShellSurface, harness, 'live-task-details', context, { launchInput });
+        await expect(original.getByRole('heading', { name: task.title })).resolves.toBeDefined();
+        await mounted.splice(mounted.indexOf(original), 1)[0]?.dispose();
+
+        const restored = await mountSurface(renderShellSurface, harness, 'reloaded-task-details', context);
+        await expect(restored.getByRole('heading', { name: task.title })).resolves.toBeDefined();
+        expect(harness.settledLocations).toEqual([]);
+        expect(harness.scanCalls.count).toBe(0);
+    });
+
     it('returns from an addressed resource to PRs & Issues through the mounted close command', async () => {
         const harness = createHarness({ details: true });
         const resource = { kind: 'pullRequest' as const, url: 'https://github.com/example/repository/pull/1' };
@@ -1860,9 +1903,9 @@ describe('the mounted PRs & Issues surface', () => {
         }
         expect(starts).toEqual([]);
         const [draftOpen, savedOpen] = harness.surfaceOpens;
-        expect(savedOpen).toMatchObject({ view: draftOpen?.view, instanceKey: `${draftOpen?.instanceKey}:saved`,
+        expect(savedOpen).toMatchObject({ view: draftOpen?.view, instanceKey: buildTriageEntryRouteSegmentV1(entryRef),
             input: { entryRef } });
-        if (savedOpen === undefined) throw new Error('Saved Task did not open');
+        if (savedOpen?.instanceKey === undefined) throw new Error('Saved Task did not open');
         if (refused) await expect(shell.getByText('This page could not be updated')).resolves.toBeDefined();
         await act(async () => { await shell.dispose(); });
 
@@ -1874,7 +1917,9 @@ describe('the mounted PRs & Issues surface', () => {
             assertStart();
         }
         await act(async () => { await saved.dispose(); });
-        const reopened = await mountDetailsTab('saved-task-reopened', savedOpen);
+        const reopened = await mountDetailsTab('saved-task-reopened', {
+            view: savedOpen.view, instanceKey: savedOpen.instanceKey,
+        });
         await expect(reopened.getByRole('heading', { name: title })).resolves.toBeDefined();
         if (refused) expect(starts).toEqual([]);
         else assertStart();

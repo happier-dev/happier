@@ -2,13 +2,17 @@ import * as React from 'react';
 import type { RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 
-import { parseTriageEntryDetailLaunchInput } from '../composer/entryDetailLaunchInput.js';
+import { buildTriageEntryDetailLaunchInput, parseTriageEntryDetailLaunchInput } from '../composer/entryDetailLaunchInput.js';
 import { TriageListShell } from './shell/root.js';
 import { buildTriageResourceSubPathV1, readTriageResourceSubPathV1 } from './navigation/location.js';
 import { PluginUiResourceIntentV1Schema } from '@happier-dev/plugin-sdk/protocol';
-import { TriageActionEditorLaunchInputV1Schema } from '@happier-dev/triage-protocol/v1';
+import {
+  INTERNAL_TASK_SOURCE_INSTANCE_ID_V1,
+  readTriageDetailsTabAddressV1,
+  readTriageResourceIntent,
+  TriageActionEditorLaunchInputV1Schema,
+} from '@happier-dev/triage-protocol/v1';
 import { TriageEntryDetail, TriageResourceSurface } from './resourceSurface.js';
-import { readTriageResourceIntent, TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1, TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1 } from './contributions.js';
 import { useTriageTaskDraftLaunch } from './taskDraftLaunch.js';
 import { openTriageEntryDetails, TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
 import { TriageTaskDraftLaunchV1Schema } from '../actions/tasksProtocol.js';
@@ -43,15 +47,18 @@ import { readReviewDetailInput, ReviewDetail } from '../reviews/detail.js';
  * different page.
  */
 function TriageListSurface(context: RenderContext): React.ReactElement {
+  const mount = context.surface.mount;
+  const detailsAddress = React.useMemo(() => mount.kind === 'destination' && mount.container === 'detailsTab'
+    ? readTriageDetailsTabAddressV1(mount.destination, mount.instanceKey) : null, [mount]);
   const resource = React.useMemo(() => {
     const input = context.launchInput;
     const parsed = PluginUiResourceIntentV1Schema.safeParse(typeof input === 'object' && input !== null && 'resource' in input ? input.resource : undefined);
     if (parsed.success) return parsed.data;
     const restored = readTriageResourceSubPathV1(context.subPath);
     if (restored !== null) return restored;
-    const mount = context.surface.mount;
+    if (detailsAddress !== null) return detailsAddress.kind === 'resource' ? detailsAddress.resource : null;
     return mount.kind === 'destination' && mount.instanceKey !== undefined ? readTriageResourceIntent(mount.instanceKey) ?? null : null;
-  }, [context.launchInput, context.subPath, context.surface.mount]);
+  }, [context.launchInput, context.subPath, detailsAddress, mount]);
   React.useEffect(() => {
     if (resource === null || context.surface.mount.kind !== 'destination' || context.surface.mount.container !== 'appPage') return;
     const subPath = buildTriageResourceSubPathV1(resource);
@@ -68,8 +75,14 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
    */
   const launch = React.useMemo(() => {
     const parsed = parseTriageEntryDetailLaunchInput(context.launchInput);
-    return parsed.status === 'valid' ? parsed.input : undefined;
-  }, [context.launchInput]);
+    if (parsed.status === 'valid') return parsed.input;
+    if (detailsAddress?.kind !== 'task') return undefined;
+    const { entryRef } = detailsAddress;
+    return buildTriageEntryDetailLaunchInput({
+      entryRef,
+      sourceInstance: { source: entryRef.source, sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 },
+    });
+  }, [context.launchInput, detailsAddress]);
 
   /** Held by the launch value's identity, like the entry launch: each Edit action… is one delivered open. */
   const actionEditor = React.useMemo(() => {
@@ -99,7 +112,6 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
     if (draftEnded) return <></>;
     if (draft.status === 'unavailable') return draft.notice;
     if (draft.status === 'ready') {
-      const mount = context.surface.mount;
       const detailsTab = draft.shellProps.createDraft.originDiscussion && mount.kind === 'destination'
         && mount.container === 'detailsTab' && mount.instanceKey
         ? { destination: mount.destination, instanceKey: `${mount.instanceKey}:saved` }
@@ -115,11 +127,9 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
     return <></>;
   }
 
-  const mount = context.surface.mount;
-  if (launch && mount.kind === 'destination' && mount.container === 'detailsTab'
-    && (mount.destination.localId === TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1
-      || mount.destination.localId === TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1)) {
-    return <TriageEntryDetail key={JSON.stringify([launch.entryRef, launch.sourceInstance])} launch={launch} />;
+  if (detailsAddress !== null) {
+    // The host can deliver a staged launch after the first render.
+    return launch ? <TriageEntryDetail key={JSON.stringify([launch.entryRef, launch.sourceInstance])} launch={launch} /> : <></>;
   }
 
   // Forward the host location and one-shot staged-open provenance alongside

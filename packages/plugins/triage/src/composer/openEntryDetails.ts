@@ -1,8 +1,8 @@
 import type { ProtocolComposerRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { isHostCancellation } from '../hostCancellation.js';
-import { readTriageResourceIntent } from '../ui/contributions.js';
-import { TRIAGE_APP_PAGE_DESTINATION_V1, TRIAGE_APP_PAGE_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+import { buildTriageEntryRouteSegmentV1, INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, isInternalTaskReferenceV1,
+    readTriageResourceIntent, TRIAGE_APP_PAGE_DESTINATION_V1, TRIAGE_APP_PAGE_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
     TRIAGE_TASKS_PAGE_DESTINATION_V1, TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageEntryRefV1, TriageSourceInstanceRefV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -109,11 +109,15 @@ export async function openTriageEntryDetails(
             await request.hostApi.openResource(resource, request.signal === undefined ? undefined : { signal: request.signal });
             return { kind: 'opened' };
         }
+        const taskAddress = request.detailsTab && isInternalTaskReferenceV1(parsed.input.entryRef)
+            && parsed.input.sourceInstance.sourceInstanceId === INTERNAL_TASK_SOURCE_INSTANCE_ID_V1
+            ? buildTriageEntryRouteSegmentV1(parsed.input.entryRef)
+            : undefined;
         await request.hostApi.openSurface(
             request.detailsTab?.destination ?? TRIAGE_ENTRY_DETAIL_DESTINATION_V1,
             parsed.input,
             {
-                ...(request.detailsTab ? { instanceKey: request.detailsTab.instanceKey } : { subPath: '' }),
+                ...(request.detailsTab ? { instanceKey: taskAddress ?? request.detailsTab.instanceKey } : { subPath: '' }),
                 ...(request.signal === undefined ? {} : { signal: request.signal }),
             },
         );
