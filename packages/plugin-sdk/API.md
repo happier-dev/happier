@@ -3363,6 +3363,7 @@
 | `./protocol` | `TRIAGE_SINGLE_LINE_STRING_PATTERN_V1` | value | any |
 | `./protocol` | `TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1` | value | any |
 | `./protocol` | `TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1` | value | any |
+| `./protocol` | `TodoAcceptanceActorV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoAssigneeV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoClaimAttemptBindingV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoClaimMutationV1ProtocolSchema` | value | any |
@@ -3454,6 +3455,7 @@
 | `./protocol` | `readOwnedNoticeArtifactV1` | value | any |
 | `./protocol` | `readPaddedBase64DecodedLength` | value | any |
 | `./protocol` | `readSessionStartCheckoutChoiceV1` | value | any |
+| `./protocol` | `readTodoReturnAcceptanceV1` | value | any |
 | `./protocol` | `resolveAccountDisplayLabelV1` | value | any |
 | `./protocol` | `resolveLaunchProfilePlacementDirectoryIntentV1` | value | any |
 | `./protocol` | `revisionFromWorkspaceStat` | value | any |

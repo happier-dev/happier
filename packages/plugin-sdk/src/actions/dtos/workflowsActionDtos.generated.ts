@@ -2822,6 +2822,7 @@ export type WorkflowsActionResultById = {
             triggerId: string;
             definition: WorkflowsActionDefinition7;
         };
+        brokerPermissionWithdrawal?: 'not_withdrawn' | undefined;
     };
     readonly "workflow.trigger.update": {
         set: {
@@ -2980,12 +2981,14 @@ export type WorkflowsActionResultById = {
             triggerId: string;
             definition: WorkflowsActionDefinition7;
         };
+        brokerPermissionWithdrawal?: 'not_withdrawn' | undefined;
     };
     readonly "workflow.trigger.remove": {
         automationId: string;
         deleted: true;
         removedRevision?: number | undefined;
         postWriteFailure?: ActionDtoShape_6f724bad23609afc;
+        brokerPermissionWithdrawal?: 'not_withdrawn' | undefined;
     } | {
         set: {
             automationId: string;
@@ -3143,6 +3146,7 @@ export type WorkflowsActionResultById = {
             triggerId: string;
             definition: WorkflowsActionDefinition7;
         };
+        brokerPermissionWithdrawal?: 'not_withdrawn' | undefined;
     };
     readonly "workflow.trigger.run_now": ActionDtoShape_72f4ae2ab00fe599;
 };
