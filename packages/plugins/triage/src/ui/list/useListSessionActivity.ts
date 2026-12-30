@@ -124,7 +124,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   /** Per-source pass numbers (`TriageListWindowSnapshotV1.sourcePasses`); when present, each entry keys on its own source's pass. */
   sourceAcquisitions?: Readonly<Partial<Record<string, unknown>>>;
   active: boolean;
-  /** Pause new list-level session-link reads while a detail view is open, retaining already-loaded links. */
+  /** Pause requested link reads while detail is open. Admitted projection links still apply. */
   pauseLinkReads?: boolean;
   /** The list says what each Session is about (the Agents lens). */
   withSessionTitle?: boolean;
@@ -220,7 +220,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   const [demand, setDemand] = useState(0);
 
   useEffect(() => {
-    if (!input.active || input.pauseLinkReads === true) return;
+    if (!input.active) return;
     if (keys.length === 0) {
       setRead((previous) => (previous.owner === owner && previous.status === 'ready' && previous.links.size === 0
         ? previous
@@ -244,12 +244,14 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     }
     const cancellation = new AbortController();
     const entries = new Map(entryRefsRef.current.map((entryRef) => [triageEntryRowKey(entryRef), entryRef]));
-    // Links already read stay the answer while they are re-read (last known good); only a read that has not
-    // answered yet, or one that failed, says it is reading.
-    setRead((previous) => previous.owner !== owner ? { owner, links: new Map(), status: 'reading', linkedReadFailed: false }
-      : (previous.status === 'ready' || previous.status === 'reading'
-      ? previous
-      : { ...previous, status: 'reading' }));
+    if (input.pauseLinkReads !== true) {
+      // Links already read stay the answer while they are re-read (last known good); only a read that has not
+      // answered yet, or one that failed, says it is reading.
+      setRead((previous) => previous.owner !== owner ? { owner, links: new Map(), status: 'reading', linkedReadFailed: false }
+        : (previous.status === 'ready' || previous.status === 'reading'
+          ? previous
+          : { ...previous, status: 'reading' }));
+    }
     void (async () => {
       const links = new Map<string, string[]>();
       // Null means the batch itself could not be read. A parsed batch instead
@@ -257,7 +259,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
       let failedEntries: ReadonlySet<string> | null = null;
       let performedRead = false;
       try {
-        if (demand === 0 && shared?.inFlight?.readKey === readKey) {
+        if (input.pauseLinkReads !== true && demand === 0 && shared?.inFlight?.readKey === readKey) {
           const joined = await shared.inFlight.promise;
           throwIfAborted(cancellation.signal);
           completedReadRef.current = { owner, readKey, demand, links: joined };
@@ -279,6 +281,8 @@ export function useTriageListSessionActivityV1(input: Readonly<{
                 failure: currentTaskProjection.failure ?? INTERNAL_TASK_DATA_UNAVAILABLE_V1 } }] } });
           } else selected.push({ entryRef, ...(sourceInstanceId === undefined ? {} : { sourceInstanceId }) });
         }
+        const deferred = input.pauseLinkReads === true && selected.length > 0;
+        if (deferred && projected.length === 0) return;
         const runRead = async (): Promise<LinksByEntry> => {
           const entryState = shared ?? localEntryStateRef.current!;
           const currentSourceAcquisitions = sourceAcquisitionsRef.current;
@@ -300,7 +304,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
           const missing: Array<Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId?: string }>> = [];
           const missingAcquisitionByScopeKey = new Map<string, string>();
           const canReusePerEntry = demand === 0;
-          for (const selection of selected) {
+          for (const selection of deferred ? [] : selected) {
             const key = triageEntryRowKey(selection.entryRef);
             const scopeKey = entryScopeKey(selection.entryRef, selection.sourceInstanceId);
             const entryAcqKey = entryAcquisitionKeyFor(selection.sourceInstanceId, currentSourceAcquisitions, input.acquisition);
@@ -414,7 +418,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
           return links;
         };
         const promise = runRead();
-        if (shared !== null) shared.inFlight = { readKey, promise };
+        if (!deferred && shared !== null) shared.inFlight = { readKey, promise };
         let resolved: LinksByEntry;
         try {
           resolved = await promise;
@@ -422,6 +426,13 @@ export function useTriageListSessionActivityV1(input: Readonly<{
           if (shared?.inFlight?.promise === promise) shared.inFlight = null;
         }
         throwIfAborted(cancellation.signal);
+        if (deferred) {
+          // Apply the projected answers without marking the deferred requests complete.
+          setRead(previous => previous.owner === owner
+            ? projectLinkRead(previous, owner, new Map([...previous.links, ...resolved]), previous.status, previous.linkedReadFailed)
+            : projectLinkRead(previous, owner, resolved, 'reading'));
+          return;
+        }
         completedReadRef.current = { owner, readKey, demand, links: resolved };
         if (shared !== null) shared.completed = { readKey, links: resolved };
         setRead(previous => projectLinkRead(previous, owner, resolved, 'ready'));
