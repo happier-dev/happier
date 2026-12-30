@@ -37,7 +37,10 @@ import { readRuntimeAuthRecoveryTranscriptLine } from '../connectedServices/runt
 import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '../connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import type { ConnectedServiceRuntimeFailureClassification } from '../connectedServices/runtimeAuth/types';
-import { hasConnectedServiceInputReportSource } from '../connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import {
+  classifySelectedConnectedServiceRuntimeFailure,
+  hasConnectedServiceInputReportSource,
+} from '../connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, type WorkflowStepExecutionResult } from './coordinator';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
@@ -1112,6 +1115,7 @@ describe('a guest Workflow step on a restricted computer', () => {
       const renewsSignIn = phase === 'renewed sign-in';
       const replyBeforeReport = phase === 'reply before report';
       const usesQuotaProbe = phase === 'quota probe' || renewsSignIn || replyBeforeReport;
+      const providerLimitId = 'account-limit';
       const quotaAccount = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: classification.profileId };
       const originalToken = 'fixture-original-token';
       const renewedToken = 'fixture-renewed-token';
@@ -1185,32 +1189,30 @@ describe('a guest Workflow step on a restricted computer', () => {
         ...runnerIdentity,
       });
       const originalId = deriveWorkflowSessionInputLocalIdV2(workflow);
-      const enqueueOriginalInput = async () => {
-        const homeSocket = Object.assign(createAuthenticatedFakeSocket({ data: {
-          clientType: 'machine-scoped', machineId, [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId,
-          authAuthority: 'account_automation',
-        } }), { handshake: { auth: { token } } });
-        registerSessionPendingEnqueueHandler(owner.id, homeSocket as unknown as Socket, 1, {
-          restrictedInstallationOnly: true,
-        });
-        const clientSocket = createFakeSocket({
-          timeout: () => ({ emitWithAck: (event: string, payload: unknown) =>
-            new Promise(resolve => { void getSocketHandler(homeSocket, event)(payload, resolve); }) }),
-        });
-        const machineEnqueues: Pick<Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0], 'request' | 'options'>[] = [];
-        const machineAdmissionTransport = (request: Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['request'],
-          options?: Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['options']) => {
-          machineEnqueues.push({ request, options });
-          return enqueueSessionPendingByMachineOnSocket({
-            socket: clientSocket as unknown as NonNullable<Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['socket']>,
-            machineId, readInstallation: () => installation, request, options,
-          });
-        };
-        return await enqueueWorkflowSessionInput({
-          credentials, sessionId, workflow, targetMachineId: machineId, text: stopLaterInput ? 'Do the second job' : 'Do the first job',
-          machineAdmissionTransport,
+      const homeSocket = Object.assign(createAuthenticatedFakeSocket({ data: {
+        clientType: 'machine-scoped', machineId, [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId,
+        authAuthority: 'account_automation',
+      } }), { handshake: { auth: { token } } });
+      registerSessionPendingEnqueueHandler(owner.id, homeSocket as unknown as Socket, 1, {
+        restrictedInstallationOnly: true,
+      });
+      const clientSocket = createFakeSocket({
+        timeout: () => ({ emitWithAck: (event: string, payload: unknown) =>
+          new Promise(resolve => { void getSocketHandler(homeSocket, event)(payload, resolve); }) }),
+      });
+      const machineEnqueues: Pick<Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0], 'request' | 'options'>[] = [];
+      const machineAdmissionTransport = (request: Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['request'],
+        options?: Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['options']) => {
+        machineEnqueues.push({ request, options });
+        return enqueueSessionPendingByMachineOnSocket({
+          socket: clientSocket as unknown as NonNullable<Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['socket']>,
+          machineId, readInstallation: () => installation, request, options,
         });
       };
+      const enqueueOriginalInput = () => enqueueWorkflowSessionInput({
+        credentials, sessionId, workflow, targetMachineId: machineId, text: stopLaterInput ? 'Do the second job' : 'Do the first job',
+        machineAdmissionTransport,
+      });
       if (runner && runnerExited) {
         const pid = runner.pid!;
         const tracked: TrackedSession = { trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon',
@@ -1383,6 +1385,7 @@ describe('a guest Workflow step on a restricted computer', () => {
       const makeIssue = (turnId?: string) => SessionRuntimeIssueV1Schema.parse({
         ...quota, agentTurnId: turnId, occurredAt: recoveryNow,
         usageLimit: { ...quota.usageLimit, limitCategory: 'usage_limit', recoverability: 'wait', resetAtMs: usesQuotaProbe ? null : recoveryNow + 30_000,
+          ...(usesQuotaProbe ? { providerLimitId } : {}),
           connectedService: { serviceId: singleAccount.serviceId, profileId: singleAccount.profileId, groupId: null },
         },
       });
@@ -1448,7 +1451,7 @@ describe('a guest Workflow step on a restricted computer', () => {
           materialize: async () => ({ kind: 'environment' as const, env: {} }),
           quota: async (context: Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0]) => {
             quotaReads.push({ account: context.account, token: await context.credentials.get('token') });
-            return { observedAtMs: recoveryNow, limits: [{ id: 'account-limit', used: quotaReads.length === 1 ? 10 : 1, limit: 10 }] };
+            return { observedAtMs: recoveryNow, limits: [{ id: providerLimitId, used: quotaReads.length === 1 ? 10 : 1, limit: 10 }] };
           },
         };
         const occurrenceId = createPluginRuntimeOccurrenceId(quotaAccount.service.pluginId);
@@ -1509,10 +1512,14 @@ describe('a guest Workflow step on a restricted computer', () => {
       let scheduler: ReturnType<typeof createRuntimeAuthRecoverySchedulerForDaemon> = openScheduler();
       onTestFinished(() => scheduler.dispose());
       const beginWait = async (inputLocalId: string, failure: typeof issue) => {
-        const resetsAtMs = failure.usageLimit?.resetAtMs ?? null;
+        const classifiedFailure = classifySelectedConnectedServiceRuntimeFailure(
+          { details: { usageLimit: failure.usageLimit } }, [selection], [selection.serviceId],
+        );
+        if (!classifiedFailure) throw new Error('Expected the selected account to own the quota refusal');
+        const { resetsAtMs } = classifiedFailure;
         const { attemptId } = await scheduler.beginClassifiedFailure({
           sessionId, inputLocalId, reportId: `${inputLocalId}:${failure.occurredAt}`, usageLimitContinuation: true,
-          classification: { ...singleAccount, resetsAtMs, ...(refusedBeforeAcceptance
+          classification: { ...classifiedFailure, ...(refusedBeforeAcceptance
             ? { rejectedInput: { localId: inputLocalId, occurredAt: failure.occurredAt } }
             : { runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(failure) }) },
         });
@@ -1668,7 +1675,7 @@ describe('a guest Workflow step on a restricted computer', () => {
         if (usesQuotaProbe) {
           const wakeNextCheck = async () => {
             const retryAt = scheduler.readForSession(sessionId).find(intent => intent.attemptId === wait.attemptId)?.nextRetryAtMs;
-            if (retryAt == null) throw new Error('Expected a retry without a provider reset time');
+            if (retryAt == null) throw new Error('Expected a quota check for the named provider limit');
             await wakeAfter(retryAt);
           };
           await wakeNextCheck();
