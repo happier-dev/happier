@@ -31,11 +31,11 @@ type Props = Readonly<{
   requestLabel?: string | null;
 }>;
 
-/** The second line of a list row: the producer's own rule preview, else what the offered scope means. */
+/** The second line of a list row: what a remembered answer covers, else the producer's own rule, else what the scope means. */
 function describeOfferedChoice(choice: OfferedPermissionChoice, ownerRequiredReason: string): string | null {
   if (!isOfferedPermissionChoiceAvailable(choice))
     return ownerRequiredReason;
-  if (choice.rulePreview) return choice.rulePreview;
+  if (choice.coverage ?? choice.rulePreview) return choice.coverage ?? choice.rulePreview!;
   if (isRefusingPermissionChoice(choice)) return null;
   if (choice.scope === 'session')
     return t('capabilities.session.toolAsk.untilSessionEnds');

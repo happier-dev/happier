@@ -156,25 +156,29 @@ const toolAskWords = {
     zhHant: toolAsk(["一律允許", "已一律允許 {tool}", "已儲存到 {server} 的工具設定", "無法儲存", "工具設定", "直到此工作階段結束", "已為之後的工作階段儲存", "只有工作階段擁有者可以儲存長期規則。", "來自子代理 · {subtitle}", "只有 {owner} 可以儲存長期規則。", "來自 {subagent} · {subtitle}", "給代理新增備註（選填）", "一律…", "現在允許，且不再詢問", "縮略預覽 · {size} 位元組", "… 已省略 {size} 位元組 …", "開啟完整輸入"]),
 } as const;
 /** The answers Happier's own Agent plugins offer, in the App's words (`presentNativePermissionChoiceLabel`). */
-function offered(w: readonly [string, string, string, string, string, string, string]) {
+function offered(w: readonly [string, string, string, string, string, string, string],
+    covers: readonly [string, string, string, string]) {
     const fill = (text: string, params: Readonly<Record<string, string>>) => text.replace(/\{(\w+)\}/g, (_, key: string) => params[key] ?? '');
     return { commandRule: w[0], allEdits: w[1], namedForSession: (p: Readonly<{ name: string }>) => fill(w[2], p), forAccount: w[3],
         networkOnce: w[4], alwaysIn: (p: Readonly<{ agent: string }>) => fill(w[5], p),
-        runStepOnce: (p: Readonly<{ command: string; step: string }>) => fill(w[6], p) };
+        runStepOnce: (p: Readonly<{ command: string; step: string }>) => fill(w[6], p),
+        // What a remembered answer covers: one tool, one command ("git"), one subcommand ("git push").
+        coversTool: (p: Readonly<{ name: string }>) => fill(covers[0], p), coversCommand: (p: Readonly<{ name: string }>) => fill(covers[1], p),
+        coversSubcommand: (p: Readonly<{ name: string }>) => fill(covers[2], p), coversInSession: (p: Readonly<{ what: string }>) => fill(covers[3], p) };
 }
 const offeredWords = {
-    en: offered(["Allow this command rule", "Allow all edits for this session", "Allow {name} for this session", "Always allow for this Account", "Allow network once", "Always allow in {agent}", "Run {command} once ({step})"]),
-    ca: offered(["Permet aquesta regla d’ordres", "Permet totes les edicions en aquesta sessió", "Permet {name} en aquesta sessió", "Permet sempre per a aquest compte", "Permet la xarxa una vegada", "Permet sempre a {agent}", "Executa {command} una vegada ({step})"]),
-    de: offered(["Diese Befehlsregel erlauben", "Alle Änderungen für diese Session erlauben", "{name} für diese Session erlauben", "Für diesen Account immer erlauben", "Netzwerk einmal erlauben", "In {agent} immer erlauben", "{command} einmal ausführen ({step})"]),
-    es: offered(["Permitir esta regla de comandos", "Permitir todas las ediciones en esta sesión", "Permitir {name} en esta sesión", "Permitir siempre para esta cuenta", "Permitir la red una vez", "Permitir siempre en {agent}", "Ejecutar {command} una vez ({step})"]),
-    fr: offered(["Autoriser cette règle de commande", "Autoriser toutes les modifications pour cette session", "Autoriser {name} pour cette session", "Toujours autoriser pour ce compte", "Autoriser le réseau une fois", "Toujours autoriser dans {agent}", "Exécuter {command} une fois ({step})"]),
-    it: offered(["Consenti questa regola di comando", "Consenti tutte le modifiche per questa sessione", "Consenti {name} per questa sessione", "Consenti sempre per questo account", "Consenti la rete una volta", "Consenti sempre in {agent}", "Esegui {command} una volta ({step})"]),
-    ja: offered(["このコマンドルールを許可", "このセッションのすべての編集を許可", "このセッションで {name} を許可", "このアカウントで常に許可", "ネットワークを1回だけ許可", "{agent} で常に許可", "{command} を1回だけ実行（{step}）"]),
-    pl: offered(["Zezwól na tę regułę polecenia", "Zezwól na wszystkie edycje w tej sesji", "Zezwól na {name} w tej sesji", "Zawsze zezwalaj dla tego konta", "Zezwól na sieć jednorazowo", "Zawsze zezwalaj w {agent}", "Uruchom {command} jednorazowo ({step})"]),
-    pt: offered(["Permitir esta regra de comando", "Permitir todas as edições nesta sessão", "Permitir {name} nesta sessão", "Permitir sempre para esta conta", "Permitir a rede uma vez", "Permitir sempre em {agent}", "Executar {command} uma vez ({step})"]),
-    ru: offered(["Разрешить это правило команды", "Разрешить все правки в этой сессии", "Разрешить {name} в этой сессии", "Всегда разрешать для этого аккаунта", "Разрешить сеть один раз", "Всегда разрешать в {agent}", "Выполнить {command} один раз ({step})"]),
-    zhHans: offered(["允许此命令规则", "在此会话中允许所有编辑", "在此会话中允许 {name}", "对此账户始终允许", "允许一次网络访问", "在 {agent} 中始终允许", "运行一次 {command}（{step}）"]),
-    zhHant: offered(["允許此指令規則", "在此工作階段中允許所有編輯", "在此工作階段中允許 {name}", "對此帳戶一律允許", "允許一次網路存取", "在 {agent} 中一律允許", "執行一次 {command}（{step}）"]),
+    en: offered(["Allow this command rule", "Allow all edits for this session", "Allow {name} for this session", "Always allow for this Account", "Allow network once", "Always allow in {agent}", "Run {command} once ({step})"], ["Every {name} call", "Every {name} command", "Every {name}", "{what} in this Session"]),
+    ca: offered(["Permet aquesta regla d’ordres", "Permet totes les edicions en aquesta sessió", "Permet {name} en aquesta sessió", "Permet sempre per a aquest compte", "Permet la xarxa una vegada", "Permet sempre a {agent}", "Executa {command} una vegada ({step})"], ["Cada crida a {name}", "Cada ordre {name}", "Cada {name}", "{what} en aquesta sessió"]),
+    de: offered(["Diese Befehlsregel erlauben", "Alle Änderungen für diese Session erlauben", "{name} für diese Session erlauben", "Für diesen Account immer erlauben", "Netzwerk einmal erlauben", "In {agent} immer erlauben", "{command} einmal ausführen ({step})"], ["Jeder {name}-Aufruf", "Jeder {name}-Befehl", "Jedes {name}", "{what} in dieser Session"]),
+    es: offered(["Permitir esta regla de comandos", "Permitir todas las ediciones en esta sesión", "Permitir {name} en esta sesión", "Permitir siempre para esta cuenta", "Permitir la red una vez", "Permitir siempre en {agent}", "Ejecutar {command} una vez ({step})"], ["Cada llamada a {name}", "Cada comando {name}", "Cada {name}", "{what} en esta sesión"]),
+    fr: offered(["Autoriser cette règle de commande", "Autoriser toutes les modifications pour cette session", "Autoriser {name} pour cette session", "Toujours autoriser pour ce compte", "Autoriser le réseau une fois", "Toujours autoriser dans {agent}", "Exécuter {command} une fois ({step})"], ["Chaque appel à {name}", "Chaque commande {name}", "Chaque {name}", "{what} dans cette session"]),
+    it: offered(["Consenti questa regola di comando", "Consenti tutte le modifiche per questa sessione", "Consenti {name} per questa sessione", "Consenti sempre per questo account", "Consenti la rete una volta", "Consenti sempre in {agent}", "Esegui {command} una volta ({step})"], ["Ogni chiamata a {name}", "Ogni comando {name}", "Ogni {name}", "{what} in questa sessione"]),
+    ja: offered(["このコマンドルールを許可", "このセッションのすべての編集を許可", "このセッションで {name} を許可", "このアカウントで常に許可", "ネットワークを1回だけ許可", "{agent} で常に許可", "{command} を1回だけ実行（{step}）"], ["すべての {name} 呼び出し", "すべての {name} コマンド", "すべての {name}", "このセッションの{what}"]),
+    pl: offered(["Zezwól na tę regułę polecenia", "Zezwól na wszystkie edycje w tej sesji", "Zezwól na {name} w tej sesji", "Zawsze zezwalaj dla tego konta", "Zezwól na sieć jednorazowo", "Zawsze zezwalaj w {agent}", "Uruchom {command} jednorazowo ({step})"], ["Każde wywołanie {name}", "Każde polecenie {name}", "Każde {name}", "{what} w tej sesji"]),
+    pt: offered(["Permitir esta regra de comando", "Permitir todas as edições nesta sessão", "Permitir {name} nesta sessão", "Permitir sempre para esta conta", "Permitir a rede uma vez", "Permitir sempre em {agent}", "Executar {command} uma vez ({step})"], ["Cada chamada a {name}", "Cada comando {name}", "Cada {name}", "{what} nesta sessão"]),
+    ru: offered(["Разрешить это правило команды", "Разрешить все правки в этой сессии", "Разрешить {name} в этой сессии", "Всегда разрешать для этого аккаунта", "Разрешить сеть один раз", "Всегда разрешать в {agent}", "Выполнить {command} один раз ({step})"], ["Каждый вызов {name}", "Каждая команда {name}", "Каждый {name}", "{what} в этой сессии"]),
+    zhHans: offered(["允许此命令规则", "在此会话中允许所有编辑", "在此会话中允许 {name}", "对此账户始终允许", "允许一次网络访问", "在 {agent} 中始终允许", "运行一次 {command}（{step}）"], ["每次 {name} 调用", "每条 {name} 命令", "每次 {name}", "此会话中的{what}"]),
+    zhHant: offered(["允許此指令規則", "在此工作階段中允許所有編輯", "在此工作階段中允許 {name}", "對此帳戶一律允許", "允許一次網路存取", "在 {agent} 中一律允許", "執行一次 {command}（{step}）"], ["每次 {name} 呼叫", "每條 {name} 指令", "每次 {name}", "此工作階段中的{what}"]),
 } as const;
 /** The composer `$` picker's group titles (P6 U6.8): the Session's own skills, the library, a Machine's Found skills. */
 function picker(w: readonly [string, string, string]) {
