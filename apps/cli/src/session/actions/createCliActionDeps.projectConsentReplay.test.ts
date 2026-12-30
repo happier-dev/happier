@@ -30,7 +30,7 @@ import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => vi.restoreAllMocks());
-it.each(['unchanged', 'changed before Ask', 'changed before approval'] as const)(
+it.each(['unchanged', 'unchanged from Account CLI', 'changed before Ask', 'changed before approval'] as const)(
   'preserves the held remembered-consent outcome when setup is %s', async outcome => {
   const homeId = 'srv_consent_home';
   const workspace = { serverId: homeId, machineId: 'machine', workspaceId: 'checkout', rootPath: '/repo' };
@@ -184,7 +184,11 @@ it.each(['unchanged', 'changed before Ask', 'changed before approval'] as const)
   expect(firstDecision, JSON.stringify(firstDecision)).toMatchObject({ ok: true, result: { execution: { ok: true, result: { operation: { operationId: 'held', setupReview } } } } });
   const input = { workspace, phase: 'setup', consentScope: 'untilChanged', expectedEffectDigest: 'reviewed', heldOperationId: 'held' };
   changed = outcome === 'changed before Ask';
-  const replay = await owner.execute('projects.prepare', input, signedContext(input, 'consented'));
+  const consentContext: ActionExecutorContext = outcome === 'unchanged from Account CLI'
+    ? { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner',
+      serverId: homeId, serverIdentityId: homeId, actionRequestId: 'consented' }
+    : signedContext(input, 'consented');
+  const replay = await owner.execute('projects.prepare', input, consentContext);
   if (outcome === 'changed before Ask') {
     expect(replay).toMatchObject({ ok: false, errorCode: 'project_setup_effect_changed' });
     expect(trust).toBeNull();
@@ -195,6 +199,9 @@ it.each(['unchanged', 'changed before Ask', 'changed before approval'] as const)
   if (!replay.ok) throw new Error('Consent request unavailable');
   const pending = ActionApprovalRequestCreatedResultSchema.parse(replay.result);
   const captured = ApprovalRequestV2Schema.parse(JSON.parse(artifacts.get(pending.artifactId)!.body));
+  expect(captured).toMatchObject({ status: 'open', actionArgs: input, preview: {
+    setupReview: { reviewedEffectDigest: 'reviewed', reviewedEffect: { commands: ['printf setup'] } },
+  } });
   expect(await owner.execute('approval.request.decide', { artifactId: pending.artifactId, decision: 'approve' }, {
     surface: 'agent', authority: 'account_automation', runtimeAccountId: 'owner', serverId: homeId,
     serverIdentityId: homeId, actionCaller: { kind: 'host' }, actionRequestId: 'automation-decision',

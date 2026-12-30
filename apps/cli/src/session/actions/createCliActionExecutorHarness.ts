@@ -13,7 +13,7 @@ import { normalizeActionsSettingsV1, type ActionsSettingsV1 } from '@happier-dev
 import { isDiscussionInviteActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { isActionEnabledWithSessionMemory, resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 import { parseLocalServiceDomainActionRpcRequest, readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
@@ -157,25 +157,26 @@ export function createCliActionExecutorHarness(
       && ctx.actionCaller.discussionModelReservation !== undefined && ctx.actionsSettings != null;
   const isActionEnabled: NonNullable<ActionExecutorDeps['isActionEnabled']> = id =>
     isActionEnabledWithSessionMemory(id, params.sessionMemoryEnabled);
-  const requiresOriginalCliFiniteAdmission = (id: string, ctx: ActionExecutorContext) =>
+  const requiresOriginalCliFiniteAdmission = (id: ActionId, ctx: ActionExecutorContext, input: unknown) =>
     Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, id)
       && params.credentials && !params.projectAction && !overrides?.projectAction && !params.machineActionDirectTargetTransport
       && (!params.actionsSettingsProvider || params.actionsSettingsProvider.getAccountSettings)
       && ctx.surface === 'cli' && !ctx.externalActionCredential && !ctx.externalActionExecutionAuthorization
-      && !ctx.rpcSessionAuthorization && (!ctx.actionCaller || ctx.actionCaller.kind === 'host');
+      && !ctx.rpcSessionAuthorization && (!ctx.actionCaller || ctx.actionCaller.kind === 'host')
+      && resolveActionExecutionPlacementForInput(getActionSpec(id), input, ctx.actionCaller, ctx.surface) === 'machine';
   // The canonical applier combines retained invitation restrictions after the current profile.
   const readActionsSettings = readHostActionsSettings;
   // Original CLI finite admission defers Ask to the receiving signed Machine root; projectAction
   // refuses a host-only Ask that the Account cannot preserve before anything is sent.
-  const readApprovalOwner = (id: string, ctx: ActionExecutorContext) =>
-    requiresOriginalCliFiniteAdmission(id, ctx) ? 'receiver' as const : 'local' as const;
+  const readApprovalOwner: NonNullable<ActionExecutorDeps['readApprovalOwner']> = (id, ctx, input) =>
+    requiresOriginalCliFiniteAdmission(id, ctx, input) ? 'receiver' : 'local';
   const rawDeps: MutableActionExecutorDeps = {
     ...baseDepsForRuntime,
     ...(params.onApprovalRequested?.presentPreparedWorkflowStart ? {
       presentUserActionConfirmation: params.onApprovalRequested.presentPreparedWorkflowStart,
     } : {}),
     projectAction: async args => {
-      if (requiresOriginalCliFiniteAdmission(args.actionId, args.context)
+      if (requiresOriginalCliFiniteAdmission(args.actionId, args.context, args.input)
         && isUnpreservableOriginalCliApproval(args.actionId, args.input, args.context,
           readHostActionsSettings(args.context), originationSettingsProvider)) {
         return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };

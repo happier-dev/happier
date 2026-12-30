@@ -4902,7 +4902,7 @@ export type ActionExecutorDeps = Readonly<{
    *   the built-in declarations.
    */
   readActionsSettings?: (ctx: ActionExecutorContext) => import('../actionSettings.js').ActionsSettingsV1 | undefined;
-  readApprovalOwner?: (actionId: ActionId, ctx: ActionExecutorContext) => 'receiver' | 'local';
+  readApprovalOwner?: (actionId: ActionId, ctx: ActionExecutorContext, input: unknown) => 'receiver' | 'local';
   readSettingsDeclarationOperation?: (anchor: string) => import('../settings/settingsDeclarations.js').SettingsDeclarationOperationV1 | undefined;
 
   /** Fresh owner read of exact approved effects; missing evidence never grants consent. */

@@ -6041,7 +6041,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         requiredByPolicy: childReviewRequired ? true : reviewAdmitted ? undefined
           : discussionAnswerNeedsProfileReview ? true : context.bypassApprovals ? false
           : visualAdmission?.networkCreationApprovalRequired === true ? true : undefined,
-        ...(deps.readApprovalOwner?.(actionId, context) === 'receiver'
+        ...(deps.readApprovalOwner?.(actionId, context, admittedInput) === 'receiver'
           || requesterAppReview
           ? { approvalOwner: 'receiver' as const } : {}),
       });
