@@ -3,6 +3,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyReply } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi, beforeEach } from 'vitest';
 
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
+import { BrokerJobV1Schema, createBrokerPressSigningInputV1, type BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { isPlainArtifactDataKeyBytes, openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
@@ -3835,6 +3837,64 @@ describe('hosted deployment admission', () => {
             const rollback = await post(`${path}/rollback`, { ...intent, deploymentId: randomUUID() });
             expect(rollback.json(), rollback.body).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
             expect(await db.deployment.count({ where: { environmentId: env.environmentId } })).toBe(0);
+        });
+    });
+
+    it.each([
+        ['provider', 'provider_outcome_unknown'],
+        ['signed broker', 'broker_operation_outcome_uncertain'],
+    ] as const)('preserves the recovery cause for a stale %s receipt', async (kind, error) => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', undefined);
+        await withHostedDeploymentFixture(async ({ credential, linkTarget, post, provider, targetContent }) => {
+            vi.stubGlobal('fetch', provider);
+            const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration', prepared: {
+                ...targetContent, sourceMethod: 'gitIntegration', credentialPrincipal: {
+                    ...targetContent.credentialPrincipal, target: { kind: 'hosted', hostedCredential: credential },
+                },
+            } });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+            const submitted = await post(`${path}/deploy`, {
+                serverId, environmentId: env.environmentId, targetLinkId, hostedCredential: credential,
+                commitSha: sha, requestKey: randomUUID(),
+            });
+            expect(submitted.statusCode, submitted.body).toBe(200);
+            const { deploymentId } = submitted.json<{ deploymentId: string }>();
+            const claimed = await inTx(tx => claimHostedDeploymentInTx(tx, { environmentId: env.environmentId, deploymentId }));
+            if (!claimed) throw new Error('Expected to claim the hosted receipt');
+            const receipt = claimed.receipt;
+            const staleRunningAfterMs = 10_000;
+            const startedAt = new Date(Date.now() - staleRunningAfterMs - 1_000);
+            const where = { id: deploymentId };
+            if (kind === 'signed broker') {
+                const input = projectNativeJsonValueForTransport({ ...receipt.operation, target: `${pluginId}/vercel` });
+                const request: BrokerPressV1 = {
+                    v: 1, homeId: serverId, brokerId: 'private-broker', operationId: claimed.actionOperationId,
+                    actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, requester: { accountId: claimed.requesterAccountId, sessionId: null },
+                    entries: [{ entryDigest: encodeBase64(randomBytes(32), 'base64url') }],
+                    inputDigest: computeActionInputApprovalDigestV1(DEPLOYMENT_DEPLOY_ACTION_ID_V1, input),
+                    issuedAt: startedAt.getTime(), expiresAt: startedAt.getTime() + staleRunningAfterMs,
+                };
+                const signature = encodeBase64(
+                    await signAccountMlDsa65(createBrokerPressSigningInputV1(request), randomBytes(32), randomBytes), 'base64url',
+                );
+                const brokerJob = BrokerJobV1Schema.parse({ input, press: { request, signature } });
+                // Recovery starts from a retained receipt, after signing, admission, and the worker claim.
+                await db.deployment.update({ where, data: { startedAt, acceptedHostedOperation: { ...receipt, brokerJob } } });
+            } else {
+                await db.deployment.update({ where, data: { startedAt } });
+            }
+            const worker = startDeploymentWorker({ staleRunningAfterMs });
+            try {
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where })).resolves.toMatchObject({
+                    state: 'outcome_unknown', acceptedHostedOperation: { outcome: { error } },
+                });
+                expect(provider.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0);
+            } finally {
+                await worker.stop();
+            }
         });
     });
 
