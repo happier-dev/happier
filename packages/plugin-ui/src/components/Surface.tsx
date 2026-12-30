@@ -6,6 +6,7 @@ import { HappierSurface, type HappierFloatingRole } from '../presentation/layout
 import type { HappierPortableStyle } from '../presentation/portableTypes.js';
 import type { HappierMaterialRole } from '../presentation/layout/material.js';
 import { useOptionalHappierUiPalette } from '../environment/context.js';
+import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 import { SURFACE_PADDING_BY_SIZE } from './surfacePadding.js';
 
@@ -53,6 +54,10 @@ export function SurfaceChrome({
 }: SurfaceProps & Readonly<{ boundedHeight?: boolean }>): ReactElement {
   const theme = usePluginTheme();
   const palette = useOptionalHappierUiPalette(theme);
+  const host = useOptionalPluginUiPresentationHost();
+  // What floats has no border of its own where the host draws one: the host's floating edge lies over its glass, as on
+  // its own notices and bars. A border under the glass vanished at the four corners, which the frost paints square.
+  const floatingEdge = materialRole === 'floating' ? host?.renderSelectionBarMaterialSurface : undefined;
   const inset = SURFACE_PADDING_BY_SIZE[padding];
   const contentStyle: HappierPortableStyle = {
     width: '100%',
@@ -60,7 +65,7 @@ export function SurfaceChrome({
     borderRadius: theme.radii.panel,
     backgroundColor: tone === 'inset' ? palette?.segmentTrack ?? theme.colors.elevatedSurface
       : tone === 'muted' ? theme.colors.elevatedSurface : theme.colors.surface,
-    borderWidth: tone === 'inset' ? 0 : 1,
+    borderWidth: tone === 'inset' || floatingEdge ? 0 : 1,
     borderColor: theme.colors.border,
     paddingHorizontal: inset.horizontal,
     paddingVertical: inset.vertical,
@@ -75,6 +80,7 @@ export function SurfaceChrome({
       accessibilityLabel={accessibilityLabel}
       materialRole={materialRole}
       floatingRole={floatingRole}
+      renderMaterialSurface={floatingEdge}
       // The material and its frame both have to pass the parent's height limit on to a scrolling body.
       frameStyle={boundedHeight ? boundedHeightStyle : undefined}
       style={boundedHeight ? [contentStyle, boundedHeightStyle] : contentStyle}

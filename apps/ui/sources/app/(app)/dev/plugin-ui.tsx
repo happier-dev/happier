@@ -91,6 +91,7 @@ import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { StatusDot } from '@/components/ui/status/StatusDot';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { Text } from '@/components/ui/text/Text';
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { t } from '@/text';
@@ -744,6 +745,10 @@ function PluginBuiltInParitySamples() {
     );
 }
 
+/** The App's own notice, to look at beside a plugin's: the two are one card. */
+const showAppNotice = () => publishPresentationNotice({ key: 'plugin-ui-specimen', message: 'Try is deleted', severity: 'info', sticky: true,
+    undo: { label: 'Undo', run: () => undefined } });
+
 function PluginSurfaceSamples() {
     return (
         <View>
@@ -776,6 +781,17 @@ function PluginSurfaceSamples() {
             <Sample title="Plugin Surface">
                 <PluginSurface testID="plugin-surface">
                     <PluginText value="A bounded semantic surface" />
+                </PluginSurface>
+            </Sample>
+            <Sample title="Plugin notice over its page, and the App's own">
+                <PluginSurface announce="status" materialRole="floating" floatingRole="panel" padding="small" testID="plugin-notice">
+                    <PluginRow gap="medium" align="center">
+                        <PluginStack grow gap="none">
+                            <PluginText variant="label" value="Try is deleted" />
+                            <PluginText variant="meta" tone="secondary" value="Its 30 Tasks stand directly in the job." />
+                        </PluginStack>
+                        <PluginButton size="small" variant="secondary" title="Undo" onPress={showAppNotice} testID="plugin-notice-app" />
+                    </PluginRow>
                 </PluginSurface>
             </Sample>
             <Sample title="Plugin Card">
