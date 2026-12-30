@@ -86,6 +86,7 @@ function installWebTrailingClickBlocker(): void {
         document.removeEventListener('click', blockClick, true);
         document.removeEventListener('pointerup', blockRelease, true);
         document.removeEventListener('mouseup', blockRelease, true);
+        document.removeEventListener('pointerdown', cleanup, true);
         if (safetyTimer !== null) clearTimeout(safetyTimer);
         safetyTimer = null;
     };
@@ -112,6 +113,8 @@ function installWebTrailingClickBlocker(): void {
     document.addEventListener('click', blockClick, true);
     document.addEventListener('pointerup', blockRelease, true);
     document.addEventListener('mouseup', blockRelease, true);
+    // Released over an embedded page, this gesture never ends here: the next press ends it and counts.
+    document.addEventListener('pointerdown', cleanup, true);
     safetyTimer = setTimeout(cleanup, 1_000);
 }
 

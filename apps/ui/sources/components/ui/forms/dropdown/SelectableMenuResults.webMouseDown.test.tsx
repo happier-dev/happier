@@ -207,6 +207,39 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
         }
     });
 
+    it('takes the next press when the menu row was released over an embedded page', async () => {
+        const { SelectableMenuResults } = await import('./SelectableMenuResults');
+        const pressed = vi.fn();
+        const answer = document.createElement('button');
+        answer.addEventListener('click', pressed);
+        const container = document.createElement('div');
+        document.body.append(container, answer);
+        const root = createRoot(container);
+        try {
+            await act(async () => {
+                root.render(
+                    <SelectableMenuResults
+                        categories={[{ id: 'general', title: 'General', items: [{ id: 'ask', title: 'Ask' }] }]}
+                        selectedIndex={0}
+                        onSelectionChange={() => {}}
+                        onPressItem={() => {}}
+                        rowVariant="slim"
+                    />,
+                );
+            });
+            const press = (target: Element, type: string) =>
+                target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+            // The page under the closed menu hears this release; the App's document doesn't.
+            await act(async () => { press(container.querySelector('button')!, 'mousedown'); });
+            for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) press(answer, type);
+            expect(pressed).toHaveBeenCalledTimes(1);
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+            answer.remove();
+        }
+    });
+
     it('allows a file picker click from the selected action and blocks the trailing pointer click', async () => {
         const { SelectableMenuResults } = await import('./SelectableMenuResults');
         const onPressItem = vi.fn();
