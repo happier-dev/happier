@@ -29,6 +29,10 @@ export type BrowserControlActionInputById = {
                     };
                 }[];
                 recordingFile?: string | undefined;
+                record?: undefined | {
+                    file: string;
+                    expectedHash: string;
+                };
             }[];
         };
     };
