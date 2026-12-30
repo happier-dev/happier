@@ -1094,8 +1094,11 @@ describe('editor workflow composer', () => {
         } };
     }
     const repositorySignIn = 'repo:.happier/workflows/sign-in.yaml';
+    const appAddress = { name: 'app_url', valueType: 'string' as const, required: true };
     const repositoryTest = (title: string) => ({ kind: 'happier.workflow' as const, version: 1 as const, title,
-        definition: { ...savedAgentDefinition(), purpose: 'test' as const } });
+        definition: { ...savedAgentDefinition(), purpose: 'test' as const, inputs: [appAddress] } });
+    // The test can't open its page without it, so its suite has to ask.
+    const asksForAddress = { app_url: { kind: 'input', name: 'app_url' } };
 
     it('creates a suite as a file of the Project its address names and opens that file again', async () => {
         const files = new Map([[repositorySignIn, repositoryTest('Sign in')]]) as Parameters<typeof serveSuiteRepository>[0];
@@ -1115,12 +1118,13 @@ describe('editor workflow composer', () => {
             const choice = `selection-list:test-root:option:${prefix}-suite-tests-add-workflow:${repositorySignIn}`;
             await waitForHomeGovernance(() => expect(screen.findByTestId(choice)).not.toBeNull());
             await screen.pressByTestIdAsync(choice);
+            await waitForHomeGovernance(() => expect(body.props.draftStore.get().blocks).toHaveLength(1));
             await screen.pressByTestIdAsync(`${prefix}-save`);
             const created = 'repo:.happier/workflows/nightly.yaml';
             await waitForHomeGovernance(() => expect(address().params).toMatchObject({ projectSourceId: 'shop-checkout', workflow: created }));
             expect(writes).toEqual([{ workflow: created, expectedHash: null }]);
-            expect(files.get(created)).toMatchObject({ title: 'Nightly', definition: { purpose: 'suite',
-                blocks: [{ kind: 'workflow', workflowRef: repositorySignIn, name: 'Sign in' }] } });
+            expect(files.get(created)).toMatchObject({ title: 'Nightly', definition: { purpose: 'suite', inputs: [appAddress],
+                blocks: [{ kind: 'workflow', workflowRef: repositorySignIn, name: 'Sign in', input: asksForAddress }] } });
             await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)[0]?.props.draftStore.get().name).toBe('Nightly'));
             expect(screen.findByTestId(`${prefix}-suite`)).not.toBeNull();
         } finally {
@@ -1138,7 +1142,7 @@ describe('editor workflow composer', () => {
         ]) as Parameters<typeof serveSuiteRepository>[0];
         const { writes, address, open } = await serveSuiteRepository(files);
         const prefix = 'workflow-repository-editor';
-        const added = { kind: 'workflow', workflowRef: repositorySignIn, name: 'Sign in' };
+        const added = { kind: 'workflow', workflowRef: repositorySignIn, name: 'Sign in', input: asksForAddress };
         for (const target of [shop, 'new']) {
             const screen = await open({ workflow: repositorySignIn });
             try {
@@ -1158,8 +1162,8 @@ describe('editor workflow composer', () => {
                 await screen.unmount();
             }
         }
-        expect(files.get(shop)?.definition).toMatchObject({ purpose: 'suite', blocks: [{ id: 'orders' }, added] });
-        expect(files.get('repo:.happier/workflows/nightly.yaml')).toMatchObject({ title: 'Nightly', definition: { purpose: 'suite', blocks: [added] } });
+        expect(files.get(shop)?.definition).toMatchObject({ purpose: 'suite', inputs: [appAddress], blocks: [{ id: 'orders' }, added] });
+        expect(files.get('repo:.happier/workflows/nightly.yaml')).toMatchObject({ title: 'Nightly', definition: { purpose: 'suite', inputs: [appAddress], blocks: [added] } });
         expect(writes.map(write => write.expectedHash)).toEqual(['a'.repeat(64), null]);
     });
 

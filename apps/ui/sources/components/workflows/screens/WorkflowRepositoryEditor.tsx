@@ -473,7 +473,7 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
         menuActions={creating ? [] : [
             ...(visualDocument.definition.purpose === 'test' ? [{ id: 'add-to-suite', title: t('workflowSuites.page.addToSuite'), opensChooser: true,
                 testID: 'workflow-repository-editor-menu-add-to-suite', disabled: !authorized,
-                onSelect: (intent?: Readonly<{ anchor?: PopoverAnchor }>) => showAddTestToSuite({ lifetime, project: seed.project, test: { workflowRef: seed.workflow, name: title },
+                onSelect: (intent?: Readonly<{ anchor?: PopoverAnchor }>) => showAddTestToSuite({ lifetime, project: seed.project, test: { workflowRef: seed.workflow, name: title, inputs: visualDocument.definition.inputs },
                     anchor: intent?.anchor, onOpen: route => router.pushRetainingCurrent(route as never) }) }] : []),
             ...(canOpenFile ? [{ id: 'diff', title: t('workflows.destination.repository.fileDiff'), disabled: !authorized, onSelect: () => openFile('changes') }] : []),
             { id: 'commit', title: t('workflows.destination.repository.commit'), disabled: !authorized, onSelect: openCommit },

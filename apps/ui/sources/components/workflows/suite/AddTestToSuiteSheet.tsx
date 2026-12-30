@@ -58,7 +58,7 @@ function withTest(suite: Suite, definition: WorkflowDefinitionV1, test: Workflow
     const draft = buildWorkflowEditorDraftFromDefinition({ draftId: suite.ref, name: suite.title, definition });
     const next = addWorkflowSuiteTest(draft, test);
     if (next === draft) throw new SuiteNeedsItsSteps();
-    return { ...definition, blocks: next.blocks };
+    return { ...definition, inputs: [...next.inputs], blocks: next.blocks };
 }
 
 /** Saves over the version just read: a change made meanwhile is refused by the suite's own revision check. */

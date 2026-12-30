@@ -3164,7 +3164,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (saved?.definition.purpose === 'test' && accountLifetime) actions.push({ id: 'add-to-suite', title: t('workflowSuites.page.addToSuite'),
             testID: 'workflow-editor-menu-add-to-suite', opensChooser: true,
             onSelect: (intent) => showAddTestToSuite({ lifetime: accountLifetime, anchor: intent?.anchor,
-                test: { workflowRef: saved.definitionId, name: saved.metadata.title }, onOpen: route => router.pushRetainingCurrent(route as never) }) });
+                test: { workflowRef: saved.definitionId, name: saved.metadata.title, inputs: saved.definition.inputs }, onOpen: route => router.pushRetainingCurrent(route as never) }) });
         if (saved !== null && currentStoreCopyUpdate !== null) {
             if (currentStoreCopyUpdate.state === 'update_available' || currentStoreCopyUpdate.state === 'needs_choice') {
                 if (currentStoreCopyUpdate.state === 'needs_choice') actions.push({ id: 'storeUpdateKeepSeparate',

@@ -16,12 +16,13 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useItemRowHovered } from '@/components/ui/lists/ItemRowHover';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
+import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { workflowBlockCardName, workflowBlockCardSubtitle } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { moveSuiteTest, readSuiteStartingState, removeSuiteTest } from '@/sync/domains/workflows/workflowSuiteStartingState';
-import { addWorkflowSuiteTest } from '@/sync/domains/workflows/workflowSuiteDraft';
+import { addWorkflowSuiteTest, readSuiteTestInputs } from '@/sync/domains/workflows/workflowSuiteDraft';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { t } from '@/text';
 
@@ -32,6 +33,7 @@ import { useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../edi
 import type { WorkflowRunWindow } from '../library/workflowLibraryReads';
 import { workflowBlockGlyph } from '../presentation/workflowBlockKindGlyph';
 import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
+import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
 import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
 import { useWorkflowReferenceTitleRead } from '../presentation/workflowReferenceOptions';
 import { countWorkflowSuiteTests, describeWorkflowSuiteTestStatus, formatWorkflowSuiteCounts } from '../run/workflowSuiteResult';
@@ -138,6 +140,20 @@ export function WorkflowSuiteTests(props: Readonly<{
                 { id: 'remove' as const, label: t('common.remove'), destructive: true, onSelect: () => removeTest(block) }] : []),
         ];
     };
+    const [adding, setAdding] = React.useState(false);
+    const shown = React.useRef(true);
+    React.useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
+    const addTest = async ({ workflowRef, name }: Readonly<{ workflowRef: string; name: string }>) => {
+        setAdding(true);
+        try {
+            const inputs = await readSuiteTestInputs(workflowRef, { accountLifetime: props.accountLifetime, project: props.repository?.project });
+            if (shown.current) props.onChange(addWorkflowSuiteTest(props.draftStore.get(), { workflowRef, name, inputs }));
+        } catch (error) {
+            if (shown.current) void Modal.alert(name, formatWorkflowProblemMessage(error));
+        } finally {
+            if (shown.current) setAdding(false);
+        }
+    };
     const line = (entry: SuiteTestLine) => {
         const { block, depth } = entry;
         const test = entry.testIndex !== null;
@@ -208,11 +224,11 @@ export function WorkflowSuiteTests(props: Readonly<{
                         {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
                         testID={`${props.testIDPrefix}-add`}
                         onAdd={(request) => {
-                            if ('workflowRef' in request) props.onChange(addWorkflowSuiteTest(props.draftStore.get(), request));
+                            if ('workflowRef' in request) void addTest(request);
                         }}
                         renderTrigger={({ open, toggle, anchorRef }) => (
                             <View ref={anchorRef} collapsable={false}>
-                                <ItemAddRow testID={`${props.testIDPrefix}-add`} title={t('workflowSuites.page.addTests')} expanded={open} onPress={toggle} />
+                                <ItemAddRow testID={`${props.testIDPrefix}-add`} title={t('workflowSuites.page.addTests')} expanded={open} disabled={adding} onPress={toggle} />
                             </View>
                         )}
                     />
