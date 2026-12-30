@@ -874,6 +874,13 @@ ${repairTargets.flatMap(target => describeTryItViewCalls(target, false)).join('\
   return instruction ? `${text}${reviewGuidance}${tryItGuidance}${repairGuidance}\n\n${instruction}` : text;
 }
 
+/** Asks the Agent of a step to name the files it made, so the step returns them from this Session. */
+export function buildWorkflowStepReportInstruction(sessionId: string): string {
+  return `When you made files for the person, answer only with ${JSON.stringify({
+    summary: '...', deliverables: [{ kind: 'workspace_file', sessionId, path: 'relative/path', title: '...' }],
+  })}. For a file you already returned with session.update.post, use the artifact reference from its answer. Otherwise answer normally.`;
+}
+
 /** Session-first leaf adapter. Conversation selection/creation stays in its injected Session owner. */
 export function createWorkflowSessionStepExecutor(deps: Readonly<{
   credentials: StoredCredentials;
@@ -1541,9 +1548,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     const reportInstruction = params.step.result?.kind === 'text' && params.step.decisionMode === undefined
       && !review && !reviewVerification
       && parseSpecialCommand(text).type === null && !text.trimStart().startsWith('/')
-      ? `When you made files for the person, answer only with ${JSON.stringify({
-        summary: '...', deliverables: [{ kind: 'workspace_file', sessionId: conversation.sessionId, path: 'relative/path', title: '...' }],
-      })}. For a file you already returned with session.update.post, use the artifact reference from its answer. Otherwise answer normally.`
+      ? buildWorkflowStepReportInstruction(conversation.sessionId)
       : undefined;
     const displayText = params.input.displayText ?? (reportInstruction ? text : undefined);
     const admission = await sessionInput.enqueue({

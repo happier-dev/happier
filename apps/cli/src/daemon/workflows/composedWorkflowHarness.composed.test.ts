@@ -295,7 +295,7 @@ import { readHeldWorkflowStepInteraction } from './heldStepInteraction';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
 import { bindAutomationWorkflowInputs, isWorkflowJsonObject } from './input';
 import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore } from './production';
-import { createWorkflowSessionStepExecutor, type WorkflowSessionStartup } from './sessionStepExecutor';
+import { buildWorkflowStepReportInstruction, createWorkflowSessionStepExecutor, type WorkflowSessionStartup } from './sessionStepExecutor';
 import { createAdmittedWorkflowSessionHost, runAdmittedObservedWorkflowSessionStartup as runObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
 import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservationSink } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
@@ -1191,7 +1191,8 @@ it.each([
       expect(await operations.handlers.getV2({ operationId: 'retained-startup', waitForTerminal: true }))
         .toMatchObject({ kind: 'found', operation: mode === 'restart-before-birth'
           ? { state: 'failed' } : { state: 'succeeded', result: { sessionId: childId } } });
-      expect(prompts).toEqual(mode === 'restart-after-input' ? ['FX44_FIRST'] : []);
+      expect(prompts).toEqual(mode === 'restart-after-input'
+        ? [`FX44_FIRST\n\n${buildWorkflowStepReportInstruction(childId)}`] : []);
       const retained = openRowProgress(kit, rowFor(kit, 'first', runCrypto)!, runCrypto);
       if (mode === 'restart-after-input') {
         expect(retained.execution).toMatchObject({ kind: 'session', sessionId: childId, localInputId: transcripts[0]?.localId });

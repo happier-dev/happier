@@ -160,7 +160,7 @@ import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestSto
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget } from './resolveWorkflowWorkspace';
-import { createProductionWorkflowConversationOwner, createProductionWorkflowSessionStepExecutor, createWorkflowSessionStepExecutor } from './sessionStepExecutor';
+import { buildWorkflowStepReportInstruction, createProductionWorkflowConversationOwner, createProductionWorkflowSessionStepExecutor, createWorkflowSessionStepExecutor } from './sessionStepExecutor';
 import type { WorkflowRunStorageOperation } from './workflowRunStorageClient';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { createWorkflowOriginContextInputPort } from '@/agent/runtime/session/contextOnly/workflowOriginInput';
@@ -413,6 +413,8 @@ it.each(['approve', 'reject', 'restart_during_resume', 'pause_during_resume'] as
     approvalsGet: async () => approval ?? null,
     approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
   });
+  // The Agent also reads how to return files from this Session; the person was asked about the message alone.
+  const work = `work\n\n${buildWorkflowStepReportInstruction('session-1')}`;
   const sent: unknown[] = [];
   const execution = productionExecution({ enqueue: async request => { sent.push(request.text);
     return { status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }; },
@@ -478,7 +480,7 @@ it.each(['approve', 'reject', 'restart_during_resume', 'pause_during_resume'] as
     expect(sent).toEqual([]);
     await expect(coordinate()({ runId, attempt: 1, expectedRevision: storage.run().revision, accountCurrentness: witness,
       acceptedEnvelope: storage.acceptedEnvelope()! })).resolves.toMatchObject({ state: 'succeeded' });
-    expect(sent).toEqual(['work']);
+    expect(sent).toEqual([work]);
     expect(questions).toBe(0);
     return;
   }
@@ -491,7 +493,7 @@ it.each(['approve', 'reject', 'restart_during_resume', 'pause_during_resume'] as
   const settled = await coordinate()({ runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: witness,
     acceptedEnvelope: storage.acceptedEnvelope()! });
   expect(settled).toMatchObject(decision === 'approve' ? { state: 'succeeded' } : { state: 'failed', reason: 'approval_rejected' });
-  expect(sent).toEqual(decision === 'approve' ? ['work'] : []);
+  expect(sent).toEqual(decision === 'approve' ? [work] : []);
   expect(questions).toBe(1);
   expect(sentByAction).not.toHaveBeenCalled();
 });
