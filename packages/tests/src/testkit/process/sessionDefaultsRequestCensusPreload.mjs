@@ -1,35 +1,21 @@
+import { subscribe } from 'node:diagnostics_channel';
 import { appendFileSync } from 'node:fs';
-import { Server } from 'node:http';
 
-const { path, homeRoute, privateRowsReadRoute, bodyFrameHeader, signatureHeader } = JSON.parse(
+const { path, homeRoute, privateRowsReadRoute, projectRowsListRoute } = JSON.parse(
   process.env.HAPPIER_E2E_SESSION_DEFAULTS_REQUEST_CENSUS,
 );
-const emit = Server.prototype.emit;
-Server.prototype.emit = function (event, ...args) {
-  if (event === 'request') {
-    const [request, response] = args;
-    const route = request.url?.split('?')[0];
-    if (route === homeRoute || route === privateRowsReadRoute) {
-      const chunks = [];
-      const push = request.push;
-      // A passive copy of these two synthetic request bodies preserves the real parser's stream and backpressure.
-      request.push = function (chunk, encoding) {
-        if (chunk !== null) chunks.push(Buffer.from(chunk, encoding));
-        return push.call(this, chunk, encoding);
-      };
-      response.once('finish', () => {
-        if (chunks.length === 0) return;
-        let payload;
-        try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return; }
-        const body = request.headers[bodyFrameHeader] ? payload?.body : payload;
-        const kind = route === homeRoute && body?.projection === 'session_defaults' ? 'home'
-          : route === privateRowsReadRoute && body?.key?.kind === 'project-session-defaults' ? 'privateRows' : undefined;
-        if (!kind) return;
-        // Fastify's canonical preValidation restores framed proof headers before authenticating.
-        const signed = Boolean(request.headers[signatureHeader]);
-        appendFileSync(path, `${JSON.stringify({ kind, signed, statusCode: response.statusCode })}\n`);
-      });
-    }
-  }
-  return emit.call(this, event, ...args);
-};
+
+subscribe('fastify.initialization', ({ fastify }) => {
+  fastify.addHook('onResponse', async (request, reply) => {
+    const route = request.routeOptions.url;
+    const kind = route === homeRoute && request.body?.projection === 'session_defaults' ? 'home'
+      : route === privateRowsReadRoute && request.body?.key?.kind === 'project-session-defaults' ? 'privateRows'
+        : projectRowsListRoute && (route === projectRowsListRoute || route === privateRowsReadRoute) ? 'projectRows' : undefined;
+    if (!kind || request.method !== 'POST') return;
+    appendFileSync(path, `${JSON.stringify({ kind, statusCode: reply.statusCode, accountId: request.userId,
+      signInId: request.authSignInId, tokenKind: request.authTokenKind,
+      signed: request.externalActionExecutionAuthorized === true,
+      actionId: request.externalActionRootActionId, actionRequestId: request.externalActionExecutionRequestId,
+    })}\n`);
+  });
+});

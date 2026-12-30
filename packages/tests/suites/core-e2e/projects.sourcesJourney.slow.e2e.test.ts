@@ -10,6 +10,7 @@ import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionP
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ProjectDefinitionInspectOutputSchema, ProjectManifestUpdateOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema, projectActionOperationListSnapshotV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { ProjectSourcesReadOutputV1Schema, ProjectSourcesListOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
@@ -20,13 +21,20 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 
 const testDir = createRunDirs({ runLabel: 'core' }).testDir(`project-sources-journey-${randomUUID()}`);
+const rowCensusPath = join(testDir, 'project-row-requests.ndjson');
 let fixture: ProjectDaemonFixture;
 let owner: Awaited<ReturnType<ProjectDaemonFixture['createAccount']>>;
 let member: Awaited<ReturnType<ProjectDaemonFixture['createAccount']>>;
 let machine: Awaited<ReturnType<ProjectDaemonFixture['enrollDaemon']>>;
 
 beforeAll(async () => {
-  fixture = await startProjectDaemonFixture({ testDir, observeActionRequests: true });
+  await writeFile(rowCensusPath, '');
+  fixture = await startProjectDaemonFixture({ testDir, observeActionRequests: true,
+    serverPreloadModules: [new URL('../../src/testkit/process/sessionDefaultsRequestCensusPreload.mjs', import.meta.url).href],
+    serverEnv: { HAPPIER_E2E_SESSION_DEFAULTS_REQUEST_CENSUS: JSON.stringify({ path: rowCensusPath,
+      privateRowsReadRoute: `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, projectRowsListRoute: `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`,
+    }) },
+  });
   owner = await fixture.createAccount('source-author');
   await fixture.claimHomeOwner(owner);
   machine = await fixture.enrollDaemon(owner);
@@ -153,17 +161,20 @@ it('Team Source Open links the existing checkout and its recipient inherits the 
     const callerCredentials = owner.auth;
     console.info('Source selector phase', { phase: 'credential_capture_completed' });
     console.info('Source selector phase', { phase: 'ui_open_started' });
+    const rowCensusOffset = (await readFile(rowCensusPath)).length;
+    const actionRequestId = randomUUID();
     const result = await ui.executeConfirmed('projects.open', { ...machine.target,
       source: { kind: 'source', id: saved.id, revision: saved.revision, selector, checkout: control.workspace },
       materialization: { kind: 'attach' } }, { surface: 'ui', authority: 'present_user',
-      actionCaller: { kind: 'host' }, serverId: ui.serverId, serverIdentityId: fixture.serverId, actionRequestId: randomUUID() });
+      actionCaller: { kind: 'host' }, serverId: ui.serverId, serverIdentityId: fixture.serverId, actionRequestId });
     console.info('Source selector phase', { phase: 'ui_open_completed' });
     const observedRequests = fixture.requestProxy?.entries().slice(requestBoundary) ?? [];
     const openRequest = observedRequests.find(request => request.method === 'POST'
       && new URL(request.path, fixture.server.baseUrl).pathname === '/v1/actions/projects.open');
-    const rowReads = observedRequests.filter(request => request.method === 'POST'
-      && ['/v1/account/project-rows/list', '/v1/account/project-rows/read']
-        .includes(new URL(request.path, fixture.server.baseUrl).pathname));
+    const census = (await readFile(rowCensusPath)).subarray(rowCensusOffset).toString('utf8').trim();
+    const rowReads = census ? census.split('\n').map(line => JSON.parse(line) as {
+      accountId?: string; signInId?: string; signed: boolean; actionId?: string; actionRequestId?: string;
+    }) : [];
     // The UI signs in afresh; its bearer need not equal the Account's first token.
     const callerAuthorization = typeof openRequest?.headers.authorization === 'string'
       ? openRequest.headers.authorization : null;
@@ -172,13 +183,16 @@ it('Team Source Open links the existing checkout and its recipient inherits the 
       sameAccount: callerAuthorization?.startsWith('Bearer ') === true
         && readAccountIdFromToken(callerAuthorization.slice('Bearer '.length)) === readAccountIdFromToken(callerCredentials.token),
       usesTerminalCredential: callerAuthorization === `Bearer ${owner.credentials.token}`,
-      rowReads: rowReads.length,
-      allRowsUseRequester: rowReads.every(request => request.headers.authorization === callerAuthorization),
     };
     expect(requester, JSON.stringify(requester)).toMatchObject({
-      hasOpenRequest: true, sameAccount: true, usesTerminalCredential: false, allRowsUseRequester: true,
+      hasOpenRequest: true, sameAccount: true, usesTerminalCredential: false,
     });
-    expect(requester.rowReads).toBeGreaterThan(0);
+    expect(rowReads).toContainEqual(expect.objectContaining({ signed: true, actionId: 'projects.open', actionRequestId }));
+    for (const row of rowReads) {
+      expect(row).toMatchObject({ accountId: readAccountIdFromToken(callerCredentials.token) });
+      if (row.signed) expect(row).toMatchObject({ actionId: 'projects.open', actionRequestId });
+      else expect(row.signInId).toBeTruthy();
+    }
     const requests = fixture.takeRequestObservations();
     expect(result, JSON.stringify(requests)).toMatchObject({ ok: true, result: { kind: 'opened' } });
     if (!result.ok) throw new Error(`Source Open refused: ${result.errorCode}`);
