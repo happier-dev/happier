@@ -17,6 +17,7 @@ import '@/sync/ops/actions/defaultActionExecutor';
 import './guestBootstrap.generated';
 
 import { PluginUiProviderInternal } from '../../../../../../packages/plugin-ui/src/components/PluginUiProvider';
+import { createHostApiStub } from '../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport';
 import { createPricingWork } from '../../../../../../packages/plugins/design/src/testkit/pricingWork';
 import { designWorkCover } from '../../../../../../packages/plugins/design/src/ui/native/designCatalog';
 import { useDesignCover, useDesignCovers } from '../../../../../../packages/plugins/design/src/ui/native/DesignSpecimenCards';
@@ -304,19 +305,18 @@ describe('HostedArtifactFrame native adapter', () => {
             body: JSON.stringify(createPricingWork()), ownerAccountId: 'person', access: 'owner',
             seq: 1, createdAt: 1, updatedAt: 1, revision: { headerVersion: 1, bodyVersion: 1 },
         };
-        const hostApi = {
-            executeAction: async (action: string, input?: { kind?: string }) => {
+        const hostApi: PluginUiHostApi = {
+            ...createHostApiStub(context),
+            executeAction: (async (action: string, input?: { kind?: string }) => {
                 if (action === 'artifact.list') return { items: input?.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? [artifact] : [] };
                 if (action === 'artifact.get') return { artifact };
                 if (action === 'artifact.folders.list') {
                     return { status: 'ready', items: [], revision: 1, coverage: 'complete', nextCursor: null, placements: [] };
                 }
                 return { items: [], preferences: {} };
-            },
-            context: async () => context,
-            watchContext: async () => ({ dispose() {} }),
+            }) as PluginUiHostApi['executeAction'],
             readResource: async () => { throw new Error('Design Home reads through Artifact Actions.'); },
-        } as unknown as PluginUiHostApi;
+        };
         const tracker = {
             onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
             getLayoutRevision: () => 0,

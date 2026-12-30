@@ -446,7 +446,7 @@ describe('WorkBoard widgets', () => {
         };
         const settled = await titleOf('current');
         expect(settled.loading).toBe(false);
-        expect(settled.title).toBe(t('sessionBoard.item.pluginUnavailable.title'));
+        expect(settled.title).toBe(t('projects.widgets.pluginNotSetUp'));
         const pending = await titleOf('establishing');
         expect(pending.loading).toBe(true);
     });
