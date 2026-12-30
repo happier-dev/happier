@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { isWorkspaceWriteDeniedByRole } from '@/agent/permissions/workspaceWritePolicy';
 import {
   resolveHappierActionForMcpToolName,
   resolveProviderPermissionForHappierAction,
@@ -128,6 +130,25 @@ describe('resolveProviderPermissionForHappierAction', () => {
       })).toMatchObject({ decision: 'denied', actionId: 'session.board.item.remove', reasonCode: 'permission_exceeds_ceiling' });
     },
   );
+
+  it('reads a tester’s call the same whether the Agent sends its input as an object or as JSON text', () => {
+    const view = { browserSessionId: 'tester-session', viewId: 'admitted-view' };
+    const ask = (input: Readonly<Record<string, unknown>>, reviewVerification = { reviewId: 'review', verify: true as const,
+      tryIt: { browserSessionId: view.browserSessionId, viewIds: [view.viewId], origin: 'http://localhost:39430' } }) => [input, JSON.stringify(input)]
+      .map(sent => resolveProviderPermissionForHappierAction({ toolName: 'mcp__happier__action_execute', permissionMode: 'read-only',
+        input: { actionId: 'browser.automation.navigate', input: sent }, reviewVerification }).decision);
+    expect(ask({ ...view, url: 'http://localhost:39430/' })).toEqual(['approved', 'approved']);
+    expect(ask({ ...view, viewId: 'another-view', url: 'http://localhost:39430/' })).toEqual(['denied', 'denied']);
+  });
+
+  it('refuses a workspace write sent as JSON text like the same write sent as an object', () => {
+    const contentPolicy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const input = { sessionId: 'mine', targetMachineId: 'other', workspaceAction: { kind: 'copy_once',
+      contentPolicy: { ...contentPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(contentPolicy) } } };
+    const denied = (sent: unknown) => isWorkspaceWriteDeniedByRole({ workspaceWrites: 'deny', toolName: 'mcp__happier__action_execute',
+      toolInput: { actionId: 'session.handoff', input: sent } });
+    expect([input, JSON.stringify(input)].map(denied)).toEqual([true, true]);
+  });
 
   it('keeps plan mode reversible through its own session mode and goal controls', () => {
     const callerSession = { sessionId: 'caller-session', serverId: 'home' };

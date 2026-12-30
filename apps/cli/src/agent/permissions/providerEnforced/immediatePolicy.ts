@@ -1,6 +1,5 @@
 import type { SessionModeKind } from '@happier-dev/agents';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
-import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
@@ -239,13 +238,12 @@ export function resolveImmediateToolPermission(input: Readonly<{
     return native({ decision: isSharedPermissionSafeToolName(toolName) ? 'approved' : 'denied' });
   }
   if (action.decision) {
-    if (session && action.decision === 'denied'
-      && action.actionId === SESSION_PENDING_SEND_NOW_ACTION_ID_V1
-      && facts.effective.authority === 'admittedSessionInputV1'
-      && context?.causalPermissionAuthority?.admittedPermissionCeiling === 'read-only'
+    if (session && !run && action.decision === 'denied'
+      && facts.effective.authority === 'admittedSessionInputV1' && !context?.requireExplicitApproval
       && toolName.startsWith(formatMcpToolWireNameV1('happier', ''))
       && mcpContext?.hasManagedHappierMcp && !selectedTool) {
-      // The mounted bridge reports the ceiling. The Action ingress owns enforcement.
+      // The Action ingress refuses this call and says why; an Agent's own refusal often only says that a person
+      // rejected it. It knows the turn's mode only from an admitted authority, and a Run's limits not at all.
       return native({ decision: 'approved' }, 'managed_mcp_transport');
     }
     const { actionId: _actionId, ...decision } = action;

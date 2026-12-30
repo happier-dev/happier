@@ -45,7 +45,8 @@ export function resolveHappierActionInvocation(params: HappierToolCall): Readonl
   if (firstPartyToolName === 'action_execute') {
     const args = readRecord(params.input);
     const spec = findActionSpec(normalizeToolName(args.actionId));
-    return spec ? { actionId: spec.id, input: args.input } : null;
+    // Some Agents send the input as JSON text. Every check reads here what the Action will run with.
+    return spec ? { actionId: spec.id, input: normalizeActionExecuteInput(args.input) } : null;
   }
   const actionId = getEquivalentActionIdForBuiltInTool(firstPartyToolName);
   const spec = actionId ? findActionSpec(actionId) : null;
@@ -75,7 +76,7 @@ export function resolveProviderPermissionForHappierAction(params: HappierToolCal
   return {
     ...resolveHappierActionPermission({
       spec: getActionSpec(invocation.actionId), permissionMode: params.permissionMode,
-      input: params.permissionMode === 'plan' ? normalizeActionExecuteInput(invocation.input) : invocation.input,
+      input: invocation.input,
       callerSession, callerIsSession: params.callerIsSession, defaultSessionId: callerSession?.sessionId,
       reviewVerification: params.reviewVerification,
     }),

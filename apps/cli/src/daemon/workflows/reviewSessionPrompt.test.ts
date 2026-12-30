@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { matchesAdmittedReviewVerificationAction } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { renderWorkflowSessionStepInput } from './sessionStepExecutor';
 
@@ -32,4 +34,28 @@ it('leaves ordinary Session inputs free of review finding instructions', () => {
   expect(prompt).toContain('Be concise.\n\nExplain the module.');
   expect(prompt).not.toContain('complete current findings set');
   expect(prompt).not.toContain('quality.score');
+});
+
+it.each([['with a sign-in', { signIn: { profileId: 'work' } }], ['without one', {}]] as const)('hands a tester calls %s that its own admission and the Actions accept as they stand', (_name, signIn) => {
+  const url = 'http://localhost:39430/invoices';
+  const prompt = renderWorkflowSessionStepInput({ invocationRecordId: 'invocation', input: { text: 'Save a filter.', values: [
+    { kind: 'review_session.v1', reviewerId: 'tester', tryIt: { app: { url }, ...signIn, targets: [
+      { targetId: 'laptop', kind: 'browser', viewport: { width: 1280, height: 800 } }, { targetId: 'narrow', kind: 'browser', viewport: { width: 333, height: 700 } }] } },
+    { reviewRound: { reviewId: 'review', roundOrdinal: 1 } },
+  ] }, result: { kind: 'text' } });
+  const views = JSON.parse(prompt.match(/Try only these targets[^\n]*: (\[.*\])/)![1]!) as { viewId: string }[];
+  const scope = { reviewId: 'review', verify: true as const, tryIt: { browserSessionId: 'tester-session', viewIds: views.map(view => view.viewId),
+    origin: 'http://localhost:39430', ...('signIn' in signIn ? { profileId: signIn.signIn.profileId } : {}) } };
+  const calls = [...prompt.replaceAll('<this Session ID>', 'tester-session').matchAll(/^- [^\n]*: (browser\.[\w.]+) (\{.*\})$/gm)];
+  expect(calls.map(call => call[1])).toEqual([1, 2].flatMap(() => ['browser.view.open', 'browser.view.setViewport', 'browser.recording.start', 'browser.recording.stop']));
+  const step: unknown = JSON.parse(prompt.replaceAll('<viewId>', views[0]!.viewId).match(/^Every browser\.automation call except status and cancelActive also takes (\{.*\}), with/m)![1]!);
+  for (const actionKind of ['snapshot', 'navigate'] as const) {
+    expect(getActionSpec(`browser.automation.${actionKind}`).inputSchema.safeParse({ ...step as object, actionKind,
+      ...(actionKind === 'navigate' ? { payload: { url } } : {}) }), actionKind).toMatchObject({ success: true });
+  }
+  for (const [, id, json] of calls) {
+    const input: unknown = JSON.parse(json!);
+    expect(getActionSpec(id as 'browser.view.open').inputSchema.safeParse(input), id).toMatchObject({ success: true });
+    expect(matchesAdmittedReviewVerificationAction(scope, id!, input), id).toBe(true);
+  }
 });

@@ -772,6 +772,31 @@ export function renderWorkflowSessionStepInput(params: WorkflowSessionStepPrompt
   return renderSessionStepPrompt(params, review, resolveWorkflowTryItViews(review, params.invocationRecordId));
 }
 
+const TRY_IT_AUTOMATION_FIELDS = { v: 1, automationRequestId: '<new ID>', browserSessionId: '<this Session ID>', viewId: '<viewId>', navigationGeneration: 0,
+  requestedBy: 'agent', requesterRef: { kind: 'session', id: '<this Session ID>' }, actionKind: 'snapshot', timeoutMs: 30_000 };
+
+/** The host knows every technical value of these calls; a tester that has to find them itself gets them refused. */
+function describeTryItViewCalls(
+  tryIt: NonNullable<NonNullable<ReturnType<typeof readWorkflowSessionReviewStep>>['tryIt']>,
+  target: NonNullable<ReturnType<typeof resolveWorkflowTryItViews>>[number],
+): readonly string[] {
+  const view = { browserSessionId: '<this Session ID>', viewId: target.viewId };
+  const profile = tryIt.signIn ? { profileId: tryIt.signIn.profileId } : {};
+  const emulation = target.presetId ? { kind: 'preset', presetId: target.presetId }
+    : target.viewport ? { kind: 'custom', width: target.viewport.width, height: target.viewport.height } : null;
+  return [
+    `- ${JSON.stringify(target.targetId)}, open: browser.view.open ${JSON.stringify({ ...view, commandId: `open-${target.viewId}`, kind: 'openView', platform: 'web',
+      engineOverride: 'managed', ...profile, target: { kind: 'externalUrl', targetId: target.targetId, url: tryIt.app.url } })}`,
+    ...(emulation ? [`- ${JSON.stringify(target.targetId)}, size: browser.view.setViewport ${JSON.stringify({ ...view,
+      commandId: `size-${target.viewId}`, kind: 'setViewport', emulation })}`] : []),
+    `- ${JSON.stringify(target.targetId)}, record before the first step: ${BROWSER_RECORDING_ACTION_IDS_V1.start} ${JSON.stringify({ ...view, ...profile,
+      targetKind: 'externalUrl', adapterKind: 'chromiumSidecar', renderEngineKind: 'streamedSurface', captureKind: 'cdpScreencast',
+      fidelity: 'cdp', navigationGeneration: 0, mimeType: 'video/mp4', retentionClass: 'preSend' })}`,
+    `- ${JSON.stringify(target.targetId)}, after its last step: ${BROWSER_RECORDING_ACTION_IDS_V1.stop} ${JSON.stringify({
+      recordingId: '<recordingId from the start>', expectedView: view, navigationGenerationEnd: 0 })}`,
+  ];
+}
+
 function renderSessionStepPrompt(
   params: WorkflowSessionStepPromptInput,
   review: ReturnType<typeof readWorkflowSessionReviewStep>,
@@ -793,9 +818,12 @@ function renderSessionStepPrompt(
   const reviewGuidance = review && !tryIt
     ? `\n\n${REVIEW_CURRENT_FINDINGS_GUIDANCE}\nRate the quality of the reviewed changes from 1 to 5 in quality.score, with a one-line rationale in quality.rationale.`
     : '';
-  const tryItGuidance = viewInstruction && tryIt ? `\n\n${viewInstruction}
-Open ${tryIt.app.url} on each listed viewId with this Session as browserSessionId. Use the managed browser and set the listed viewport preset before testing. If a requested size is unavailable, explain the missing coverage.
-${tryIt.signIn ? `Use Browser profile ${JSON.stringify(tryIt.signIn.profileId)}. Follow the Browser's ordinary sign-in and approval controls.\n` : ''}Use ${BROWSER_RECORDING_ACTION_IDS_V1.start} on each tested view${tryIt.signIn ? ', passing the selected Browser profile as profileId' : ' with profileId omitted'}, and ${BROWSER_RECORDING_ACTION_IDS_V1.stop} after the final step, passing that view's browserSessionId and viewId as expectedView. Keep the Browser open until you return the report and keep workspace files read-only.
+  const tryItGuidance = targets && tryIt ? `\n\n${viewInstruction}
+Make these calls as they stand, in this order, with this Session's own ID as browserSessionId. If a requested size is unavailable, explain the missing coverage.
+${targets.flatMap(target => describeTryItViewCalls(tryIt, target)).join('\n')}
+${tryIt.signIn ? "Follow the Browser's ordinary sign-in and approval controls.\n" : ''}Keep the Browser open until you return the report and keep workspace files read-only.
+Every browser.automation call except status and cancelActive also takes ${JSON.stringify(TRY_IT_AUTOMATION_FIELDS)}, with actionKind the last part of its Action ID and a new automationRequestId each time.
+A freshly opened page has navigationGeneration 0. Afterwards use the number in the latest answer, also for navigationGenerationEnd.
 Use browser.automation.check for each expectation. If the check is unavailable, use waitFor or queryElements and describe the outcome. Include the automation request IDs for your steps.
 Name each scenario, each step and its target. Use not_run or could_not_do for steps you could not verify. Do not copy secrets into the report. Link a finding using its tryItStep address.
 Do not repeat values you entered in the report’s words.` : '';
