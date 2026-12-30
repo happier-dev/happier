@@ -2,7 +2,7 @@ import type { WorkspaceUrlTransport } from './workspaceNavigationAdapter';
 import type { WorkspaceNavigationEntry } from './workspaceNavigationHistory';
 import { interceptUnsavedChangesBrowserPopState } from '@/utils/navigation/runGuardedNavigation';
 import { readBrowserHistoryIndex, readBrowserHistoryNavigationAvailability } from '@/utils/navigation/browserHistoryNavigation';
-import { attachWorkspaceBrowserEntryKey, readAdmittedWorkspaceEntryHref, readWorkspaceBrowserEntryKey, setAdmittedWorkspaceEntryHref } from './workspaceBrowserHistory';
+import { attachWorkspaceBrowserEntryKey, hasWorkspaceRetainedDetailsBack, readAdmittedWorkspaceEntryHref, readWorkspaceBrowserEntryKey, setAdmittedWorkspaceEntryHref } from './workspaceBrowserHistory';
 
 export { bindWorkspaceBrowserHistory, installWorkspaceBrowserHistory } from './workspaceBrowserHistory';
 
@@ -33,12 +33,12 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
     let currentPosition: number | null = null;
     let authorizedPosition: number | null = null;
     let pending: { sourcePosition: number; delta: number; deciding: boolean; entry?: WorkspaceNavigationEntry } | null = null;
-    const writeHref = (href: string, replace: boolean) => {
+    const writeHref = (href: string, replace: boolean, retainedDetailsBack = false) => {
         pending = null;
         authorizedPosition = null;
         const state = replace ? input.history.state : null;
         const key = readWorkspaceBrowserEntryKey(state) ?? input.createId();
-        const next = attachWorkspaceBrowserEntryKey(state, key);
+        const next = attachWorkspaceBrowserEntryKey(state, key, retainedDetailsBack);
         if (replace) input.history.replaceState(next, '', href);
         else input.history.pushState(next, '', href);
         return key;
@@ -68,6 +68,9 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
             const availability = readBrowserHistoryNavigationAvailability(input.history);
             return availability ? direction === -1 ? availability.canNavigateBack : availability.canNavigateForward : undefined;
         },
+        hasRetainedDetailsBack() {
+            return hasWorkspaceRetainedDetailsBack(input.history.state);
+        },
         adoptCurrent(entry, position) {
             pending = null;
             authorizedPosition = null;
@@ -81,7 +84,10 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
         },
         commit(href, entry, replace, position) {
             setAdmittedWorkspaceEntryHref(null);
-            const key = writeHref(href, replace);
+            // The adapter already admitted the opener as the preceding entry.
+            // Keep that fact on the native entry that survives a page reload.
+            const retainedDetailsBack = entry.target.kind === 'sessionDetails' && entry.retainedFromTabId !== undefined;
+            const key = writeHref(href, replace, retainedDetailsBack);
             currentPosition = readBrowserHistoryIndex(input.history) ?? position;
             entries.set(key, { entry, position, browserPosition: currentPosition });
             // The workspace admitted this URL. Expo may still serialize its parent

@@ -55,6 +55,7 @@ export type WorkspaceUrlTransport = Readonly<{
     traverse?: (direction: -1 | 1) => void;
     /** The browser retains entry positions across reloads; native transports use the local history. */
     canTraverse?: (direction: -1 | 1) => boolean | undefined;
+    hasRetainedDetailsBack?: () => boolean;
 }>;
 
 /** The Projects list's open: the Project at its overview with only its checkout selection. */
@@ -383,9 +384,11 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
         canReturnToRetained(tabId: string): boolean {
             const current = history.entries[history.index];
             const preceding = history.entries[history.index - 1];
-            return this.canGoBack && current?.tabId === tabId && focusedEntry().tabId === tabId
-                && preceding !== undefined && current.retainedFromTabId === preceding.tabId
-                && input.getState().tabs[preceding.tabId] !== undefined;
+            if (!this.canGoBack || current?.tabId !== tabId || focusedEntry().tabId !== tabId) return false;
+            if (preceding) {
+                return current.retainedFromTabId === preceding.tabId && input.getState().tabs[preceding.tabId] !== undefined;
+            }
+            return current.target.kind === 'sessionDetails' && input.transport.hasRetainedDetailsBack?.() === true;
         },
         findOpenHref(href: string): WorkspaceOpenDestination | null {
             const target = resolveOpenTarget(href);

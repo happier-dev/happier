@@ -151,6 +151,59 @@ describe('workspace browser URL transport', () => {
         }
     });
 
+    it('returns a reloaded phone Details page to the Files address that opened it', async () => {
+        const catalog = resolveCompactAppDestinations({ builtins: { externalSessions: false, inbox: false, workflows: false, friends: false }, pages: [] });
+        const files = '/session/reopen?mobileSurface=browse';
+        const details = '/session/reopen/details?details=file&path=prices.xlsx';
+        let id = 0;
+        const href = () => window.location.pathname + window.location.search;
+        const mount = () => {
+            let layout = createWorkspaceState({ id: 'tab', target: { kind: 'newTab', params: {} }, pinned: false, preview: true });
+            const transport = createWorkspaceBrowserTransport({
+                history: window.history, getHref: href, createId: () => `workspace:${++id}`,
+                mirror: (url) => window.history.replaceState({ id: 'expo' }, '', url),
+                accept: (url, entry, position) => adapter.acceptUrl(url, entry, position),
+            });
+            const adapter = createWorkspaceNavigationAdapter({
+                getCatalog: () => catalog, getState: () => layout,
+                dispatch: action => { layout = reduceWorkspaceState(layout, action); },
+                transport, createId: () => `tab:${++id}`, onChange: () => {},
+            });
+            adapter.initialize(href());
+            return { adapter, transport, selected: () => layout.tabs[layout.groups[layout.focusedGroupId].activeTabId] };
+        };
+        installWorkspaceBrowserHistory();
+        window.history.pushState({ id: 'files' }, '', files);
+        const first = mount();
+        expect(first.adapter.openHref(details, { retainSourceTab: true })).toBe(true);
+        expect(first.adapter.canReturnToRetained(first.selected().id)).toBe(true);
+
+        const reloaded = mount();
+        const traversed = createDeferred<void>();
+        const unbind = bindWorkspaceBrowserHistory({ acceptPopState: (state, event) => {
+            const accepted = reloaded.transport.acceptPopState(state, event);
+            traversed.resolve();
+            return accepted;
+        } });
+        try {
+            expect(reloaded.selected().target.kind).toBe('sessionDetails');
+            expect(reloaded.adapter.canReturnToRetained(reloaded.selected().id)).toBe(true);
+            reloaded.adapter.step(-1);
+            await traversed.promise;
+            expect(href()).toBe(files);
+            expect(reloaded.selected().target.params.mobileSurface).toBe('browse');
+
+            // A new address entry may still have native Back history with no Files opener.
+            window.history.pushState({ id: 'address' }, '', details);
+            const addressed = mount();
+            expect(addressed.adapter.canGoBack).toBe(true);
+            expect(addressed.adapter.canReturnToRetained(addressed.selected().id)).toBe(false);
+        } finally {
+            unbind();
+            reloaded.transport.enterHref('/', true);
+        }
+    });
+
     it('enables Forward after pushing a detail and returning with Previous', () => {
         const catalog = resolveCompactAppDestinations({ builtins: { externalSessions: false, inbox: false, workflows: false, friends: false }, pages: [] });
         let layout = createWorkspaceState({ id: 'A', target: { kind: 'session', params: { id: 'A1' } }, pinned: false, preview: false });

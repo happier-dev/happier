@@ -11,6 +11,7 @@ let releaseBrowserHistoryNavigation: (() => void) | null = null;
 let admittedEntryHref: string | null = null;
 const admittedEntryListeners = new Set<() => void>();
 const WORKSPACE_ENTRY_KEY = '__happierWorkspaceBrowserEntry';
+const RETAINED_DETAILS_BACK_KEY = '__happierWorkspaceRetainedDetailsBack';
 const WIZARD_ENTRY_KEY = '__happierWizardBrowserEntry';
 let currentBrowserPosition: number | undefined;
 let restoringOverlayPosition: number | undefined;
@@ -45,8 +46,18 @@ export function readWorkspaceBrowserEntryKey(state: unknown): string | null {
     return typeof key === 'string' ? key : null;
 }
 
-export function attachWorkspaceBrowserEntryKey(state: unknown, key: string): Record<string, unknown> {
-    return { ...(state && typeof state === 'object' ? state : {}), [WORKSPACE_ENTRY_KEY]: key };
+export function hasWorkspaceRetainedDetailsBack(state: unknown): boolean {
+    return state !== null && typeof state === 'object'
+        && (state as Record<string, unknown>)[RETAINED_DETAILS_BACK_KEY] === true;
+}
+
+export function attachWorkspaceBrowserEntryKey(state: unknown, key: string, retainedDetailsBack = false): Record<string, unknown> {
+    const next: Record<string, unknown> = {
+        ...(state && typeof state === 'object' ? state : {}), [WORKSPACE_ENTRY_KEY]: key,
+    };
+    if (retainedDetailsBack) next[RETAINED_DETAILS_BACK_KEY] = true;
+    else delete next[RETAINED_DETAILS_BACK_KEY];
+    return next;
 }
 
 export function readAdmittedWorkspaceEntryHref(): string | null {
@@ -183,7 +194,10 @@ export function installWorkspaceBrowserHistory(): void {
                 // Expo can replace its navigator state without leaving the native
                 // entry. Preserve the owner only while mirroring that address.
                 const key = readWorkspaceBrowserEntryKey(target.history.state);
-                if (key !== null) return { state: attachWorkspaceBrowserEntryKey(clean, key), url: projected };
+                if (key !== null) return {
+                    state: attachWorkspaceBrowserEntryKey(clean, key, hasWorkspaceRetainedDetailsBack(target.history.state)),
+                    url: projected,
+                };
                 const position = readWizardEntryPosition(target.history.state);
                 if (position !== undefined) {
                     const next = clean !== null && typeof clean === 'object' ? clean : {};
