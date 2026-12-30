@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveDeploymentTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
@@ -54,7 +55,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createDeploymentActions } = await import('./deploymentActions');
-const { privateDeploymentReview } = await import('./deploymentPresentation');
+const { readHostedDeploymentTarget } = await import('./deploymentPresentation');
 const { DeploymentPrivateVercelSheet } = await import('./DeploymentPrivateVercelSheet');
 const { DeploymentPlatformTargetEditor, showDeploymentPlatformTargetSheet } = await import('./DeploymentPlatformTargetSheet');
 const { DeploymentEnvironmentDraft } = await import('./DeploymentEnvironmentDraft');
@@ -324,7 +325,7 @@ it.each(['linked', 'draft'] as const)('uses the enrolled destination from the mo
     const { serverId, screen, account, enrollment, installed, frame } = await openSheet(`mounted-${mode}`, 1, mode);
     const inspections: SignedPrivateBrokerOperationV1[] = [];
     const links: Array<ReturnType<typeof DeploymentHostedTargetLinkInputV1Schema.parse>> = [];
-    const linked = { ok: true, environmentId: 'environment', revision: 2, targetLinkId: 'vercel-link', targetLinkRevision: 1 };
+    const linked = { ok: true, environmentId: 'environment', revision: 2, targetLinkRevision: 1 };
     const { providerAccountId, providerProjectId } = enrollment.target;
     const inspected: ReturnType<typeof readDeploymentTargetInspectionV1>[] = [];
     const fetchVercel: typeof fetch = async (url, init) => {
@@ -355,8 +356,9 @@ it.each(['linked', 'draft'] as const)('uses the enrolled destination from the mo
         return { body: result };
     } });
     homes.answer(serverId, 'POST /v1/deployments/environments/environment/targets', { select: input => {
-        links.push(DeploymentHostedTargetLinkInputV1Schema.parse(input));
-        return { body: linked };
+        const link = DeploymentHostedTargetLinkInputV1Schema.parse(input);
+        links.push(link);
+        return { body: { ...linked, targetLinkId: deriveDeploymentTargetLinkIdV1(linked.environmentId, link.requestKey) } };
     } });
     const creates: unknown[] = [];
     homes.answer(serverId, 'POST /v1/deployments/environments', { select: input => {
@@ -389,21 +391,25 @@ it.each(['linked', 'draft'] as const)('uses the enrolled destination from the mo
             await waitForHomeGovernance(() => expect(screen.findByTestId(linkButton)).not.toBeNull());
             await screen.pressByTestIdAsync(linkButton);
         }
-        await waitForHomeGovernance(() => expect(links).toEqual([expect.objectContaining({ hostedProvider: { t: 'plain', v: ready.provider } })]));
+        await waitForHomeGovernance(() => expect(links).toEqual([expect.objectContaining({
+            hostedProvider: { t: 'plain', v: { ...ready.provider, targetClaim: { v: 1, signature: expect.any(String) } } },
+        })]));
         if (mode === 'draft') return;
 
-        const provider = links[0].hostedProvider.v;
-        const principal = provider.credentialPrincipal;
-        if (principal?.kind !== 'account' || principal.target.kind !== 'hosted') throw new Error('Missing private Broker custody on linked target');
-        const { hostedCredential } = principal.target;
-        const { environmentId, targetLinkId, targetLinkRevision } = linked;
+        const [link] = links;
+        const provider = link.hostedProvider.v;
+        const { environmentId, targetLinkRevision } = linked;
+        const targetLinkId = deriveDeploymentTargetLinkIdV1(environmentId, link.requestKey);
         const projectSourceId = enrollment.target.projectSourceId;
         const environmentPath = `/v1/deployments/environments/${environmentId}`;
-        const detail = createDeploymentEnvironmentDetailV1();
-        homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true,
-            environment: { ...detail.environment, id: environmentId, projectSourceId, controllerMachineId: null },
-            targetLinks: detail.targetLinks.map(item => item.targetLink),
-        } });
+        const base = createDeploymentEnvironmentDetailV1();
+        const environment = { ...base.environment, id: environmentId, projectSourceId, controllerMachineId: null, revision: linked.revision };
+        const targetLink = createDeploymentTargetLinkHeaderV1({ id: targetLinkId, environmentId, revision: targetLinkRevision,
+            targetKind: link.targetKind, source: link.source, machines: [], members: [] });
+        homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
+        const reviewed = readHostedDeploymentTarget({ environment, runtimeTargetLink: targetLink, targetLinks: [{ targetLink, content: provider }] },
+            targetLinkId, { operation: 'vercel.deploy', branch: 'main' });
+        if (!reviewed) throw new Error('Missing private Broker custody on linked target');
         const deployed: Array<ReturnType<typeof DeploymentHostedDeployAdmissionInputV1Schema.parse>> = [];
         const receipt = { ok: true, environmentId, revision: 3, deploymentId: 'deployment', deploymentRevision: 1, state: 'queued' };
         homes.answer(serverId, `POST ${environmentPath}/deploy`, { select: input => {
@@ -411,9 +417,7 @@ it.each(['linked', 'draft'] as const)('uses the enrolled destination from the mo
             return { body: receipt };
         } });
         const actions = createDeploymentActions(account.accountLifetime, projectSourceId);
-        await expect(actions.deploy({ environmentId, targetLinkId, hostedCredential, branch: 'main', ...privateDeploymentReview({
-            environmentId, projectSourceId, targetLinkId, expectedTargetLinkRevision: targetLinkRevision, hostedCredential, provider,
-        }, { operation: 'vercel.deploy', branch: 'main' }) }, { confirmed: true })).resolves.toEqual(receipt);
+        await expect(actions.deploy({ environmentId, branch: 'main', ...reviewed }, { confirmed: true })).resolves.toEqual(receipt);
         expect(deployed).toEqual([expect.objectContaining({ brokerEffect: expect.objectContaining({ request: expect.objectContaining({
             operation: 'vercel.deploy', targetLinkId, expectedTargetLinkRevision: targetLinkRevision, providerProjectId,
             providerEnvironment: provider.providerEnvironment,
