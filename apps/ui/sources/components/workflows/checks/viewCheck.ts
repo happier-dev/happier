@@ -26,7 +26,7 @@ export type CheckSide = 'above' | 'below';
 export type CheckSchedule = Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
 export type ViewCheckSource = Readonly<{
     viewRef: AnalyticsViewSeriesInputV1['viewRef'];
-    granularity: WorkflowAnomalyBacktestInputV1['granularity'];
+    granularity: Extract<WorkflowAnomalyBacktestInputV1, Readonly<{ granularity: unknown }>>['granularity'];
 }>;
 /** How sure the check is before it tells: readings in a row, the least count behind a reading, and a further limit that tells right away. */
 export type CheckCare = Readonly<{ readings: number; atLeast: number | null; secondLimit: number | null }>;
