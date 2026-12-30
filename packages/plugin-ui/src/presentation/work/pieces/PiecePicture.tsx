@@ -358,13 +358,19 @@ const MINI_INK: Record<PiecePictureMark['state'], number> = {
 };
 
 /** One piece by itself, in front of its name: the picture's own mark. */
-export const PieceMark = memo(function PieceMark(props: Readonly<{ state: PiecePictureMark['state']; size: number; /** An agent, not a piece. */ round?: boolean; theme?: HappierWorkTheme }>): ReactElement {
-  const { round = false, size, state } = props;
+export const PieceMark = memo(function PieceMark(props: Readonly<{ state: PiecePictureMark['state']; size: number; /** An agent, not a piece. */ round?: boolean;
+  /** The name of a group with nothing in it: the same mark, without its colour. */ quiet?: boolean; theme?: HappierWorkTheme }>): ReactElement {
+  const { quiet = false, round = false, size, state } = props;
   const theme = useHappierWorkTheme(props.theme);
   const layout = useMemo((): PiecePictureLayout => ({
     width: size, height: size, spans: [], boxes: [{ key: 'piece', x: 0, y: 0, size, mark: { key: 'piece', state, step: 0, ...(round ? { agent: true } : {}) } }],
   }), [round, size, state]);
-  return <Svg width={size} height={size} pointerEvents="none"><PieceMarks layout={layout} theme={theme} /></Svg>;
+  const level = quiet ? LEVEL[state] : undefined;
+  const box = layout.boxes[0]!;
+  return <Svg width={size} height={size} pointerEvents="none">{level === undefined ? <PieceMarks layout={layout} theme={theme} /> : <>
+    <Path d={shape(box, 0)} fill={theme.colors.text} fillOpacity={0.08} />
+    <Path d={shape(box, 0, level)} fill={theme.colors.text} fillOpacity={0.2} />
+  </>}</Svg>;
 });
 
 /** The same marks beside a group's name, in a row or on a closed box of Flow. Its row says the numbers. */

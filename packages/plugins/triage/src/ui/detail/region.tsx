@@ -1323,8 +1323,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     statusOffered,
     pullRequestStatusReading: statusReading,
     pullRequestDetailFailed: detailFailed,
+    taskList: props.taskInventory?.list,
     text,
-  }), [detailFailed, detailSourceStatus, linkedSessions, linkedSessionsHasMore, props.connectionLabel, props.lanes, pullRequestStatus, row, sourceDescriptor, statusOffered, statusReading, text]);
+  }), [detailFailed, detailSourceStatus, linkedSessions, linkedSessionsHasMore, props.connectionLabel, props.lanes, props.taskInventory?.list, pullRequestStatus, row, sourceDescriptor, statusOffered, statusReading, text]);
 
   const completePostMutation = props.completePostMutation;
   const onTaskGraphChanged = props.onTaskGraphChanged;

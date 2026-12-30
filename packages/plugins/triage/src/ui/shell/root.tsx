@@ -2988,6 +2988,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     sourceDescriptor: readSourceDescriptor(selectedRow.entryRef.source),
     linkedSessions: [],
     linkedSessionsHasMore: false,
+    taskList: taskInventory.list,
     text,
   });
   const detailHeader = React.useCallback((key: string) => {
@@ -3008,11 +3009,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       lanes: window.readOwner?.getSnapshot().window?.lanes ?? listWindow?.window.lanes ?? [],
       connectionLabel: selectedConnectionLabel,
       sourceDescriptor: readSourceDescriptor(detail.entryRef.source),
-      linkedSessions: [], linkedSessionsHasMore: false, text,
+      linkedSessions: [], linkedSessionsHasMore: false, taskList: taskInventory.list, text,
     });
     return renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(),
       pin: { row: projectTriageWindowRow(detail, pinsByEntry, { text }), handlers: pinHandlers } });
-  }, [detailHeader, listWindow?.window.lanes, pinHandlers, pinsByEntry, readSourceDescriptor, selectedConnectionLabel, selectedWindowRow?.selected, surfaceContext.locale, text, window.readOwner]);
+  }, [detailHeader, listWindow?.window.lanes, pinHandlers, pinsByEntry, readSourceDescriptor, selectedConnectionLabel, selectedWindowRow?.selected, surfaceContext.locale, taskInventory.list, text, window.readOwner]);
   /** The window-honesty line (COLLECTION.md §2): how many rows are loaded and which connections have more. */
   const windowStatement = readTriageWindowStatementV1({
     loadedCount: rowCount,

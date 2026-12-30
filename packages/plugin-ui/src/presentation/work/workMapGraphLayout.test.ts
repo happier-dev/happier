@@ -107,6 +107,7 @@ describe('layoutWorkMapGraph', () => {
       { nodeId: 'build', x: 0, y: 104, width: 340, height: 68 },
     ]);
     expect(graph.spinePath).not.toBe('');
+    expect(graph.spineDots).toEqual([{ x: 170, y: 86 }]);
     expect(graph.lines).toMatchObject([
       { edge: betweenPhases, from: 'decide', to: 'build' },
       { edge: anotherCrossing, from: 'decide', to: 'build' },

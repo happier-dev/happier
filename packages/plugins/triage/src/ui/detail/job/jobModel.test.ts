@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../internalTasks/identity.js';
 import { projectInternalTaskSessionLinks, type TaskList } from '../../../internalTasks/source.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
-import { buildTriageJob, buildTriageJobContext, phaseNeighbours } from './jobModel.js';
+import { buildTriageJob, buildTriageJobContext, phaseNeighbours, readTriageTaskPlaceV1 } from './jobModel.js';
 
 export const scope = { serverId: 'home', accountId: 'owner' };
 export const ref = (id: string, owner?: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, owner) });
@@ -126,4 +126,20 @@ it('offers only Parent candidates with a known chain outside the opened subtree'
   ]);
   const context = buildTriageJobContext(list, ref('phase'));
   expect(context.readParentKeys?.()).toEqual(new Set(['job', 'sibling'].map(id => triageEntryRowKey(ref(id)))));
+});
+
+it('says which job a Task belongs to, and counts a phase only while all its Tasks can be seen', () => {
+  const list = inventory([
+    task('job', { group: true, title: 'New checkout' }), task('build', { group: true, parentId: 'job' }), task('empty', { group: true, parentId: 'job' }),
+    task('basket', { parentId: 'build' }), task('address', { parentId: 'build' }), task('alone'),
+  ]);
+  const place = (id: string, from: TaskList | undefined = list) => readTriageTaskPlaceV1(from, ref(id));
+  expect(place('build')).toEqual({ job: 'New checkout', phase: true, tasks: 2 });
+  expect(place('empty')).toEqual({ job: 'New checkout', phase: true, tasks: 0 });
+  expect(place('basket')).toEqual({ job: 'New checkout', phase: false, tasks: null });
+  expect(place('job')).toBeNull();
+  expect(place('alone')).toBeNull();
+  expect(readTriageTaskPlaceV1(undefined, ref('build'))).toBeNull();
+  const partly: TaskList = { ...list, unavailableTasks: [{ ownerAccountId: 'owner', id: 'secret' }] as unknown as TaskList['unavailableTasks'] };
+  expect(place('build', partly)).toEqual({ job: 'New checkout', phase: true, tasks: null });
 });

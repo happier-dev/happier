@@ -158,6 +158,30 @@ export function jobInventoryTaskKey(task: Task, viewer: string): string {
   return triageEntryRowKey(internalTaskRef(task.id, task.ownerAccountId ?? viewer, viewer));
 }
 
+/** Where a Task stands: the job it belongs to and, for a phase whose Tasks can all be seen, how many it holds. */
+export type TriageTaskPlaceV1 = Readonly<{ job: string; phase: boolean; tasks: number | null }>;
+
+const indexed = new WeakMap<TaskList, ReturnType<typeof indexTasks>>();
+
+/** `null` for a Task that stands by itself or is a job, and while its list is not known. */
+export function readTriageTaskPlaceV1(list: TaskList | undefined, opened: TriageEntryRefV1): TriageTaskPlaceV1 | null {
+  if (list === undefined || !isInternalTaskReferenceV1(opened)) return null;
+  const viewer = list.scope.accountId;
+  let rows = indexed.get(list);
+  if (rows === undefined) indexed.set(list, rows = indexTasks(list));
+  const row = rows.get(localRefKey(opened, viewer));
+  const seen = new Set<Row>();
+  let job = row?.parent;
+  while (job?.parent !== undefined && !seen.has(job)) {
+    seen.add(job);
+    job = job.parent;
+  }
+  if (row === undefined || job === undefined || job === row) return null;
+  const owner = row.task.ownerAccountId ?? viewer;
+  const complete = owner === viewer && !list.unavailableTasks?.some(task => task.ownerAccountId === owner);
+  return { job: job.task.title, phase: row.group === true, tasks: row.group === true && complete ? row.children.length : null };
+}
+
 export function countJobTaskWaiters(list: TaskList, key: string): number {
   const viewer = list.scope.accountId;
   return list.todos.filter(task => task.blockedBy?.some(blocker =>

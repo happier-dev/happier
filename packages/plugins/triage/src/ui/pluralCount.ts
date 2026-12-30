@@ -11,20 +11,22 @@ export type TriagePluralCountV1 = (
   extra?: Readonly<Record<string, string>>,
 ) => string;
 
+/** The same outside a component. */
+export function readTriagePluralCount(
+  text: (key: string, fallback: string, values?: Record<string, string>) => string, locale: string | undefined,
+  ...[key, count, english, extra]: Parameters<TriagePluralCountV1>
+): string {
+  const values = { ...extra, count: String(count) };
+  const form = getTriagePluralRules(locale).select(count);
+  const other = text(`plugins.triage.${key}.other`, english.other, values);
+  return form === 'other'
+    ? other
+    : text(`plugins.triage.${key}.${form}`, form === 'one' ? english.one : other, values);
+}
+
 /** A count sentence in the reader's plural form, from 'plugins.triage.<key>.<form>' then its '.other', then English. */
 export function useTriagePluralCount(): TriagePluralCountV1 {
   const text = usePluginTranslation();
   const { locale } = useSurfaceContext();
-  const rules = React.useMemo(() => getTriagePluralRules(locale), [locale]);
-  return React.useCallback(
-    (key, count, english, extra) => {
-      const values = { ...extra, count: String(count) };
-      const form = rules.select(count);
-      const other = text(`plugins.triage.${key}.other`, english.other, values);
-      return form === 'other'
-        ? other
-        : text(`plugins.triage.${key}.${form}`, form === 'one' ? english.one : other, values);
-    },
-    [rules, text],
-  );
+  return React.useCallback((...sentence) => readTriagePluralCount(text, locale, ...sentence), [locale, text]);
 }

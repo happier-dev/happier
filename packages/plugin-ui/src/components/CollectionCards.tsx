@@ -436,7 +436,7 @@ const denseCardStyle: HappierPortableStyle = { borderWidth: 1, borderRadius: DEN
   paddingTop: DENSE.cardInsetTop, paddingBottom: DENSE.cardInsetBottom, gap: DENSE.factsGap, pointerEvents: HAPPIER_ROW_CONTENT_POINTER_EVENTS };
 const denseFooterStyle: HappierPortableStyle = { flexDirection: 'row', paddingTop: 3, pointerEvents: HAPPIER_ROW_CONTENT_POINTER_EVENTS };
 /** A column's name with its mark and count, about: only decides how narrow an empty column may get. */
-const emptyColumnNameWidth = (title: string) => 70 + 7 * title.length;
+const emptyColumnNameWidth = (title: string) => 84 + 7 * title.length;
 /** A name wraps between its words; one word too long for the card ends in "…". */
 const denseNameStyle: HappierPortableStyle = { flex: 1, minWidth: 0, ...(Platform.OS === 'web' ? { overflowWrap: 'normal', textOverflow: 'ellipsis' } as object : {}) };
 const denseCheckStyle: HappierPortableStyle = { position: 'absolute', top: 7, right: 7 };
@@ -549,7 +549,9 @@ function BoardColumn<Item>(props: Readonly<{
         <View style={dense ? denseHeaderStyle : card.columnHeaderStyle}>
           <View style={dense ? denseHeaderLineStyle : card.lineStyle}>
             {group.mark ?? null}
-            <HappierText variant={dense ? 'body' : 'label'} tone={HAPPIER_WORK_STATUS_SEMANTIC_TONE[section.items.length > 0 ? group.tone ?? 'neutral' : 'neutral']} style={[titleStyle, { flexShrink: 1 }]}>{group.title}</HappierText>
+            <HappierText variant={dense ? 'body' : 'label'} {...(dense ? { numberOfLines: 1 } : {})}
+              tone={section.items.length > 0 ? HAPPIER_WORK_STATUS_SEMANTIC_TONE[group.tone ?? 'neutral'] : dense ? 'secondary' : HAPPIER_WORK_STATUS_SEMANTIC_TONE.neutral}
+              style={[dense && section.items.length === 0 ? null : titleStyle, { flexShrink: 1 }]}>{group.title}</HappierText>
             <HappierText variant={dense ? 'body' : 'meta'} tone={dense ? 'secondary' : 'muted'} tabularNumbers>{String(dense ? group.count ?? section.items.length : section.items.length)}</HappierText>
             {!dense || group.description === undefined ? null : <HappierText variant="body" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>{group.description}</HappierText>}
           </View>

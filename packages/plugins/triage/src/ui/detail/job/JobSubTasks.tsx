@@ -310,7 +310,7 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
     retainEmpty: false,
   } : ({
     axis: PIECE_GROUP_ORDER.filter(group => STANDING.has(group) && view === 'board' && !(narrow && group === 'needs_you') || pieces.some(piece => piece.group === group))
-      .map(group => ({ key: group, title: words.group[group], count: totals.get(group) ?? 0, mark: <PieceMark state={group} size={TRIAGE_JOB_ROW_MARK_PX} />,
+      .map(group => ({ key: group, title: words.group[group], count: totals.get(group) ?? 0, mark: <PieceMark state={group} size={TRIAGE_JOB_ROW_MARK_PX} quiet={!totals.has(group)} />,
         ...(view === 'board' ? { emptyStatement: text('plugins.triage.tasks.job.nothingHere', 'Nothing here') } : {}),
         ...(ATTENTION.has(group) ? { tone: 'attention' as const } : {}) })),
     groupOf: piece => piece.group,
@@ -330,10 +330,10 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
     wrapItem: (piece, content) => {
       const drawn = wrapJobRow(at, piece.key, <PieceMark state={piece.group} size={TRIAGE_JOB_ROW_MARK_PX} />, content);
       const more = rest.get(piece.key);
-      return more === undefined ? drawn : <Stack gap="xsmall">{drawn}<TriageJobQuietRow
+      return more === undefined ? drawn : <Stack gap="xsmall">{drawn}<TriageJobQuietRow underCards={view === 'board'}
         title={text('plugins.triage.widget.more', '{count} more', { count: more.count })}
         onPress={() => setUnfolded(open => new Set([...open, more.group]))} /></Stack>;
-    } }), [at, rest, row, text]);
+    } }), [at, rest, row, text, view]);
   const useRowActions = React.useCallback((piece: TriageJobPiece): CollectionRowActions => {
     // A row says its step at its end; a card carries it under its facts, and a phone's row is pressed itself.
     const step = view === 'list' && !narrow && (piece.group === 'ready_for_review' || piece.group === 'needs_you')

@@ -1,11 +1,12 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Platform, ScrollView, StyleSheet, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
-import { Path } from 'react-native-svg';
+import { Circle, Path } from 'react-native-svg';
 
 import { useHappierCollectionRowFocus } from '../collection/rowFocus.js';
 import { HappierDisclosureChevron } from '../collection/DisclosureChevron.js';
 import { resolveHappierTreeConnector } from '../collection/treeConnector.js';
 import { HappierDecorativeSvg } from '../content/DecorativeSvg.js';
+import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { useHappierPrecisePointer } from '../interaction/precisePointer.js';
 import type { HappierFocusable, HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
 import { createMapSelection, type MapSelection } from './mapSelection.js';
@@ -43,8 +44,12 @@ function useCurrent<T>(value: T) {
 
 /** The line a closed group ends with, inset like the card's own content. */
 const GROUP_FOOT_HEIGHT = 36;
+/** A phase stands around the cards it holds: rounder and with more air than they are. */
+const GROUP_INSET = 16;
+const GROUP_ROW_STYLE = Object.freeze({ borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx, paddingLeft: GROUP_INSET, paddingRight: GROUP_INSET });
+const SPINE_DOT_RADIUS = 3;
 const GROUP_FOOT_STYLE = Object.freeze({
-  position: 'absolute' as const, left: 14, right: 14, bottom: 0, height: GROUP_FOOT_HEIGHT,
+  position: 'absolute' as const, left: GROUP_INSET, right: GROUP_INSET, bottom: 0, height: GROUP_FOOT_HEIGHT,
   flexDirection: 'row' as const, alignItems: 'center' as const, borderTopWidth: 1,
 });
 
@@ -115,6 +120,7 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
         leading={view.renderLeading?.(node) ?? (group && button
           ? <HappierDisclosureChevron expanded={expanded} color={theme.colors.secondaryText} size={12} /> : null)}
         rowDecoration={view.renderRowDecoration?.(node)}
+        {...(group ? { labelRole: 'mapGroupHeading' as const, rowStyle: GROUP_ROW_STYLE } : {})}
         controls={null}
         controlsOnHover={false}
         detailBelow={false}
@@ -171,9 +177,9 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
       cardHeight: narrow ? 64 : CARD_HEIGHT,
       columnGap: 44,
       rowGap: narrow ? 6 : 8,
-      groupGap: 22,
+      groupGap: 34,
       groupWidth: narrow ? cardWidth : 344,
-      groupHeight: 72,
+      groupHeight: 68,
       groupFootHeight: GROUP_FOOT_HEIGHT,
       groupHeaderHeight: 64,
       groupBodyGap: 12,
@@ -354,6 +360,9 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
                 {editor.selectedEdgePath === null ? null : <path d={editor.selectedEdgePath} stroke={theme.colors.text} />}
                 {editor.livePath}
               </g>
+              <g aria-hidden="true" fill={theme.colors.secondaryText}>
+                {layout.spineDots.map(({ x, y }) => <circle key={y} cx={x} cy={y} r={SPINE_DOT_RADIUS} />)}
+              </g>
               {editor.edgeHitPaths}
             </svg>
             {renderCards}
@@ -372,6 +381,7 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
             <View pointerEvents="none" style={StyleSheet.absoluteFill}>
               <HappierDecorativeSvg width={layout.width} height={layout.height}>
                 <Path d={layout.spinePath} fill="none" stroke={theme.colors.border} strokeWidth={stroke} />
+                {layout.spineDots.map(({ x, y }) => <Circle key={y} cx={x} cy={y} r={SPINE_DOT_RADIUS} fill={theme.colors.secondaryText} />)}
               </HappierDecorativeSvg>
             </View>
             {renderCards}

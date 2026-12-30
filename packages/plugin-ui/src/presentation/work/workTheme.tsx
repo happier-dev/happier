@@ -159,6 +159,7 @@ export type HappierWorkTextRole =
   | 'mapLabelCompact'
   | 'mapHeading'
   | 'mapHeadingCompact'
+  | 'mapGroupHeading'
   | 'mapDetail'
   | 'mapDetailCompact'
   | 'mapLane'
@@ -207,6 +208,8 @@ export const HAPPIER_WORK_TEXT: Readonly<Record<HappierWorkTextRole, HappierWork
   mapLabelCompact: { weight: 'medium', fontSize: 12, lineHeight: 16 },
   mapHeading: { weight: 'semiBold', fontSize: 13, lineHeight: 18 },
   mapHeadingCompact: { weight: 'semiBold', fontSize: 12, lineHeight: 16 },
+  // A phase on a graph names what it holds, so it reads as a heading over the cards inside it (lab `13-2-job-flow`).
+  mapGroupHeading: HAPPIER_TYPE_SCALE.heading,
   // A node's quiet fact after its name ("· 2 lanes"), on the name's line (lab `.wm-forkhd .tx`).
   mapDetail: { weight: 'regular', fontSize: 13, lineHeight: 18 },
   mapDetailCompact: { weight: 'regular', fontSize: 12, lineHeight: 16 },

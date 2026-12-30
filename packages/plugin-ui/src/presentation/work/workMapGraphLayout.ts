@@ -44,6 +44,8 @@ type WorkMapGraphLayout = Readonly<{
   lines: readonly WorkMapGraphLine[];
   visibleIdByNodeId: ReadonlyMap<string, string>;
   spinePath: string;
+  /** The middle of each stretch of the spine. */
+  spineDots: readonly GraphPoint[];
   width: number;
   height: number;
 }>;
@@ -246,6 +248,7 @@ export function layoutWorkMapGraph(
   const cardsById = new Map<string, WorkMapGraphCard>();
   const passesByTarget = new Map<string, LinePass[]>();
   const spine: string[] = [];
+  const spineDots: GraphPoint[] = [];
   const align = (width: number, inner: number) =>
     Math.max(0, (Math.min(width, metrics.visibleWidth ?? width) - inner) / 2);
 
@@ -267,7 +270,10 @@ export function layoutWorkMapGraph(
     let previousBottom: number | undefined;
     for (const { nodeId, top, bottom, headerHeight, body } of section.groups) {
       const headerY = y + top;
-      if (previousBottom !== undefined) spine.push(`M${spineX} ${previousBottom}V${headerY}`);
+      if (previousBottom !== undefined) {
+        spine.push(`M${spineX} ${previousBottom}V${headerY}`);
+        spineDots.push({ x: spineX, y: (previousBottom + headerY) / 2 });
+      }
       placeCard({ nodeId, x: groupX, y: headerY, width: metrics.groupWidth, height: headerHeight });
       if (body) placeSection(body, x + align(section.width, body.width), headerY + headerHeight + bodyGap);
       previousBottom = y + bottom;
@@ -287,5 +293,5 @@ export function layoutWorkMapGraph(
     lines.push({ edge, from, to, ...lineBetween(source, target, horizontal, passesByTarget.get(to) ?? []) });
   }
 
-  return { cards, lines, visibleIdByNodeId, spinePath: spine.join(''), width: root.width, height: root.height };
+  return { cards, lines, visibleIdByNodeId, spinePath: spine.join(''), spineDots, width: root.width, height: root.height };
 }

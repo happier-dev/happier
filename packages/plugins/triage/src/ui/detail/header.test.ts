@@ -15,6 +15,7 @@ import {
 import { REVIEW_TRIAGE_SOURCE_V1, reviewTriageLocalRefV1, type TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 
 import { foldTriagePostMutationObservation, type TriageListLaneV1, type TriageListRowV1 } from '../../projection/listWindow.js';
+import type { TaskList } from '../../internalTasks/source.js';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../internalTasks/contribution.js';
 import { INTERNAL_TASK_SOURCE_LABEL_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { projectTriageDetailHeaderV1, readTriageDetailAttentionReasonV1, readTriageDetailContextLineV1, readTriageDetailLeadV1 } from './header.js';
@@ -130,6 +131,22 @@ describe('projectTriageDetailHeaderV1', () => {
         expect(projected.presence).toBe('absent');
         expect(projected.happierTask).toBe(true);
         expect(header(HEALTHY_LANE).happierTask).toBe(false);
+    });
+
+    it('says which job a Task belongs to in place of who opened it, once the Tasks are read', () => {
+        const task = (id: string, fields: Partial<TaskList['todos'][number]>): TaskList['todos'][number] => ({
+            id, title: id, done: false, state: 'unstarted', createdAt: 1, updatedAt: 1, version: 1, readiness: { ready: true }, ...fields });
+        const taskList: TaskList = { status: 'ok', scope: { serverId: 'home', accountId: 'me' }, undoneOrder: [], completedOrder: [], todos: [
+            task('job', { title: 'New checkout', group: true }), task('build', { group: true, parentId: 'job' }),
+            task('basket', { parentId: 'build' }), task('address', { parentId: 'build' }),
+        ] };
+        const line = (id: string, list?: TaskList) => readTriageDetailContextLineV1(projectTriageDetailHeaderV1({
+            row: { ...row(), entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id) } },
+            lanes: [HEALTHY_LANE], connectionLabel: null, sourceDescriptor: DESCRIPTOR, linkedSessions: [], linkedSessionsHasMore: false, taskList: list,
+        }), (_key, fallback = '', values = {}) => fallback.replace(/\{(\w+)\}/gu, (_match, name: string) => values[name] ?? ''), { locale: 'en', nowMs: 2_000 });
+        expect(line('build', taskList)).toContain('2 Tasks of New checkout');
+        expect(line('basket', taskList)).toContain('Part of New checkout');
+        expect(line('job', taskList)).toBe(line('build'));
     });
 
     it('gives the attention chip the same mark as its row chip', () => {

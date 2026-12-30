@@ -90,11 +90,14 @@ export function TriageJobRows(props: RowsProps & Readonly<{
 }
 
 const QUIET_ROW = Object.freeze({ borderColor: 'transparent', paddingHorizontal: 0, alignSelf: 'flex-start' as const });
+/** Under a Board's cards the step stands on the edge of their words, as the cards' own column and card insets set it. */
+const QUIET_ROW_UNDER_CARDS = Object.freeze({ ...QUIET_ROW, paddingHorizontal: 21 });
 
 /** One quiet step under a job's rows, on their edge: add one, or see the rest. */
-export function TriageJobQuietRow(props: Readonly<{ title: string; add?: boolean; mark?: React.ReactNode; onPress: () => void }>): React.ReactElement {
+export function TriageJobQuietRow(props: Readonly<{ title: string; add?: boolean; underCards?: boolean; mark?: React.ReactNode; onPress: () => void }>): React.ReactElement {
   return (
-    <HappierFilterChip gap={10} accessibilityRole="button" accessibilityLabel={props.title} onPress={props.onPress} style={QUIET_ROW}>
+    <HappierFilterChip gap={10} accessibilityRole="button" accessibilityLabel={props.title} onPress={props.onPress}
+      style={props.underCards === true ? QUIET_ROW_UNDER_CARDS : QUIET_ROW}>
       {props.mark}
       {props.add === true ? <Icon name="add" size="small" tone="secondary" /> : null}
       <Text variant="body" tone="secondary" value={props.title} />

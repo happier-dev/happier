@@ -83,12 +83,12 @@ export function TriageJobFlow(props: Readonly<{
       const need = item.kind === 'phase' ? words.phaseNeed(item.phase) : null;
       return need === null ? null : <Row gap="small" align="center">
         <PieceMark state={need.group} size={TRIAGE_JOB_ROW_MARK_PX} />
-        <Text variant="meta" tone="secondary" value={need.words} numberOfLines={1} />
+        <Text variant="body" tone="secondary" value={need.words} numberOfLines={1} />
       </Row>;
     },
     renderSubtitle: item => {
       const note = item.kind === 'phase' ? words.phaseCount(item.phase) : noteOf(item, words);
-      return note === '' ? null : <Text variant="meta" tone="secondary" value={note} numberOfLines={1} />;
+      return note === '' ? null : <Text variant={item.kind === 'phase' ? 'body' : 'meta'} tone="secondary" value={note} numberOfLines={1} />;
     },
     ...(connect === undefined ? {} : {
       onConnect: (from, to) => connect(tasks.get(to)!.task, tasks.get(from)!.task, true),
