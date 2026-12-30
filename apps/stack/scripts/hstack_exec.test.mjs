@@ -1107,7 +1107,7 @@ exec ${sort} "$@"
   assert.ok(existsSync(join(base, 'late')));
 });
 
-test('up to three named test files and the types of one package go before the small runs that came earlier', { skip, timeout: 60_000 }, async t => {
+test('up to three named test files go before the small runs that came earlier, the types of one package after them', { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, worker, launcher: command } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', smallPlaces: 1 }], commandExecution: { targets: ['w'] } }));
   mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
@@ -1132,8 +1132,8 @@ test('up to three named test files and the types of one package go before the sm
   await landed.full;
   holder.kill();
   await Promise.all([many.ended, repeat.ended, tests.ended, types.ended, landed.ended]);
-  assert.deepEqual(order, ['x.test.mjs', '--dir packages/b typecheck', 'scripts/landed/check.mjs --types packages/a packages/b',
-    '1.test.mjs 2.test.mjs 3.test.mjs 4.test.mjs', 'y.test.mjs']);
+  assert.deepEqual(order, ['x.test.mjs', 'scripts/landed/check.mjs --types packages/a packages/b',
+    '1.test.mjs 2.test.mjs 3.test.mjs 4.test.mjs', '--dir packages/b typecheck', 'y.test.mjs']);
 });
 
 test('all runs on a worker share what Vitest translated, and a run has few threads', { skip }, async t => {
