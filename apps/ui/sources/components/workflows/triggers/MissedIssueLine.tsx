@@ -43,7 +43,7 @@ export function MissedIssueLine({ automationId, dispositionId, accountLifetime, 
         setOpening(true);
         let reason = 'plugin_surface_open_unavailable';
         try {
-            const { openTriageEntryDetails } = await import('@happier-dev/plugins-triage');
+            const { openTriageEntryDetails } = await import('@happier-dev/plugins-triage/entries');
             const outcome = await openTriageEntryDetails({
                 entryRef: issue.entryRef,
                 sourceInstance: { source: issue.entryRef.source, sourceInstanceId: issue.sourceInstanceId },

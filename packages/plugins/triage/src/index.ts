@@ -11,5 +11,3 @@ export {
   // hand-maintained map beside the definitions.
   collectionMigrations,
 } from './manifest.js';
-export { readTriageExactEntryObservation } from './actions/reobserveEntryProtocol.js';
-export { openTriageEntryDetails } from './composer/openEntryDetails.js';

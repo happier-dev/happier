@@ -22,6 +22,11 @@
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
     },
+    "./entries": {
+      "happier-source": "./src/entries.ts",
+      "types": "./dist/entries.d.ts",
+      "default": "./dist/entries.js"
+    },
     "./targeted-contributions": {
       "happier-source": "./src/targetedContributions.ts",
       "types": "./dist/targetedContributions.d.ts",

@@ -24,7 +24,7 @@ export type MissedIssueHistorySelection = Readonly<{
     label: string;
 }>;
 
-type TriageActionHost = Parameters<typeof import('@happier-dev/plugins-triage').readTriageExactEntryObservation>[0];
+type TriageActionHost = Parameters<typeof import('@happier-dev/plugins-triage/entries').readTriageExactEntryObservation>[0];
 
 /** The returned selection can be handed to the ordinary Triage issue detail and Fix flow. */
 export async function openAutomationMissedIssueForHistory(
@@ -50,7 +50,7 @@ export async function openAutomationMissedIssueForHistory(
         ));
         if (configured.kind !== 'read') return null;
 
-        const { readTriageExactEntryObservation } = await import('@happier-dev/plugins-triage');
+        const { readTriageExactEntryObservation } = await import('@happier-dev/plugins-triage/entries');
         for (const connection of configured.instances) {
             if (signal.aborted) return null;
             if (connection.lifecycle !== 'active') continue;
