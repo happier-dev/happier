@@ -1,4 +1,5 @@
-import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import { WORKFLOW_AUTHORING_ACTION_SPECS, WorkflowConversationBindInputV1Schema,
     type WorkflowConversationBindResultV1, type WorkflowAuthoringActionId, type WorkflowMountedDraftV1,
     type WorkflowDraftMutationResultV1, type WorkflowDraftGetResultV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
@@ -59,10 +60,20 @@ export function registerMountedWorkflowDraftOwner(owner: MountedWorkflowDraftOwn
     publishMountedAddresses();
     return () => { if (mountedOwners.delete(owner)) publishMountedAddresses(); };
 }
-export async function invokeWorkflowAuthoringAction(request: BindingRequest & Readonly<{
+type WorkflowAuthoringActionRequest = BindingRequest & Readonly<{
     actionId: WorkflowAuthoringActionId;
     context: WorkflowActionCallerContext & Pick<WorkflowActionOperation, 'operationProgress'>;
-}>): Promise<WorkflowDraftGetResultV1 | ActionApprovalRequestCreatedResult> {
+}>;
+
+export async function invokeWorkflowAuthoringAction(request: WorkflowAuthoringActionRequest): Promise<WorkflowDraftGetResultV1 | ActionApprovalRequestCreatedResult> {
+    const result = await executeMountedWorkflowAuthoringAction(request);
+    if (request.actionId === WORKFLOW_AUTHORING_ACTION_ID.draftEdit && 'status' in result && result.status === 'refused') {
+        throw createActionExecuteFailureError({ ok: false, errorCode: result.reason, error: result.reason, details: result });
+    }
+    return result;
+}
+
+async function executeMountedWorkflowAuthoringAction(request: WorkflowAuthoringActionRequest): Promise<WorkflowDraftGetResultV1 | ActionApprovalRequestCreatedResult> {
     const spec = WORKFLOW_AUTHORING_ACTION_SPECS.find(spec => spec.id === request.actionId);
     const parsed = spec?.inputSchema.safeParse(request.input);
     if (!parsed?.success) return { status: 'refused', reason: 'invalid_parameters' } as const;

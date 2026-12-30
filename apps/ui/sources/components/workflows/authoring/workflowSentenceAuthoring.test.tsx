@@ -218,7 +218,7 @@ it('authors the mounted sentence through Actions with shared history and caller-
         expect(await executor.execute('workflow.authoring.draft.edit', { ...address,
             expectedDraftRevision: initial.draftRevision,
             triggerEdit: { kind: 'removeAdded', clientId: initial.settings.triggers.rows[0]!.identity.clientId },
-        }, context)).toMatchObject({ ok: true, result: { status: 'refused', reason: 'invalid_parameters' } });
+        }, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     });
     expect(await read()).toEqual(initial);
     await act(async () => {
@@ -235,7 +235,7 @@ it('authors the mounted sentence through Actions with shared history and caller-
     await act(async () => {
         expect(await executor.execute('workflow.authoring.draft.edit', { ...address, expectedDraftRevision: initial.draftRevision,
             ops: [{ kind: 'rename', name: 'Stale overwrite' }] }, context))
-            .toMatchObject({ ok: true, result: { status: 'refused', reason: 'stale_draft_revision' } });
+            .toMatchObject({ ok: false, errorCode: 'stale_draft_revision' });
     });
     await act(async () => { await executor.execute('workflow.authoring.draft.undo', address, context); });
     expect(await read()).toMatchObject({ name: initial.name, settings: { description: '', projectTarget: { directory: '/repo' }, executionTarget: 'session' } });

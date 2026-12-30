@@ -2860,7 +2860,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         const previous = readBodyProps()!.mountedDraftActions!.getSnapshot()!.draftRevision;
         await act(async () => { readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Keep this title' }); });
         expect(await editTrigger({ kind: 'removeAdded', clientId: first }, previous))
-            .toMatchObject({ ok: true, result: { status: 'refused', reason: 'stale_draft_revision' } });
+            .toMatchObject({ ok: false, errorCode: 'stale_draft_revision' });
         expect(readBodyProps()!.canUndoAddedTrigger?.(first)).toBe(true);
         const beforeRemove = readBodyProps()!.mountedDraftActions!.getSnapshot()!;
         const address = { scope: beforeRemove.scope, draftId: beforeRemove.draftId };
@@ -2881,7 +2881,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         }
         expect(readBodyProps()!.hasTriggerRow!(first)).toBe(false);
         expect(await editTrigger({ kind: 'removeAdded', clientId: second }, beforeRemove.draftRevision))
-            .toMatchObject({ ok: true, result: { status: 'refused', reason: 'stale_draft_revision' } });
+            .toMatchObject({ ok: false, errorCode: 'stale_draft_revision' });
         await act(async () => {
             expect(await executor.execute(WORKFLOW_AUTHORING_ACTION_ID.draftUndo, address, context))
                 .toMatchObject({ ok: true, result: { status: 'applied' } });
@@ -3140,7 +3140,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.creates).toHaveLength(0);
         expect(boundary.automationCreates).toHaveLength(0);
         await act(async () => { result = await executor.execute('workflow.authoring.draft.edit', editInput, context); });
-        expect(result).toMatchObject({ ok: true, result: { status: 'refused', reason: 'stale_draft_revision' } });
+        expect(result).toMatchObject({ ok: false, errorCode: 'stale_draft_revision' });
         const address = { scope: before.scope, draftId: before.draftId };
         await act(async () => { await executor.execute('workflow.authoring.draft.undo', address, context); });
         const undone = readBodyProps()!.mountedDraftActions!.getSnapshot()!;
@@ -4919,7 +4919,7 @@ describe('WorkflowEditorHostScreen composition', () => {
                 expectedDraftRevision: initial.drafts[0]!.draftRevision, ops: [
                     { kind: 'upsert_role', role: { roleId: 'workflow_reviewer', name: 'Must not be partially applied', instructions: [], runsAs: { kind: 'session' } } },
                     { kind: 'remove_role', roleId: 'missing-role' },
-                ] }, context)).toMatchObject({ ok: true, result: { status: 'refused', reason: 'invalid_target' } });
+                ] }, context)).toMatchObject({ ok: false, errorCode: 'invalid_target' });
         });
         expect(readBodyProps()!.draftStore.get()).toEqual(original);
         expect((await get()).drafts[0]!.draftRevision).toBe(initial.drafts[0]!.draftRevision);
@@ -4936,7 +4936,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()!.highlightedBlockIds).toEqual([original.blocks[0]!.id]);
         expect((await get()).drafts[0]!.dirty).toBe(true);
         expect(await executor.execute('workflow.authoring.draft.edit', edit, context))
-            .toMatchObject({ ok: true, result: { status: 'refused', reason: 'stale_draft_revision' } });
+            .toMatchObject({ ok: false, errorCode: 'stale_draft_revision' });
         await act(async () => { await executor.execute('workflow.authoring.draft.undo', address, context); });
         expect(readBodyProps()!.draftStore.get()).toEqual(original);
         await act(async () => { await executor.execute('workflow.authoring.draft.redo', address, context); });
@@ -4953,7 +4953,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         const beforeHumanEdit = (await get()).drafts[0]!.draftRevision;
         await act(async () => { readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Person changed the title' }); });
         expect(await executor.execute('workflow.authoring.draft.edit', { ...edit, expectedDraftRevision: beforeHumanEdit }, context))
-            .toMatchObject({ ok: true, result: { status: 'refused', reason: 'stale_draft_revision' } });
+            .toMatchObject({ ok: false, errorCode: 'stale_draft_revision' });
         expect(boundary.updates).toHaveLength(0);
         const saving = boundary.holdNextUpdate();
         let settled = false;
@@ -5017,13 +5017,6 @@ describe('WorkflowEditorHostScreen composition', () => {
         };
         await act(async () => {
             expect(await executor.execute('workflow.authoring.draft.edit', { ...address,
-                expectedDraftRevision: initial.draftRevision, settings,
-                ops: [{ kind: 'remove_block', blockId: 'missing-block' }] }, context))
-                .toMatchObject({ ok: true, result: { status: 'refused', reason: 'unknown_block_id' } });
-        });
-        expect(await read()).toEqual(initial);
-        await act(async () => {
-            expect(await executor.execute('workflow.authoring.draft.edit', { ...address,
                 expectedDraftRevision: initial.draftRevision, settings }, context))
                 .toMatchObject({ ok: true, result: { status: 'applied' } });
         });
@@ -5031,18 +5024,26 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(changed.settings).toEqual(settings);
         expect(changed.dirty).toBe(true);
         expect(changed.draftRevision).toBeGreaterThan(initial.draftRevision);
+        await act(async () => {
+            expect(await executor.execute('workflow.authoring.draft.edit', { ...address,
+                expectedDraftRevision: changed.draftRevision, settings: { description: 'Must stay unchanged' },
+                ops: [{ kind: 'remove_block', blockId: 'missing-block' }] }, context))
+                .toMatchObject({ ok: false, errorCode: 'unknown_block_id', error: 'unknown_block_id',
+                    details: { draftRevision: changed.draftRevision } });
+        });
+        expect(await read()).toEqual(changed);
         expect(boundary.creates).toHaveLength(0);
         expect(boundary.updates).toHaveLength(0);
         expect(await executor.execute('workflow.authoring.draft.edit', { ...address,
             expectedDraftRevision: initial.draftRevision, settings: { description: 'Stale change' } }, context))
-            .toMatchObject({ ok: true, result: { status: 'refused', reason: 'stale_draft_revision' } });
+            .toMatchObject({ ok: false, errorCode: 'stale_draft_revision' });
         expect(await read()).toEqual(changed);
         await act(async () => {
             expect(await executor.execute('workflow.authoring.draft.edit', { ...address,
                 expectedDraftRevision: changed.draftRevision,
                 ops: [{ kind: 'rename', name: 'Must stay unchanged' }], settings: { description: 'Must stay unchanged',
                     triggers: { rows: [{ identity: { clientId: 'unavailable-event' }, trigger: null, enabled: true }], project: null, inputs: {} } } }, context))
-                .toMatchObject({ ok: true, result: { status: 'refused', reason: 'workflow_trigger_restore_requires_setup' } });
+                .toMatchObject({ ok: false, errorCode: 'workflow_trigger_restore_requires_setup' });
         });
         expect(await read()).toEqual(changed);
         await act(async () => { await executor.execute('workflow.authoring.draft.undo', address, context); });
@@ -5087,7 +5088,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             expect((await read()).draftRevision).toBeGreaterThan(before.draftRevision);
             expect(await executor.execute('workflow.authoring.draft.edit', { ...address,
                 expectedDraftRevision: before.draftRevision, settings: { description: 'Stale native overwrite' } }, context))
-                .toMatchObject({ ok: true, result: { status: 'refused', reason: 'stale_draft_revision' } });
+                .toMatchObject({ ok: false, errorCode: 'stale_draft_revision' });
             await act(async () => { await executor.execute('workflow.authoring.draft.undo', address, context); });
             expect((await read()).settings).toEqual(before.settings);
         }
@@ -5477,14 +5478,14 @@ describe('WorkflowEditorHostScreen composition', () => {
             { ops: [{ kind: 'rename', name: 'Cannot rename' }], settings: { executionTarget: 'session' } }]) {
             expect(await executor.execute('workflow.authoring.draft.edit', { ...address,
                 expectedDraftRevision: changed.draftRevision, ...mutation }, context))
-                .toMatchObject({ ok: true, result: { status: 'refused', reason: 'workflow_draft_read_only' } });
+                .toMatchObject({ ok: false, errorCode: 'workflow_draft_read_only' });
             expect(snapshot()).toEqual(changed);
         }
         await act(async () => { readBodyProps()!.onChangeProjectTarget!({ machineId: 'machine-b', directory: '/other' }); });
         expect(snapshot().draftRevision).toBeGreaterThan(changed.draftRevision);
         expect(await executor.execute('workflow.authoring.draft.edit', { ...address,
             expectedDraftRevision: changed.draftRevision, settings: { executionTarget: 'session' } }, context))
-            .toMatchObject({ ok: true, result: { status: 'refused', reason: 'stale_draft_revision' } });
+            .toMatchObject({ ok: false, errorCode: 'stale_draft_revision' });
         expect(boundary.updates).toHaveLength(0);
         expect(boundary.creates).toHaveLength(0);
     });

@@ -3372,8 +3372,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             });
             if (!sourceIsCurrent() || !accountLifetime.isCurrent()) return false;
             if ('status' in result && (result.status === 'applied' || result.status === 'unchanged')) return result.status === 'applied';
-            const reason = 'status' in result && result.status === 'refused' ? result.reason : 'workflow_draft_unavailable';
-            throw new WorkflowActionError({ message: reason, rawCode: reason });
+            throw new WorkflowActionError({ message: 'workflow_draft_unavailable', rawCode: 'workflow_draft_unavailable' });
         } catch (error) {
             if (caller) throw error;
             if (sourceIsCurrent() && accountLifetime.isCurrent()) void Modal.alert(title, formatWorkflowProblemMessage(error));
