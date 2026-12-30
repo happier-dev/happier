@@ -27772,6 +27772,8 @@ const Domain_keptPagesTranslations = {
             snapshotMessageTo: ({ name }: { name: string }) => `发消息给 ${name}`,
             snapshotOnly: ({ name }: { name: string }) => `仅 ${name}`,
             snapshotOnlySees: ({ name }: { name: string }) => `只有 ${name} 能看到`,
+            snapshotGoesOnlyTo: ({ name }: { name: string }) => `只会发给 ${name}`,
+            snapshotMayHaveArrived: "你的快照可能已经送达。",
             snapshotPersonSees: ({ name }: { name: string }) => `${name} 看到的内容`,
             snapshotWithoutPage: "没有实时页面时",
             snapshotSent: ({ name }: { name: string }) => `你的快照已发给 ${name}`,

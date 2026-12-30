@@ -27869,6 +27869,8 @@ const Domain_keptPagesTranslations = {
             snapshotMessageTo: ({ name }: { name: string }) => `${name}へのメッセージ`,
             snapshotOnly: ({ name }: { name: string }) => `${name}のみ`,
             snapshotOnlySees: ({ name }: { name: string }) => `${name}だけに表示されます`,
+            snapshotGoesOnlyTo: ({ name }: { name: string }) => `${name}だけに送られます`,
+            snapshotMayHaveArrived: "スナップショットはもう届いているかもしれません。",
             snapshotPersonSees: ({ name }: { name: string }) => `${name}の表示`,
             snapshotWithoutPage: "ライブページなし",
             snapshotSent: ({ name }: { name: string }) => `スナップショットを${name}に送りました`,

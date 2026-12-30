@@ -18,7 +18,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { createDiscussionEditionPost, createPersonEditionPost, recipientsOf, type TaskReturnEdition } from '@/sync/ops/discussions/returnTaskEdition';
+import { createDiscussionEditionPost, createPersonEditionPost, readPersonAudience, recipientsOf, type TaskReturnEdition } from '@/sync/ops/discussions/returnTaskEdition';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
@@ -51,11 +51,17 @@ export function useSnapshotPlace(account: ServerAccountScope) {
     const chosen = discussions.find(row => row.id === selectedId) ?? null;
     const discussionId = chosen?.id ?? null;
 
-    const readAudience = React.useCallback((signal?: AbortSignal) => repository && discussionId
-        ? repository.participants(discussionId, signal, true) : Promise.resolve(null), [discussionId, repository]);
-    const subject = scope && discussionId ? JSON.stringify([scope.serverId, scope.accountId, discussionId]) : null;
+    // One person is read the same way: who a Discussion with only them reaches, before it is there.
+    const readAudience = React.useCallback(async (signal: AbortSignal) => {
+        if (person && scope) return { kind: 'succeeded' as const, value: await readPersonAudience(scope, person, signal) };
+        return repository && discussionId ? await repository.participants(discussionId, signal, true) : null;
+    }, [discussionId, person, repository, scope]);
+    const at = person ? personRow(person.accountId) : discussionId;
+    const subject = scope && at ? JSON.stringify([scope.serverId, scope.accountId, at]) : null;
     const { audience, retry } = useDiscussionReviewedAudience({ subject, readAudience });
-    const accountMode = useAccountEncryptionMode({ binding: useServerCredentialAccountScopeBinding(account.serverId).binding, enabled: chosen !== null || person !== null });
+    const discussionMode = useAccountEncryptionMode({ binding: useServerCredentialAccountScopeBinding(account.serverId).binding, enabled: chosen !== null });
+    // For one person the audience read asked for the mode already, and its Retry asks again.
+    const accountMode = !person ? discussionMode : audience.status !== 'ready' ? null : audience.preview.homeReadable ? 'plain' : 'e2ee';
     const readers = React.useMemo(() => audience.status !== 'ready' ? []
         : [...recipientsOf(audience.roster, account.accountId)].map(([key, ref]) => ({ key, ref })), [account.accountId, audience]);
     const readiness = useShareRecipientReadiness(account, readers);
@@ -78,17 +84,16 @@ export function useSnapshotPlace(account: ServerAccountScope) {
     const messages = React.useRef(new Map<string, ReturnType<typeof createPersonEditionPost>>());
     const post = React.useCallback(async (edition: Omit<TaskReturnEdition, 'copyId'>, prepare: () => Promise<void>): Promise<Readonly<{ kind: 'posted'; discussionId: string }> | Readonly<{ kind: 'failed'; message: string }>> => {
         const failed = { kind: 'failed', message: t('keptPages.failed') } as const;
-        const at = place?.kind === 'person' ? personRow(place.accountId) : discussionId;
-        if (!place || !at) return failed;
+        if (!place || !at || !scope || audience.status !== 'ready') return failed;
         const key = JSON.stringify([edition.artifactId, at]);
         let result: Awaited<ReturnType<ReturnType<typeof createPersonEditionPost>>>;
         if (place.kind === 'person') {
-            const send = messages.current.get(key) ?? createPersonEditionPost({ scope: account, person: place, edition });
+            const send = messages.current.get(key) ?? createPersonEditionPost({ scope, person: place, edition });
             messages.current.set(key, send);
             setProblem(null);
             result = await send({ prepare });
         } else {
-            if (!repository || !scope || !discussionId || audience.status !== 'ready') return failed;
+            if (!repository || !discussionId) return failed;
             const send = posts.current.get(key) ?? createDiscussionEditionPost({ scope, discussionId, edition });
             posts.current.set(key, send);
             setProblem(null);
@@ -97,7 +102,9 @@ export function useSnapshotPlace(account: ServerAccountScope) {
         }
         if (result.kind === 'posted') return result;
         const code = result.failure.errorCode;
-        const reason = result.withoutKey ? readersWithoutKeyLabel(result.withoutKey) : documentShareRefusal(code, result.reader) ?? discussionFailureLabel(code);
+        const stopped = result.withoutKey ? readersWithoutKeyLabel(result.withoutKey) : documentShareRefusal(code, result.reader) ?? discussionFailureLabel(code);
+        // Whether to write some other way depends on it, so a later refusal doesn't hide it.
+        const reason = result.mayHaveArrived && code !== 'outcome_unknown' ? `${stopped} ${t('keptPages.snapshotMayHaveArrived')}` : stopped;
         // Next to somebody who was refused, the ones who have it are the others.
         const others = result.shared === true && result.reader && place.kind === 'discussion' ? t('keptPages.snapshotOthersOpen', { title: place.title }) : null;
         setProblem({ reason, others });
@@ -106,7 +113,7 @@ export function useSnapshotPlace(account: ServerAccountScope) {
         // Who can read it now has to be seen before the next press.
         if (code === 'discussion_audience_changed') retry();
         return { kind: 'failed', message: [reason, others ?? (shared ? openCopyLabel(new Map([[at, { place, opened: shared }]])) : null)].filter(Boolean).join(' ') };
-    }, [account, audience, discussionId, place, repository, retry, scope]);
+    }, [at, audience, discussionId, place, repository, retry, scope]);
 
     const items = React.useMemo((): readonly DropdownMenuItem[] => [
         { id: ONLY_YOU, title: t('friends.peopleTeamOnlyYou'), subtitle: t('memoryContext.memory.accessPrivate'),
@@ -127,14 +134,14 @@ export function useSnapshotPlace(account: ServerAccountScope) {
     return {
         /** The Discussion or the person chosen, or null when only the person themselves sees it. */
         place,
-        ready: discussionId === null || audience.status === 'ready',
-        /** Everybody there can open it for certain. Of an encrypted Account's copy that takes an answer about each person's key. */
-        everybody: chosen !== null && audience.status === 'ready' && !audience.preview.includesFutureTeamMembers
+        ready: place === null || audience.status === 'ready',
+        /** Everybody there, or the one person, can open it for certain. Of an encrypted Account's copy that takes an answer about each person's key. */
+        everybody: place !== null && audience.status === 'ready' && !audience.preview.includesFutureTeamMembers
             && (accountMode === 'plain' || accountMode === 'e2ee' && readers.every(({ key }) => readiness.get(key)?.readyCount === 1)),
         problem: problem?.reason ?? null,
         openAlready: problem?.others ?? openCopyLabel(openIn),
         /** The readers line stands under the field once it is read. */
-        settled: place?.kind === 'person' ? 'ready' : audience.status,
+        settled: audience.status,
         post,
         field: !offered ? null : <View style={styles.place}>
             <FlowSelectField testID="page-snapshot.where" label={t('keptPages.snapshotWhere')} items={items}
@@ -142,7 +149,7 @@ export function useSnapshotPlace(account: ServerAccountScope) {
                 value={person ? t('keptPages.snapshotMessageTo', { name: person.name }) : title ?? t('friends.peopleTeamOnlyYou')} fact={person?.handle}
                 search={discussions.length + people.length >= SEARCH_FROM || continuation !== undefined || query !== ''}
                 searchControl={{ value: query, onValueChange: setQuery }} onSelect={select} />
-            {person ? <ReadersLine who={person.name} homeReadable={accountMode === 'plain'} /> : discussionId === null ? null
+            {place === null ? null
                 : <SnapshotReaders audience={audience} viewerAccountId={account.accountId} onRetry={retry} />}
         </View>,
     };
@@ -159,13 +166,6 @@ function openCopyLabel(places: OpenPlaces): string | null {
         maybeDiscussions.length > 0 ? t('keptPages.snapshotCopyMayWait', { title: joinList(maybeDiscussions) }) : null,
         people.length > 0 ? t('keptPages.snapshotPersonOpens', { count: people.length, names: joinList(people) }) : null,
         maybePeople.length > 0 ? t('keptPages.snapshotPersonMayOpen', { count: maybePeople.length, names: joinList(maybePeople) }) : null].filter(Boolean).join(' ') || null;
-}
-
-/** One person reads a new Discussion with only them; nothing has to be asked about it. */
-function ReadersLine({ who, homeReadable }: Readonly<{ who: string; homeReadable: boolean }>) {
-    return <SurfaceStateCard testID="page-snapshot.readers" size="line" kind="empty" iconName="eye" accessibilitySemantics="status"
-        title={t('session.collaboration.discussion.reviewedAudience.visibleTo', { who })}
-        reason={homeReadable ? t('session.collaboration.discussion.reviewedAudience.homeReadable') : undefined} />;
 }
 
 /** Who can read the message, before it goes out. A Home that can't say so posts nothing from here. */

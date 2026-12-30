@@ -130,7 +130,7 @@ export function SessionPageSnapshotWindow(props: SessionPageSnapshotInput & Cust
         else failed(sent.message);
     }, [onClose, onOpen, post, postTo, preview, serverId, title, to]);
     const ready = preview !== null;
-    const reach = to === null ? t('memoryContext.memory.accessPrivate') : to.kind === 'person' ? t('keptPages.snapshotOnlySees', { name: to.name })
+    const reach = to === null ? t('memoryContext.memory.accessPrivate') : to.kind === 'person' ? t(place.everybody ? 'keptPages.snapshotOnlySees' : 'keptPages.snapshotGoesOnlyTo', { name: to.name })
         : place.everybody ? t('keptPages.snapshotEverybody', { title: to.title }) : t('keptPages.snapshotGoesTo', { title: to.title });
     const posting = ready && (snapshot.pending || sending);
     const problem = posting || !ready ? null : snapshot.failure ? t('keptPages.failed') : place.problem;

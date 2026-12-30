@@ -27991,6 +27991,8 @@ const Domain_keptPagesTranslations = {
             snapshotMessageTo: ({ name }: { name: string }) => `Сообщение: ${name}`,
             snapshotOnly: ({ name }: { name: string }) => `Только ${name}`,
             snapshotOnlySees: ({ name }: { name: string }) => `Это видит только ${name}`,
+            snapshotGoesOnlyTo: ({ name }: { name: string }) => `Получит только ${name}`,
+            snapshotMayHaveArrived: "Возможно, ваш снимок уже доставлен.",
             snapshotPersonSees: ({ name }: { name: string }) => `Что видит ${name}`,
             snapshotWithoutPage: "Без живой страницы",
             snapshotSent: ({ name }: { name: string }) => `Ваш снимок отправлен: ${name}`,

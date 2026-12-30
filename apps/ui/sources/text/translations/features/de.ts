@@ -27462,6 +27462,8 @@ const Domain_keptPagesTranslations = {
             snapshotMessageTo: ({ name }: { name: string }) => `Eine Nachricht an ${name}`,
             snapshotOnly: ({ name }: { name: string }) => `Nur ${name}`,
             snapshotOnlySees: ({ name }: { name: string }) => `Nur ${name} sieht sie`,
+            snapshotGoesOnlyTo: ({ name }: { name: string }) => `Sie geht nur an ${name}`,
+            snapshotMayHaveArrived: "Deine Momentaufnahme ist vielleicht schon angekommen.",
             snapshotPersonSees: ({ name }: { name: string }) => `${name} sieht`,
             snapshotWithoutPage: "Ohne die Live-Seite",
             snapshotSent: ({ name }: { name: string }) => `Deine Momentaufnahme ging an ${name}`,

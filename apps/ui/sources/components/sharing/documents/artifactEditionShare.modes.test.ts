@@ -462,10 +462,18 @@ it.each([
             readerKey = 'held';
         }
         // The Discussion isn't started, but Sam has the copy: the window can say so.
-        expect(await press()).toMatchObject({ kind: 'failed', shared: true, failure: { errorCode: 'discussion_access_forbidden' } });
+        expect(await press()).toMatchObject({ kind: 'failed', shared: true, mayHaveArrived: false, failure: { errorCode: 'discussion_access_forbidden' } });
         expect(starting.stored).toBeNull();
         starting.response = 'lost';
         expect(await press()).toMatchObject({ kind: 'failed', shared: true, failure: { errorCode: 'outcome_unknown' } });
+        // Neither a refusal nor a failed look at his key takes back that it may have arrived.
+        starting.response = 'refused';
+        expect(await press()).toMatchObject({ kind: 'failed', shared: true, mayHaveArrived: true, failure: { errorCode: 'discussion_access_forbidden' } });
+        if (mode === 'e2ee') {
+            readerKey = 'unreachable';
+            expect(await press()).toMatchObject({ kind: 'failed', shared: true, mayHaveArrived: true });
+            readerKey = 'held';
+        }
         starting.response = 'kept';
         const sent = await press();
         expect(sent, JSON.stringify({ sent, requests })).toEqual({ kind: 'posted', discussionId: starting.stored!.discussion.id });

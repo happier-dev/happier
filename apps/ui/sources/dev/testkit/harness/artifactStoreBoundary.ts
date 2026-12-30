@@ -670,6 +670,8 @@ export async function createPlainArtifactHomeFixture(serverUrl: string, options?
     admitMemoryDecisionSource?: (source: CoordinationMessageRefV1) => boolean;
     /** Additional real Home HTTP routes needed by the consumer under test. */
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>;
+    /** Answers a read of the Account mode instead of the fixture's own Account, e.g. with a refusal. */
+    answerAccountMode?: () => Response | null;
     /** Public catalogs leave the Home; the caller supplies their HTTP boundary. */
     handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>;
 }>) {
@@ -697,6 +699,8 @@ export async function createPlainArtifactHomeFixture(serverUrl: string, options?
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return json({});
         // A signed-in client reads the authenticated feature answer (c24ca30e951); both carry the one declared wire payload.
         if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return json(options?.serverFeatures ?? {});
+        const accountMode = url.pathname.startsWith('/v1/account/encryption') ? options?.answerAccountMode?.() : null;
+        if (accountMode) return accountMode;
         if (url.pathname === '/v1/account/encryption') return json({ mode: encrypted?.mode ?? 'plain', updatedAt: 0 });
         if (url.pathname === '/v1/account/encryption/currentness' && encrypted) return json(encrypted);
         if (url.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture({

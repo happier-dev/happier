@@ -31,6 +31,8 @@ export const en = {
     snapshotMessageTo: ({ name }: { name: string }) => `A message to ${name}`,
     snapshotOnly: ({ name }: { name: string }) => `Only ${name}`,
     snapshotOnlySees: ({ name }: { name: string }) => `Only ${name} sees it`,
+    snapshotGoesOnlyTo: ({ name }: { name: string }) => `It goes only to ${name}`,
+    snapshotMayHaveArrived: "Your snapshot may have arrived already.",
     snapshotPersonSees: ({ name }: { name: string }) => `${name} sees`,
     snapshotWithoutPage: "Without the live page",
     snapshotSent: ({ name }: { name: string }) => `Your snapshot went to ${name}`,

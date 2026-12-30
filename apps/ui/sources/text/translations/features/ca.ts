@@ -27971,6 +27971,8 @@ const Domain_keptPagesTranslations = {
             snapshotMessageTo: ({ name }: { name: string }) => `Un missatge a ${name}`,
             snapshotOnly: ({ name }: { name: string }) => `Només ${name}`,
             snapshotOnlySees: ({ name }: { name: string }) => `Només ho veu ${name}`,
+            snapshotGoesOnlyTo: ({ name }: { name: string }) => `Només va a ${name}`,
+            snapshotMayHaveArrived: "Potser la teva instantània ja ha arribat.",
             snapshotPersonSees: ({ name }: { name: string }) => `El que veu ${name}`,
             snapshotWithoutPage: "Sense la pàgina en directe",
             snapshotSent: ({ name }: { name: string }) => `La teva instantània s’ha enviat a ${name}`,

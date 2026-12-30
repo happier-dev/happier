@@ -253,8 +253,11 @@ it('sends a snapshot as a message to one person, who alone sees it, also when th
     if (!tryWriteServerEnabledBitInPlace(features, 'sessions.conversations', true)) throw new Error('No Conversations feature');
     let peopleFail = true;
     let forbidden = true;
+    let answerLost = false;
+    let modeFails = false;
     const sent: Readonly<{ participants: unknown; content: unknown }>[] = [];
     const home = await createPlainArtifactHomeFixture('https://page-snapshot-person.test', { accountId: 'keeper', currentAccount: true, serverFeatures: features,
+        answerAccountMode: () => modeFails ? Response.json({ error: 'forbidden' }, { status: 403 }) : null,
         handleRequest: async (path, init) => {
             const url = new URL(path, 'https://home.test');
             if (url.pathname === '/v1/user/search') return peopleFail ? Response.json({ error: 'internal' }, { status: 500 })
@@ -264,6 +267,7 @@ it('sends a snapshot as a message to one person, who alone sees it, also when th
             if (forbidden) return Response.json({ error: 'discussion_access_forbidden' }, { status: 403 });
             const { creationLocalId, titleContent, participants, firstMessage: { localId, content } } = JSON.parse(String(init.body));
             sent.push({ participants, content });
+            if (answerLost) throw new TypeError('Network request failed');
             const id = deriveDiscussionIdV1({ createdByAccountId: 'keeper', creationLocalId })!;
             const latestMessage = { id: 'first', localId, seq: 1, authorAccountId: 'keeper', accountActor: { v: 1, accountId: 'keeper', profile: null }, producerV1: null, content, createdAt: 1 };
             return Response.json({ firstMessage: { ...latestMessage, discussionId: id, mentionedAccountIds: [] },
@@ -290,7 +294,15 @@ it('sends a snapshot as a message to one person, who alone sees it, also when th
         await act(async () => menu().props.searchControl.onValueChange('sam'));
         await vi.waitFor(() => expect(rows()).toEqual(['Only you', 'A message to Sam']));
         expect(home.requests.some(request => request.path.includes('query=sam'))).toBe(true);
+        // Whether the Home can read it is known before anything can be posted, or the window says that it isn't.
+        modeFails = true;
         await act(async () => menu().props.onSelect('person:sam'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Couldn’t check who can read this'));
+        expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(true);
+        modeFails = false;
+        await screen.pressByTestIdAsync('page-snapshot.readers-retry');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('This Home can read it'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Only Sam sees it'));
         // He stays chosen whatever the list shows next.
         await act(async () => menu().props.searchControl.onValueChange('tom'));
         await vi.waitFor(() => expect(rows()).toEqual(['Only you', 'A message to Tom']));
@@ -302,7 +314,20 @@ it('sends a snapshot as a message to one person, who alone sees it, also when th
         await screen.pressByTestIdAsync('page-snapshot.post');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Sam can open the copy already.'));
         expect(onClose).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).not.toContain('Your snapshot may have arrived already.');
+        // An answer is lost, then the next press is refused: the person still reads that it may be there.
         forbidden = false;
+        answerLost = true;
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Not confirmed yet.'));
+        forbidden = true;
+        await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Your snapshot may have arrived already. Sam can open the copy already.'));
+        forbidden = false;
+        answerLost = false;
+        await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(false));
+        sent.length = 0;
         await screen.pressByTestIdAsync('page-snapshot.post');
         await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
         expect(readPresentationNotice()).toMatchObject({ severity: 'info', message: 'Your snapshot went to Sam' });

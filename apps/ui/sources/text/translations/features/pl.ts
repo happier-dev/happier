@@ -27982,6 +27982,8 @@ const Domain_keptPagesTranslations = {
             snapshotMessageTo: ({ name }: { name: string }) => `Wiadomość do: ${name}`,
             snapshotOnly: ({ name }: { name: string }) => `Tylko ${name}`,
             snapshotOnlySees: ({ name }: { name: string }) => `Widzi to tylko ${name}`,
+            snapshotGoesOnlyTo: ({ name }: { name: string }) => `Trafi tylko do: ${name}`,
+            snapshotMayHaveArrived: "Twoja migawka być może już dotarła.",
             snapshotPersonSees: ({ name }: { name: string }) => `Co widzi ${name}`,
             snapshotWithoutPage: "Bez strony na żywo",
             snapshotSent: ({ name }: { name: string }) => `Twoja migawka została wysłana do: ${name}`,

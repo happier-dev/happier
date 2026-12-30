@@ -16,6 +16,7 @@ import { readTodoResponsibleAccountIdV1, resolveTodoStateV1 } from '@happier-dev
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 
 import type { DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
+import { readScopedAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { createArtifactEditionShare, type EditionOpened } from '@/components/sharing/documents/artifactEditionShare';
 import { readShareRecipientReadiness } from '@/components/sharing/readShareRecipientReadiness';
@@ -203,6 +204,7 @@ async function sendEditionMessage(input: EditionMessage & Readonly<{
 
 type EditionPostResult = Readonly<{ kind: 'posted'; discussionId: string }>
     | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure; /** Some or all of the people can open the copy already. */ shared: EditionOpened;
+        /** An earlier press may have delivered the message, whatever stopped this one. */ mayHaveArrived: boolean;
         /** Who holds no key to it, where that is why nothing was made. */ withoutKey?: readonly (string | null)[];
         /** Whom the Home doesn't give it to. */ reader?: RefusedReader | null }>;
 type EditionPrepare = Pick<EditionCopies, 'prepare'>;
@@ -224,12 +226,12 @@ function createEditionPost<Review extends EditionPrepare>(edition: Omit<TaskRetu
                 { copyId, localId, retry: uncertain });
             if (sent.kind === 'sent') return { kind: 'posted', discussionId: sent.message.discussionId };
             uncertain = sent.postMayHaveReachedHome;
-            return { kind: 'failed', failure: sent.failure, shared };
+            return { kind: 'failed', failure: sent.failure, shared, mayHaveArrived: uncertain };
         } catch (error) {
-            if (error instanceof EditionReadersWithoutKeyError) return { kind: 'failed', failure: error.failure, shared, withoutKey: error.names };
+            if (error instanceof EditionReadersWithoutKeyError) return { kind: 'failed', failure: error.failure, shared, mayHaveArrived: uncertain, withoutKey: error.names };
             const failure = parseActionExecuteFailure(error instanceof TaskReturnEditionShareError ? error.failure : error)
                 ?? { ok: false as const, errorCode: 'action_not_admitted', error: 'action_not_admitted' };
-            return { kind: 'failed', failure, shared, reader: error instanceof TaskReturnEditionShareError ? error.reader : null };
+            return { kind: 'failed', failure, shared, mayHaveArrived: uncertain, reader: error instanceof TaskReturnEditionShareError ? error.reader : null };
         }
     };
 }
@@ -247,17 +249,29 @@ export function createDiscussionEditionPost({ scope, discussionId, edition }: Re
             } }));
 }
 
+/** Who will read a Discussion with only this person, before it is there. A mode that can't be read refuses, so nothing is promised. */
+export async function readPersonAudience(scope: ServerAccountScope, person: Readonly<{ accountId: string; name: string }>, signal: AbortSignal): Promise<DiscussionParticipantsListResponseV1> {
+    const mode = await readScopedAccountEncryptionMode(scope, signal);
+    const receipt = `new:${person.accountId}`;
+    return { discussionId: receipt, ownerAccountId: scope.accountId, access: 'owner', participants: [],
+        grants: [{ principal: { kind: 'account', accountId: person.accountId }, accessLevel: 'view', createdAt: 0, createdByAccountId: scope.accountId, display: { name: person.name } }],
+        audiencePreview: { reviewedAudience: receipt, homeReadable: mode === 'plain', namedReaders: [person].map(({ accountId, name }) => ({ accountId, name })),
+            hasUnnamedReaders: false, includesFutureTeamMembers: false } };
+}
+
 /** Sends one version of a document to one person, as the first message of a new Discussion with only them. */
 export function createPersonEditionPost({ scope, person, edition }: Readonly<{ scope: ServerAccountScope; person: Readonly<{ accountId: string; name: string }>; edition: Omit<TaskReturnEdition, 'copyId'> }>) {
     const participant = { kind: 'account', accountId: person.accountId } as const;
     const share = createEditionCopies(scope);
     const creationLocalId = randomUUID();
-    return createEditionPost(edition, async (review: EditionPrepare, copies, { copyId, localId }) => {
+    return createEditionPost(edition, async (review: EditionPrepare, copies, { copyId, localId, retry }) => {
         await share({ ...copies, prepare: review.prepare, recipients: [participant], nameOf: () => person.name });
         // The same creation again gives the Discussion that stands already, and its key to somebody who still waits for it.
         const created = await createFrontDoorActionExecute()('discussion.create', { title: edition.title.normalize('NFC'), creationLocalId, participants: [participant],
             firstMessage: { localId, content: { v: 1, parts: [buildReturnedTaskEditionPart(copyId, edition.title)] } } }, editionContext(scope));
-        return readSentEdition(created, { scope, localId, copyId }, result => DiscussionCreateResultV1Schema.safeParse(result).data?.firstMessage);
+        const sent = readSentEdition(created, { scope, localId, copyId }, result => DiscussionCreateResultV1Schema.safeParse(result).data?.firstMessage);
+        // A refusal of this press says nothing about an earlier one whose answer was lost.
+        return retry && sent.kind === 'failed' ? { ...sent, postMayHaveReachedHome: true } : sent;
     });
 }
 
