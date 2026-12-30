@@ -11594,6 +11594,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       leads: ({ name }: { name: string }) => `Ведёт ${name}`,
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `Ведёт ${name}, помогает 1 агент` : `Ведёт ${name}, помощников: ${count}`,
       youStarted: 'Начато',
+      changeWithoutFiles: 'Изменение плана — это только текст. Убери файлы и отправь ещё раз.',
+      changeNotTaken: 'Этот агент не принимает изменений, пока его план ждёт. Выбери «Не делать», а затем напиши ему.',
       changed: 'Изменён',
       startedByYou: 'вы начали работу',
       changedBelow: 'изменён ниже',

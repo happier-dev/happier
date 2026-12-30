@@ -84,6 +84,30 @@ describe('AgentInput (permission tool location)', () => {
         await screen.unmount();
     });
 
+    // The conversation answers a plan at its row; a helper's plan has none here and stays answerable in the tray.
+    it('leaves a plan to its own row and keeps every other request in the tray', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const plan = createToolCallMessageFixture({ id: 'plan', tool: { ...toolMessage.tool, id: 'call:plan', name: 'ExitPlanMode',
+            input: { plan: 'Check phones' }, permission: { id: 'plan-1', status: 'pending' } } });
+        const source = createTestSessionTranscriptSource({ sessionId, messages: [plan] });
+        const screen = await renderWithSessionTranscriptSource(<AgentInput
+            value="" placeholder="x" onChangeText={() => {}} onSend={() => {}}
+            sessionId={sessionId} metadata={null} autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []} permissionRequests={[
+                { id: 'plan-1', kind: 'permission', createdAt: 1, tool: 'ExitPlanMode', arguments: { plan: 'Check phones' } }, ...permissionRequests]}
+        />, source);
+        const cards = () => screen.findAllByType(PermissionPromptCard).map(card => card.props.request.id).sort();
+        expect(cards()).toEqual([permissionId]);
+
+        await act(async () => {
+            source.update({ reducerState: null, metadata: null, agentState: null, messages: [createToolCallMessageFixture({
+                id: 'helper', tool: { name: 'SubAgent', input: { description: 'Helper' } }, children: [plan],
+            })] });
+        });
+        expect(cards()).toContain('plan-1');
+        await screen.unmount();
+    });
+
     it.each([
         { nested: true, byline: 'QA21 Cedar helper' },
         { nested: false, byline: 'QA R19 Stand-in' },

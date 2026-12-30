@@ -39,6 +39,9 @@ import { resolveWorkspaceTargetForSession } from "@/sync/domains/session/resolve
 import type { AgentInputSendOptions } from "@/components/sessions/agentInput";
 import type { ExpressionAttachmentHandler } from "@/components/expressions/ExpressionComposerControl";
 import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, resolveSessionPermissionChoices, selectSessionPermissionChoiceForDecision } from '@/sync/ops/sessionPermissionChoices';
+import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
+import { buildOfferedPlanRevisionAnswer, selectOfferedPlanDecline, selectWaitingPlanRequest } from '@/components/sessions/plans/offeredPlanAnswer';
 import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
 import { isPermissionAnswerUnconfirmed, markPermissionAnswerUnconfirmed, permissionAnswerRequestKey, readPermissionActionDisposition } from '@/components/tools/shell/permissions/permissionActionFailure';
 import { formatPermissionRequestDisplayHeadline, resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
@@ -7698,14 +7701,18 @@ export function useSessionComposerController({
         && !recipientState.recipient && !recipientState.scmDiffSummaryDiscussion
         && !armedContinuationTarget && (!armedRouteContinuation || armedModelOnly)
         && !isVoiceComposer;
-    const canRedirectPermission = canChooseComposerSendActions && !armedRouteContinuation && !recipientState.sessionMessage
+    const canAnswerFromComposer = canChooseComposerSendActions && !armedRouteContinuation && !recipientState.sessionMessage
         && !embeddedComposerControlsOnly && !isReadOnly && !isResuming
         && !externalSessionOperationShell.blocksNewOperation && composerInputEffects.composerInputLock === null
-        // Declining with a message steers the running agent; an answer kept for an absent computer can't.
-        && transcriptInteraction.canApprovePermissions && transcriptInteraction.machineOffline !== true;
+        && transcriptInteraction.canApprovePermissions;
+    // Declining an ordinary permission and sending a message requires an available agent.
+    const canRedirectPermission = canAnswerFromComposer && transcriptInteraction.machineOffline !== true;
+    const waitingPlan = React.useMemo(() => canAnswerFromComposer
+        ? selectWaitingPlanRequest(unansweredPermissionRequests) : null, [canAnswerFromComposer, unansweredPermissionRequests]);
     const permissionRedirectTargets = React.useMemo<readonly PermissionRedirectTarget[]>(() => {
         if (!canRedirectPermission || unansweredPermissionRequests.length === 0) return NO_PERMISSION_REDIRECT_TARGETS;
         const targets = unansweredPermissionRequests.flatMap(request => {
+            if (normalizeToolNameForView(request.tool) === 'ExitPlanMode') return [];
             const turnId = request.turnId?.trim();
             if (!turnId) return [];
             const choices = resolveSessionPermissionChoices({ toolName: request.tool, toolInput: request.arguments,
@@ -8253,10 +8260,10 @@ export function useSessionComposerController({
                 agentCatalogIdentity={agentCatalogIdentity}
                 modelRoutingHint={modelRoutingHint}
                 armedContinuationTarget={armedContinuationTarget}
-                sendMenuModes={canChooseComposerSendActions ? composerSendActions.modes : undefined}
-                sendMenuSteeringUnsupported={canChooseComposerSendActions && composerSendActions.steeringUnsupported}
+                sendMenuModes={!waitingPlan && canChooseComposerSendActions ? composerSendActions.modes : undefined}
+                sendMenuSteeringUnsupported={!waitingPlan && canChooseComposerSendActions && composerSendActions.steeringUnsupported}
                 alternateSendMode={composerSendActions.alternateMode}
-                canSendNextQueued={canChooseComposerSendActions}
+                canSendNextQueued={!waitingPlan && canChooseComposerSendActions}
                 armedRouteContinuation={armedRouteContinuation}
                 onUnarmRoute={armedRouteContinuation && hasWriteAccess ? unarmRoute : null}
                 unarmRoutePending={unarmRoutePending || (isComposerSending && !modelChoiceHoldsSend)}
@@ -8293,7 +8300,7 @@ export function useSessionComposerController({
                     || composerAttachmentViews.some((attachment) => attachment.availability.status === 'ready')
                 }
                 permissionRequests={pendingPermissionRequests}
-                permissionRedirect={permissionComposer.kind === 'mounted' ? permissionComposer : undefined}
+                permissionRedirect={!waitingPlan && permissionComposer.kind === 'mounted' ? permissionComposer : undefined}
                 questionRequests={pendingQuestionRequests}
                 approvalRequests={approvalRequests}
                 canApprovePermissions={transcriptInteraction.canApprovePermissions}
@@ -8464,9 +8471,57 @@ export function useSessionComposerController({
                     const composerMessage = activePendingEdit?.document.text
                         ?? sendOptions?.inputTextOverride
                         ?? readLatestDraftValue();
+                    if (waitingPlan && !activePendingEdit && !sendOptions?.preserveDraft
+                        && !sendOptions?.permissionRedirect && !sendOptions?.sessionMessage && !sendOptions?.resetStart
+                        && !sendOptions?.sendNextQueued) {
+                        // This draft answers the offered plan. It never falls through to a message or a slash command.
+                        const actions = transcriptSource.actions;
+                        const draft = readSessionComposerSubmissionSnapshot(composerMessage);
+                        const hasAttachments = getAttachmentDraftsSnapshot().length > 0 || draft.attachments.length > 0
+                            || (sendOptions?.composerAttachmentsOverride?.length ?? 0) > 0 || hasIncludedReviewCommentDrafts
+                            || hasBrowserContextComposerAttachments(submittedBrowserContext);
+                        const occurrence = pendingRequestOccurrenceFacts(waitingPlan);
+                        const choice = waitingPlan.nativeChoices === undefined ? undefined : selectOfferedPlanDecline(
+                            resolveSessionPermissionChoices({
+                                toolName: waitingPlan.tool, toolInput: waitingPlan.arguments, source: waitingPlan.source,
+                                nativeChoices: waitingPlan.nativeChoices, nativeChoiceAvailability: waitingPlan.nativeChoiceAvailability,
+                            }).filter(choice => choice.allowsFeedback === true && choice.availability?.allowed !== false),
+                        );
+                        if (!composerMessage.trim() && !hasAttachments) return;
+                        if (!actions || hasAttachments || (waitingPlan.nativeChoices !== undefined && !choice)) {
+                            Modal.alert(t('session.planOutput.title'), !actions ? t('tools.exitPlanMode.requestChangesFailed')
+                                : hasAttachments ? t('session.planOutput.changeWithoutFiles') : t('session.planOutput.changeNotTaken'));
+                            return;
+                        }
+                        const pendingNavigationAddress = normalizeSessionAddress(transcriptSource.serverId ?? sessionRouteServerId, sessionId);
+                        if (callerSignal.aborted || (pendingNavigationAddress && occurrence.turnId
+                            && wasLastSessionPendingAnswer(pendingNavigationAddress, waitingPlan.id, occurrence.turnId, occurrence.requestCreatedAt ?? undefined))) return;
+                        const semanticDraft = captureComposerSemanticDraftCurrentnessSnapshot();
+                        setIsComposerSending(true);
+                        try {
+                            const result = await actions.respondToPermission({
+                                id: waitingPlan.id, turnId: occurrence.turnId, requestCreatedAt: occurrence.requestCreatedAt ?? undefined,
+                                ...buildOfferedPlanRevisionAnswer(choice, composerMessage),
+                            });
+                            submissionResult = { ok: true, result };
+                            if (outboundAccountLifetime.isCurrent()) {
+                                markTranscriptPromptAnswered(transcriptSource, waitingPlan.id, {
+                                    ...occurrence, accountId: outboundAccountLifetime.scope.accountId,
+                                });
+                                if (clearSemanticDraftValuesAfterOutboundHandoff(semanticDraft, { repositoryFieldIds: [] }).textCleared) {
+                                    clearTransientInputState();
+                                }
+                            }
+                        } catch (error) {
+                            presentSessionActionOutcome(error, outboundAccountLifetime);
+                        } finally {
+                            if (composerPresentationMountedRef.current) setIsComposerSending(false);
+                        }
+                        return;
+                    }
                     if (sendOptions?.sendNextQueued) {
                         const message = pendingMessages[0];
-                        if (!canChooseComposerSendActions || activePendingEdit || composerMessage.trim()
+                        if (waitingPlan || !canChooseComposerSendActions || activePendingEdit || composerMessage.trim()
                             || getAttachmentDraftsSnapshot().length > 0 || hasIncludedReviewCommentDrafts
                             || !message || !canUseDirectPendingDeliveryActions(message, undefined, session)
                             || (sendOptions.deliveryIntent !== 'agent_queue' && sendOptions.deliveryIntent !== 'interrupt')) return;

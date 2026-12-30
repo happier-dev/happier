@@ -189,6 +189,57 @@ describe('Next landing through the mounted transcript jump host', () => {
             expect(harness.native.indexWrites.at(-1)).toMatchObject({ index: 0 });
         } finally { await hook.unmount(); await environment.dispose(); }
     });
+    it.each(['Next', 'opening the Session', 'reopening after a previous landing'] as const)('reveals an older waiting plan through %s', async (entry) => {
+        const environment = await restoreTranscriptJumpEnvironment(() => Response.json({ messages: [{
+            id: 'wire-request', seq: 1, localId: null, createdAt: 1, updatedAt: 1,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'codex', data: {
+                type: 'tool-call', callId: 'request', name: 'ExitPlanMode', input: { permissionId: 'request', status: 'pending', plan: 'Read the existing tests' },
+            } } } },
+        }], hasMore: false, nextBeforeSeq: null }), id => Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({
+            id, createdAt: 1, updatedAt: 10, seq: 10, active: true, activeAt: 10, agentStateVersion: 2,
+            metadata: { path: '/tmp', host: 'fixture-host', name: 'Older plan' },
+            agentState: { requests: { request: { kind: 'permission', tool: 'ExitPlanMode', arguments: { plan: 'Read the existing tests' }, createdAt: 1 } } },
+        }))));
+        const address = { serverId: environment.home.id, sessionId: 's1' };
+        expect(await sync.ensureSessionVisibleForMessageRoute('s1', { serverId: address.serverId,
+            forceRefresh: true, hydrateMessages: false })).toMatchObject({ kind: 'available' });
+        const tail = { kind: 'user-text' as const, id: 'tail', localId: null, realID: 'wire-tail', seq: 10, createdAt: 10, text: 'Continue' };
+        getStorage().setState(state => ({ sessionMessages: { ...state.sessionMessages,
+            s1: createSessionMessagesFixture({ messageIdsOldestFirst: [tail.id], messagesById: { [tail.id]: tail }, isLoaded: true }) } }));
+        const harness = createTranscriptJumpHostTestHarness();
+        let olderResult: TranscriptOlderPageLoadResult | undefined;
+        let entryContext: unknown;
+        if (entry === 'Next') setPendingNavigationLanding(address, 'request');
+        if (entry === 'reopening after a previous landing') setPendingNavigationLanding(address, 'previous', 'settled', 'transcript');
+        function SessionTranscript() {
+            const source = useSessionTranscriptSource();
+            entryContext = { canApprove: source.useInteraction().canApprovePermissions,
+                pending: source.usePendingRequests().permissionRequests.map(request => request.id) };
+            const messages = source.useMessagesById();
+            const ids = source.useMessageIdsOldestFirst();
+            const history = source.history.useState();
+            harness.messages.current = messages;
+            harness.rows.current = ids.flatMap(id => messages[id] ? [messages[id]] : []).map(message => ({ kind: 'message', id: 'row-' + message.id,
+                messageId: message.id, createdAt: message.createdAt, seq: message.seq ?? null }));
+            const jump = harness.useOwner(harness.props());
+            const input = { address, isLoaded: history.isLoaded,
+                hasOlder: history.hasOlder, loadOlder: source.history.loadOlder
+                    ? async () => { olderResult = await source.history.loadOlder!(); return olderResult; } : null, messagesById: messages,
+                items: harness.rows.current, setToolCallsGroupExpanded: () => {}, waitForVisualUpdate: async () => {},
+                jumpToTarget: jump.jumpToTranscriptTarget };
+            return <TranscriptPendingNavigationLanding {...input} openWaitingPlan />;
+        }
+        const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="s1" serverId={address.serverId}
+            loadOlder={() => sync.loadOlderMessagesFromCursor('s1', 10)}><SessionTranscript /></AppSessionTranscriptSourceProvider>);
+        try {
+            expect(entryContext).toEqual({ canApprove: true, pending: ['request'] });
+            await vi.waitFor(() => expect(olderResult).toMatchObject({ loaded: 1 }));
+            expect(Object.values(getStorage().getState().sessionMessages.s1.messagesById)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: 'tool-call', tool: expect.objectContaining({ permission: expect.objectContaining({ id: 'request' }) }) }),
+            ]));
+            await vi.waitFor(() => expect(harness.native.indexWrites.at(-1)).toMatchObject({ index: 0 }));
+        } finally { await screen.unmount(); await environment.dispose(); }
+    });
     it('keeps a metadata Action confirmation at its prompt without reading unrelated history', async () => {
         let pageReads = 0;
         const environment = await restoreTranscriptJumpEnvironment(() => {

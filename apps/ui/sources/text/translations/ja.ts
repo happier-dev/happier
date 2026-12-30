@@ -11357,6 +11357,8 @@ localTailscale: {
       leads: ({ name }: { name: string }) => `${name} が担当`,
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} が担当、エージェント 1 体が協力` : `${name} が担当、エージェント ${count} 体が協力`,
       youStarted: '開始済み',
+      changeWithoutFiles: '計画の変更はテキストだけで送れます。ファイルを外して、もう一度送信してください。',
+      changeNotTaken: 'このエージェントは、計画が待機中の間は変更を受け付けません。「実行しない」を選んでから、メッセージを送ってください。',
       changed: '変更済み',
       startedByYou: 'あなたが開始しました',
       changedBelow: '下で変更されています',

@@ -959,13 +959,17 @@ const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputA
     // Without a row here the tray stays the one place that shows the answer.
     const answeredPermissionIds = source.useWaitingAnswerIds?.(props.permissionRequests);
     const answeredQuestionIds = source.useWaitingAnswerIds?.(props.questionRequests ?? NO_COMPOSER_PERMISSION_REQUESTS);
+    const historyLoaded = source.history.useState().isLoaded;
     const { permissionRequests, questionRequests } = React.useMemo(() => {
         const shownInRow = (ids: readonly string[] | undefined) => ids?.filter((id) => permissionLocationsById.get(id)) ?? [];
         return {
-            permissionRequests: withoutAnswered(props.permissionRequests, shownInRow(answeredPermissionIds)),
+            // The conversation shows and answers a plan at its own row. A plan without one here, as in a helper's transcript, stays in the tray.
+            permissionRequests: withoutAnswered(props.permissionRequests, shownInRow(answeredPermissionIds)).filter((request) =>
+                resolvePermissionPromptSurface('composer', request.tool) === 'composer'
+                || (historyLoaded && permissionLocationsById.get(request.id)?.kind !== 'top')),
             questionRequests: props.questionRequests && withoutAnswered(props.questionRequests, shownInRow(answeredQuestionIds)),
         };
-    }, [answeredPermissionIds, answeredQuestionIds, permissionLocationsById, props.permissionRequests, props.questionRequests]);
+    }, [answeredPermissionIds, answeredQuestionIds, historyLoaded, permissionLocationsById, props.permissionRequests, props.questionRequests]);
 
     const approvalLocationsByArtifactId = useRetainedToolCallLocations(React.useMemo(() => {
         const approvals = (props.approvalRequests ?? []).filter(isBuiltInOpenApprovalArtifactForSession).map((request) => ({

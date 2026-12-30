@@ -294,7 +294,15 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const expandedDetailLevel: 'summary' | 'full' =
         (toolViewExpandedDetailLevelByToolName as any)?.[normalizedToolName] ?? resolvedExpandedDetailLevelDefault;
 
-    const effectiveIsExpanded = forceExpandedForPendingUserAction || pendingLandingToken !== undefined ? true : isExpanded;
+    // One owner decides where a waiting prompt is answered; a Next landing reveals the call but leaves its answer in the tray.
+    const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript
+        ? 'transcript'
+        : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name);
+    const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
+    // Whoever answers a plan reads all of it, whatever the row shows of other calls.
+    const planWaits = normalizedToolName === 'ExitPlanMode' && toolForRendering.permission?.status === 'pending'
+        && toolForRendering.state !== 'completed' && !isPendingUserAction;
+    const effectiveIsExpanded = forceExpandedForPendingUserAction || planWaits || pendingLandingToken !== undefined ? true : isExpanded;
 
     const transcriptSidechainId = React.useMemo(() => {
         return resolveToolTranscriptSidechainId({ tool: toolForRendering, normalizedToolName });
@@ -365,16 +373,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         : undefined,
         [historicalAgentId, interaction.permissionDisabledReason, isBodyVisible, normalizedToolName, props.metadata, shouldHideBodyPermanently, statusKind, toolForRendering],
     );
-    // One owner decides where a waiting prompt is answered; a Next landing reveals the call but leaves its answer in the tray.
-    const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript
-        ? 'transcript'
-        : resolvePermissionPromptSurface(permissionPromptSurface);
-    const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
-    // A plan is one folded card, whether it still waits in the composer or was answered, so no row stands above it.
-    // A waiting plan loses its row only where the line below it says where to answer; a user action has no such line.
-    const planWaitsElsewhere = normalizedToolName === 'ExitPlanMode' && isWaitingForPermission && !isPendingUserAction
-        && !showPermissionPromptsInTranscript;
-    const planCardSaysIt = (planAnswer !== null || planWaitsElsewhere) && isBodyVisible && !shouldHideBodyPermanently && inlineDetailLevel !== 'full';
+    // A plan is one card, whether it waits or was answered, so no row stands above it.
+    const planCardSaysIt = planWaits || (planAnswer !== null && isBodyVisible && !shouldHideBodyPermanently && inlineDetailLevel !== 'full');
     const bodyShowsReason = errorDisplay?.reasonInRenderer || (errorDisplay?.reasonOnly && errorDisplay.append !== null);
     const terminalStatusSummary =
         isBodyVisible && !shouldHideBodyPermanently && questionBodySaysItEnded(toolForRendering, normalizedToolName) ? null
@@ -472,7 +472,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         canApprovePermissions,
         disabledReason: interaction.permissionDisabledReason,
         showPrompt: asksPermissionHere || answerWaits,
-        composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? (planCardSaysIt ? 'card' : 'timeline') : undefined,
+        composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'timeline' : undefined,
     });
 
     const approvalCards = React.useMemo(() => {

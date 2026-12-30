@@ -2374,6 +2374,8 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         <TranscriptMotionProvider sessionKey={props.sessionSurfaceKey} config={motionConfig}>
             <TranscriptPendingNavigationLanding
                 address={normalizeSessionAddress(props.sessionServerId ?? transcriptSource.serverId, props.sessionId)}
+                openWaitingPlan={transcriptSource.kind === 'app' && props.jumpToMessageId == null
+                    && props.jumpToSeq == null && props.jumpToSeqAtOrBefore == null}
                 isLoaded={props.isLoaded}
                 hasOlder={hasMoreOlderRef.current !== false}
                 loadOlder={transcriptSource.history.loadOlder}

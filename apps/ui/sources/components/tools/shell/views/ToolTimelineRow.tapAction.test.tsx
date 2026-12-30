@@ -315,14 +315,16 @@ describe('ToolTimelineRow (tap action)', () => {
         expect(screen.getTextContent()).not.toContain('errors.permissionDenied');
     });
 
-    it('shows a plan that waits in the composer as one card, without a row above it', async () => {
+    // The person reads and answers a plan in the conversation, however little the row shows of other calls.
+    it.each(['default', 'title'])('shows a waiting plan whole, as one card without a row above or a pointer below (detail: %s)', async detail => {
+        settings = { ...settings, permissionPromptSurface: 'composer', toolViewDetailLevelDefault: detail };
         const screen = await renderToolTimelineRow({ sessionId: 's1', messageId: 'm-plan-1', tool: {
             name: 'ExitPlanMode', state: 'running', completedAt: null, input: { plan: 'Check phones' },
             permission: { id: 'perm-plan-1', status: 'pending', kind: 'permission' },
         } });
         expect(screen.findAllByType('SpecificToolView' as any)).toHaveLength(1);
         expect(screen.findByTestId('tool-timeline-row')).toBeNull();
-        expect(screen.findByTestId('permission-pending-pointer')).toBeTruthy();
+        expect(screen.findByTestId('permission-pending-pointer')).toBeNull();
     });
 
     // A phone draws tool rows at their title; a started plan still shows itself and the way to its Tasks.

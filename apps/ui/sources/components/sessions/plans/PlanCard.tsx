@@ -12,7 +12,6 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
-import { stripMarkdown } from '@/utils/sessions/messageUtils';
 import type { PlanCardCheck, PlanCardContent, PlanCardModel, PlanCardOption, PlanCardStep } from './planCardModel';
 
 /** Below this window width the footer states where the plan stands and Edit moves into the head. */
@@ -88,17 +87,12 @@ export function PlanCard(props: PlanCardProps) {
         const body = (
             <SurfaceCard testID={testID} padding="sm">
                 <HappierPressable accessibilityRole="button" expanded={false} onPress={() => setShown(true)} style={styles.closedRow}>
-                    {props.folded && !props.answered && !settled ? <>
-                        <Text style={styles.title}>{t('session.planOutput.title')}</Text>
-                        <Text style={[styles.quiet, styles.grow]} numberOfLines={1}>{stripMarkdown(content.text)}</Text>
-                    </> : <>
-                        {started ? <Icon name="check-circle" size={MARK_PX} color={theme.colors.state.success.textForeground} /> : null}
-                        <Text style={styles.title}>{t('session.planOutput.title')}</Text>
-                        <View style={styles.grow}>
-                            {props.answered?.words ?? <Text style={styles.quiet} numberOfLines={1}>{t('session.planOutput.youStarted')}</Text>}
-                        </View>
-                        <Text style={styles.quiet}>{t('tools.fullView.show')}</Text>
-                    </>}
+                    {started ? <Icon name="check-circle" size={MARK_PX} color={theme.colors.state.success.textForeground} /> : null}
+                    <Text style={styles.title}>{t('session.planOutput.title')}</Text>
+                    <View style={styles.grow}>
+                        {props.answered?.words ?? <Text style={styles.quiet} numberOfLines={1}>{footerNote(model) ?? t('session.planOutput.youStarted')}</Text>}
+                    </View>
+                    <Text style={styles.quiet}>{t('tools.fullView.show')}</Text>
                     <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
                 </HappierPressable>
                 {model.taskSaveNews ? props.tasks : null}
@@ -133,9 +127,11 @@ export function PlanCard(props: PlanCardProps) {
         />
     );
     const footer = tasksWithStart && !editing ? <View style={styles.footerBlock}>{tasks}{planFooter}</View> : planFooter;
-    const phoneEdit = phone && startEditing && !editing ? (
-        <IconButton testID={`${testID}-edit`} iconName="pencil-simple" variant="plain" accessibilityLabel={t('common.edit')} onPress={startEditing} />
-    ) : null;
+    // On a phone the row below belongs to the two answers and what stands beside them.
+    const phoneHead = phone && !editing && (startEditing || declinable(model)) ? <>
+        <DeclinePlan model={model} testID={testID} />
+        {startEditing ? <IconButton testID={`${testID}-edit`} iconName="pencil-simple" variant="plain" accessibilityLabel={t('common.edit')} onPress={startEditing} /> : null}
+    </> : null;
     const contents = (
         <>
             {props.framed ? null : <View style={styles.head}>
@@ -143,7 +139,7 @@ export function PlanCard(props: PlanCardProps) {
                     {props.hideHeading ? null : field('header', t('session.planOutput.title'), { accessibilityRole: 'header', style: styles.title })}
                     {model.version !== undefined && model.version > 1 ? <Text style={styles.quiet}>{t('session.planOutput.version', { version: model.version })}</Text> : null}
                     <View style={styles.grow} />
-                    {phoneEdit}
+                    {phoneHead}
                 </View>
                 {model.lead ? (
                     <View style={styles.markRow}>
@@ -190,7 +186,7 @@ export function PlanCard(props: PlanCardProps) {
     const body = props.framed
         ? <View testID={testID} style={styles.card}>{contents}</View>
         : <SurfaceCard testID={testID} padding="md" style={styles.card}>{contents}</SurfaceCard>;
-    return props.renderFrame ? props.renderFrame(body, footer, phoneEdit) : body;
+    return props.renderFrame ? props.renderFrame(body, footer, phoneHead) : body;
 }
 
 // Marks are drawn, never edited; only the words decide whether the plan changed.
@@ -467,37 +463,32 @@ function PlanFooter(props: Readonly<{
         <RoundButton key="save" controlRef={saveLeads ? props.primaryControlRef : undefined} testID={`${testID}-save`} size="small" display={saveLeads ? 'default' : 'secondary'} disabled={sending}
             title={t('session.planOutput.saveTasks')} onPress={model.onSave} />
     ) : null;
-    // On a computer the buttons say it. On a phone the line stands beside "Don't do this".
-    const note = !phone && state.kind === 'waiting' ? null : footerNote(model);
-    const savedWords = saved ? (
+    // While the plan waits a computer's buttons say it; on a phone the line stands beside them.
+    const waiting = state.kind === 'waiting';
+    const note = waiting ? null : footerNote(model);
+    const words = saved ? (
         <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.quiet, styles.grow]}>
             <Text style={styles.value}>{t('session.planOutput.tasksSavedSentence', { count: saved.count })}</Text>{`${phone ? '\n' : ' '}${t('session.planOutput.nothingStartedSentence')}`}
         </Text>
-    ) : null;
-    const decline = decidable && model.onDecline ? (
-        <RoundButton testID={`${testID}-decline`} size="small" display="ghost" disabled={sending} title={t('session.planOutput.decline')} action={async () => model.onDecline?.()} />
-    ) : null;
+    ) : phone && waiting ? <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.quiet, styles.grow]}>{footerNote(model)}</Text> : null;
+    const decline = phone ? null : <DeclinePlan model={model} testID={testID} />;
     const edit = !phone && props.onEdit ? <RoundButton testID={`${testID}-edit`} size="small" display="ghost" title={t('common.edit')} onPress={props.onEdit} /> : null;
     const openCurrent = state.kind === 'overtaken' && state.onOpenCurrent ? (
         <RoundButton testID={`${testID}-open-current`} size="small" title={t('session.planOutput.openCurrent')} onPress={state.onOpenCurrent} />
     ) : null;
     const hide = props.onHide ? <RoundButton size="small" display="ghost" title={t('session.planOutput.hide')} onPress={props.onHide} /> : null;
-    const hasActions = Boolean(start || save || edit || openCurrent || hide || (!phone && decline));
+    const hasActions = Boolean(start || save || edit || openCurrent || hide || (!phone && declinable(model)));
     return (
         <View style={styles.footerBlock}>
-            {note || (phone && decline) ? (
-                <View style={styles.footer}>
-                    {savedWords ?? <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[state.kind === 'notSent' ? styles.attention : styles.quiet, styles.grow]}>{note}</Text>}
-                    {/* On a phone the two answers need the row below to themselves. */}
-                    {phone ? decline : null}
-                </View>
+            {note ? (
+                <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={state.kind === 'notSent' ? styles.attention : styles.quiet}>{note}</Text>
             ) : null}
             {hasActions ? (
                 <View style={styles.footer}>
                     {edit}
-                    {phone ? null : savedWords}
-                    {phone ? null : decline}
-                    {savedWords && !phone ? null : <View style={styles.grow} />}
+                    {words}
+                    {decline}
+                    {words ? null : <View style={styles.grow} />}
                     {saved?.open}
                     {saveLeads ? [start, save] : [save, start]}
                     {openCurrent}
@@ -506,6 +497,15 @@ function PlanFooter(props: Readonly<{
             ) : null}
         </View>
     );
+}
+
+function declinable({ state, onDecline }: PlanCardModel): boolean {
+    return onDecline !== undefined && (state.kind === 'waiting' || state.kind === 'notSent' || state.kind === 'sending');
+}
+
+function DeclinePlan({ model, testID }: Readonly<{ model: PlanCardModel; testID: string }>) {
+    return declinable(model) ? <RoundButton testID={`${testID}-decline`} size="small" display="ghost" disabled={model.state.kind === 'sending'}
+        title={t('session.planOutput.decline')} action={async () => model.onDecline?.()} /> : null;
 }
 
 const stylesheet = StyleSheet.create((theme) => ({

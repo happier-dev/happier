@@ -11829,6 +11829,8 @@ const enSession = {
     leads: ({ name }: { name: string }) => `${name} leads`,
     leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} leads, 1 agent helps` : `${name} leads, ${count} agents help`,
     youStarted: 'Started',
+    changeWithoutFiles: 'A change to the plan is words only. Remove the files and send it again.',
+    changeNotTaken: 'This agent takes no changes while its plan waits. Choose “Don’t do this”, then write to it.',
     changed: 'Changed',
     startedByYou: 'you started it',
     changedBelow: 'changed below',

@@ -1,5 +1,7 @@
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
+import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, type SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
@@ -36,6 +38,29 @@ function isChangedPlan(answer: unknown): boolean {
     return typeof plan === 'string' && plan.trim().length > 0;
 }
 
+/** Select the foreground plan from the Session's unanswered permissions. */
+export function selectWaitingPlanRequest(requests: readonly SessionPendingRequest[]): SessionPendingRequest | null {
+    return selectOldestPendingRequest(requests.filter(request => !request.inSidechain && normalizeToolNameForView(request.tool) === 'ExitPlanMode'));
+}
+
+/** The same decline with feedback serves the card and the Session message field. */
+export function buildOfferedPlanRevisionAnswer(choice: SessionPermissionChoice | undefined, feedback: string) {
+    if (!choice) return { approved: false as const, reason: feedback };
+    const { nativeChoice } = buildSessionPermissionChoiceActionAnswer(choice, feedback);
+    return { ...choice.response, ...(nativeChoice ? { nativeChoice } : {}) };
+}
+
+export function selectOfferedPlanDecline(choices: readonly SessionPermissionChoice[]): SessionPermissionChoice | undefined {
+    return choices.find(choice => getSessionPermissionChoiceKind(choice) === 'deny');
+}
+
+/** Read the person's words from the settled answer, including a legacy reply. */
+export function readOfferedPlanRevisionText(tool: Pick<ToolCall, 'name' | 'permission'>): string | undefined {
+    if (normalizeToolNameForView(tool.name) !== 'ExitPlanMode' || tool.permission?.status !== 'denied') return;
+    const text = tool.permission.nativeChoice?.feedback ?? tool.permission.reason;
+    return text?.trim() && !isPlanAnswerForAgent(text) ? text : undefined;
+}
+
 export type OfferedPlanAnswer = Readonly<{
     label: string;
     glyph: 'check' | 'pencil-simple' | 'minus-circle';
@@ -51,7 +76,7 @@ export function readOfferedPlanAnswer(tool: Pick<ToolCall, 'name' | 'permission'
     // The Agent's turn ended before anybody answered, for example because the computer restarted.
     if (permission?.status === 'canceled') return { label: t('session.planOutput.closed'), glyph: 'minus-circle' };
     if (permission?.status !== 'denied') return null;
-    return [permission.nativeChoice?.feedback, permission.reason, tool.result].some(isChangedPlan)
+    return readOfferedPlanRevisionText(tool) || [permission.nativeChoice?.feedback, permission.reason, tool.result].some(isChangedPlan)
         ? { label: t('session.planOutput.changed'), glyph: 'pencil-simple', own: t('session.planOutput.changedBelow') }
         : { label: formatApprovalStatusLabel('rejected'), glyph: 'minus-circle' };
 }

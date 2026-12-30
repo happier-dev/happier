@@ -24,13 +24,13 @@ import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissi
 import { PermissionFeedbackInput } from '@/components/tools/shell/permissions/PermissionFeedbackInput';
 import { readExitPlanInput } from '@/components/sessions/plans/exitPlanApproval';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
-import { changedPlanAnswer, declinedPlanAnswer, readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
+import { buildOfferedPlanRevisionAnswer, changedPlanAnswer, declinedPlanAnswer, readOfferedPlanAnswer, selectOfferedPlanDecline } from '@/components/sessions/plans/offeredPlanAnswer';
 import { NativePlanApprovalScope, useNativePlanAnsweredByCard, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { OfferedPlanTasks, savedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
 import { PlanTasksNotSent } from '@/components/sessions/plans/PlanTaskSave';
 import { canSavePlanTasks } from '@/components/sessions/plans/planTaskSaveState';
 import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
-import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, isRefusingPermissionChoice, resolveSessionPermissionChoices, selectPrimaryPermissionChoice, type SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
+import { buildSessionPermissionChoiceActionAnswer, isRefusingPermissionChoice, resolveSessionPermissionChoices, selectPrimaryPermissionChoice, type SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
@@ -110,7 +110,7 @@ function answerOffered(choice: SessionPermissionChoice, feedback?: string) {
 function useNativePlanCardModel({ tool, sessionId, messageId, interaction, executionRun }: ToolViewProps): Readonly<{
     model: PlanCardModel;
     offerKey?: string;
-    /** Answered, or answered somewhere else: the transcript names the plan in one line. */
+    /** Answered: the transcript names the plan in one line. */
     folded: boolean;
     primaryAnswerRef: ReturnType<typeof usePendingPromptPrimaryFocus>;
     tasks: React.ReactNode;
@@ -162,7 +162,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         const start = selectPrimaryPermissionChoice(choices);
         return {
             start: choices.find(choice => choice.id === start),
-            decline: refusals.find(choice => getSessionPermissionChoiceKind(choice) === 'deny') ?? refusals[0],
+            decline: selectOfferedPlanDecline(refusals) ?? refusals[0],
         };
     }, [nativeChoices, tool.input, tool.name, tool.permission?.nativeChoiceAvailability]);
     const takesFeedback = offered === null || offered.decline?.allowsFeedback === true;
@@ -339,7 +339,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             if (!actions) return;
             await approval.decline(async () => {
                 const outcome = await actions.respondToPermission({
-                    id: permissionId, ...(offered?.decline ? answerOffered(offered.decline, trimmed) : { approved: false, reason: trimmed }), ...(turnId ? { turnId } : {}),
+                    id: permissionId, ...buildOfferedPlanRevisionAnswer(offered?.decline, trimmed), ...(turnId ? { turnId } : {}),
                     ...(requestCreatedAt == null ? {} : { requestCreatedAt }),
                 });
                 markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
@@ -406,7 +406,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const busy = isApproving || isRejecting;
     return {
         offerKey: approval?.offerKey, primaryAnswerRef,
-        folded: state.kind === 'started' || state.kind === 'closed' || (state.kind === 'readOnly' && !answersHere),
+        folded: state.kind === 'started' || state.kind === 'closed',
         model: {
             ...context, content, state, primary: 'start', startSaves: Boolean(taskSave && taskSave.state.kind !== 'saved'), startHeld: approval?.startHeld,
             taskSaveNews: Boolean(taskSave && taskSave.state.kind !== 'unsaved'),

@@ -9665,6 +9665,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             leads: ({ name }: { name: string }) => `${name} 負責`,
             leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} 負責，1 個代理協助` : `${name} 負責，${count} 個代理協助`,
             youStarted: '已開始',
+            changeWithoutFiles: '修改計畫只能傳送文字。請移除檔案後重新傳送。',
+            changeNotTaken: '計畫等待期間，此代理不接受修改。請先選擇「不執行」，再傳訊息給它。',
             changed: '已變更',
             startedByYou: '你已開始',
             changedBelow: '已在下方變更',

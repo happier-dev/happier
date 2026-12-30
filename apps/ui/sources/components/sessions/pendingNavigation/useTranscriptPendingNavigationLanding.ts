@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { buildSessionMessageRouteId, type Message, type TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
-import { matchesPendingRequestOccurrence, matchesPendingRequestTranscript } from '@happier-dev/session-core/pending';
+import { matchesPendingRequestOccurrence, matchesPendingRequestTranscript, pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import type { ReducerState } from '@happier-dev/session-core/reducer';
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -10,9 +10,11 @@ import type { TranscriptViewportJumpAlignment } from '@/components/sessions/tran
 import type { ToolCallsGroupExpansionRequest } from '@/components/sessions/transcript/rowHost/useTranscriptToolCallsExpansionState';
 import { expandTranscriptToolCallGroupsForMessage } from '@/components/sessions/transcript/rowHost/useTranscriptToolCallsExpansionState';
 import { resolvePermissionToolCallLocations } from '@/utils/sessions/permissions/resolvePermissionToolCallLocations';
-import { clearPendingNavigationLanding, markPendingNavigationTranscriptReady, usePendingNavigationLanding, type PendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
+import { clearPendingNavigationLanding, markPendingNavigationTranscriptReady, setPendingNavigationLanding, usePendingNavigationLanding, wasLastSessionPendingAnswer, type PendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useUnansweredRequests } from '@/components/sessions/transcript/source/waitingAnswers';
+import { selectWaitingPlanRequest } from '@/components/sessions/plans/offeredPlanAnswer';
 import { useSessionScreenIsFocused } from '@/components/sessions/shell/useSessionScreenIsFocused';
 
 export type TranscriptPendingNavigationLandingInput = Readonly<{
@@ -31,14 +33,40 @@ export type TranscriptPendingNavigationLandingInput = Readonly<{
 
 type TranscriptPendingNavigationLandingProps = Omit<TranscriptPendingNavigationLandingInput, 'reducerState' | 'messagesById' | 'focused'> & Readonly<{
     messagesById?: TranscriptPendingNavigationLandingInput['messagesById'];
+    openWaitingPlan?: boolean;
 }>;
 
 /** Lands only on the focused Session screen; it reads that focus here, so its list does not render for it. */
 export function TranscriptPendingNavigationLanding(input: TranscriptPendingNavigationLandingProps): React.ReactElement | null {
     const landing = usePendingNavigationLanding(input.address);
     const focused = useSessionScreenIsFocused();
-    return needsTranscriptLanding(landing) && focused
-        ? React.createElement(ActiveTranscriptPendingNavigationLanding, { input: { ...input, focused } }) : null;
+    if (!focused) return null;
+    return React.createElement(React.Fragment, null,
+        input.openWaitingPlan && input.isLoaded && input.address
+            ? React.createElement(OpenWaitingPlan, { key: JSON.stringify(input.address), address: input.address, landing }) : null,
+        needsTranscriptLanding(landing)
+            ? React.createElement(ActiveTranscriptPendingNavigationLanding, { input: { ...input, focused } }) : null,
+    );
+}
+
+function OpenWaitingPlan({ address, landing }: Readonly<{ address: SessionAddress; landing: PendingNavigationLanding | null }>): null {
+    const source = useSessionTranscriptSource();
+    const requests = useUnansweredRequests(source, source.usePendingRequests().permissionRequests);
+    const { canApprovePermissions } = source.useInteraction();
+    const opened = React.useRef(false);
+    React.useEffect(() => {
+        if (opened.current) return;
+        opened.current = true;
+        if (needsTranscriptLanding(landing) || !canApprovePermissions) return;
+        const request = selectWaitingPlanRequest(requests);
+        if (!request) return;
+        const occurrence = pendingRequestOccurrenceFacts(request);
+        if (occurrence.turnId && wasLastSessionPendingAnswer(address, request.id, occurrence.turnId, occurrence.requestCreatedAt ?? undefined)) return;
+        setPendingNavigationLanding(address, request.id, 'pending', 'prompt', request.source, {
+            ...address, requestId: request.id, ...occurrence,
+        });
+    }, [address, canApprovePermissions, landing, requests]);
+    return null;
 }
 
 function ActiveTranscriptPendingNavigationLanding(props: Readonly<{ input: TranscriptPendingNavigationLandingProps & Readonly<{ focused: boolean }> }>): null {

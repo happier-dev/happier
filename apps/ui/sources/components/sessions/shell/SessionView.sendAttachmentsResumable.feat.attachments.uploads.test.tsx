@@ -1236,9 +1236,55 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
+    it.each(['native', 'legacy after reopening', 'native beside a sub-agent plan'] as const)('sends composer text as a revision to the waiting plan (%s)', async (variant) => {
+        const native = variant !== 'legacy after reopening';
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: {
+                ordinary: { tool: 'Read', arguments: {}, turnId: 'turn-a' },
+                question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, turnId: 'turn-a' },
+                ...(variant === 'native beside a sub-agent plan' ? {
+                    childPlan: { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Child plan' },
+                        turnId: 'turn-a', sidechainId: 'sub-agent', toolCallId: 'child-tool', createdAt: 1 },
+                } : {}),
+                'request-a': { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a', createdAt: 2,
+                    ...(native ? { nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                        { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                            response: { approved: false } },
+                    ] } } : {}) },
+            } },
+        });
+        if (variant === 'legacy after reopening') {
+            const previous = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+            await previous.unmount();
+        }
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            const guidance = native ? 'Use the existing test fixture' : '/review this step with the existing fixture';
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', guidance, 'AgentInput'));
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(permissionResponseBoundary.mock.calls).toEqual([['s1', expect.objectContaining({
+                id: 'request-a', turnId: 'turn-a',
+                ...(native
+                    ? { nativeChoice: { requirementId: 'request-a', choiceId: 'keep-planning', feedback: guidance } }
+                    : { approved: false, reason: guidance }),
+            })]]);
+            expect(permissionGuidanceDeliveryBoundary).not.toHaveBeenCalled();
+            expect(sendMessageSpy).not.toHaveBeenCalled();
+            expect(relayedSends).toEqual([]);
+            expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
+            expect(readComposerText(readInput())).toBe('');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each([false, true])(`${NATIVE_PERMISSION_REDIRECT_CASE} (first attempt refused: %s)`, async (refuseFirst) => {
         sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
-            agentState: { requests: { 'request-a': { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
+            agentState: { requests: { 'request-a': { tool: 'Bash', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
                 nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
                     { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
                         response: { approved: false } },
@@ -1281,7 +1327,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
     it.each(['answered here', 'no longer waiting'] as const)(`${NATIVE_PERMISSION_REDIRECT_CASE} falls through when %s`, async (settlement) => {
         sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
-            agentState: { requests: { 'request-a': { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
+            agentState: { requests: { 'request-a': { tool: 'Bash', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
                 nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
                     { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
                         response: { approved: false } },
@@ -1319,7 +1365,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
     it(`${NATIVE_PERMISSION_REDIRECT_CASE} keeps the second Send when the first follows an approval`, async () => {
         sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
-            agentState: { requests: { 'request-a': { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
+            agentState: { requests: { 'request-a': { tool: 'Bash', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
                 nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
                     { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
                         response: { approved: false } },

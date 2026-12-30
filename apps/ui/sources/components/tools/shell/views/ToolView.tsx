@@ -412,7 +412,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     // One owner decides where a waiting prompt is answered; a Next landing reveals the call but leaves its answer in the tray.
     const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript
         ? 'transcript'
-        : resolvePermissionPromptSurface(permissionPromptSurface);
+        : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name);
     const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
     const approvalLocation = React.useMemo(
         () => buildApprovalToolCallLocation({ messageId }),

@@ -76,7 +76,7 @@ export function PlanTaskSave(props: Readonly<{
             <View style={styles.words}>
                 <View style={styles.mark}><Icon name={line.icon} size={16} color={theme.colors.text.secondary} /></View>
                 <View accessibilityLiveRegion="polite" style={styles.text}>
-                    <Text style={state.kind === 'unsaved' ? styles.quiet : styles.title}>{line.title}</Text>
+                    {state.kind === 'unsaved' ? <Text style={styles.quiet} numberOfLines={2}>{line.title}</Text> : <Text style={styles.title}>{line.title}</Text>}
                     {line.detail ? <Text style={styles.quiet}>{line.detail}</Text> : null}
                 </View>
             </View>

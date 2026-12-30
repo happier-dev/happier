@@ -44,6 +44,8 @@ export type SessionPendingRequest = Readonly<{
     permissionOwnerLabel?: string;
     id: string;
     turnId?: string;
+    /** The request belongs to a sidechain, even before its call appears in the transcript. */
+    inSidechain?: true;
     source?: string;
     questionV1?: SessionQuestionContextV1;
     questionKind?: SessionQuestionKindV1;
@@ -178,6 +180,7 @@ function mergePendingRequestMetadata(
 ): SessionPendingRequest {
     return {
         ...preferred,
+        ...(secondary.inSidechain ? { inSidechain: true } : {}),
         ...(secondary.nativeChoices ?? preferred.nativeChoices ? { nativeChoices: secondary.nativeChoices ?? preferred.nativeChoices } : {}),
         ...(secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability ? { nativeChoiceAvailability: secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability } : {}),
         ...(preferred.questionV1 ?? secondary.questionV1 ? { questionV1: preferred.questionV1 ?? secondary.questionV1 } : {}),
@@ -292,6 +295,7 @@ export function collectTranscriptRequestStates(
     completedRequests: Record<string, unknown> | null | undefined,
     states: Map<string, TranscriptRequestState>,
     requestCoverage?: AgentStateRequestCoverageOptions,
+    inSidechain = false,
 ): void {
     if (!Array.isArray(messages) || messages.length === 0) return;
 
@@ -330,6 +334,7 @@ export function collectTranscriptRequestStates(
                     ...(transcriptOnly ? { transcriptOnly: true } : {}),
                     request: {
                         id: requestId,
+                        ...(inSidechain ? { inSidechain: true } : {}),
                         ...(turnId !== undefined ? { turnId } : {}),
                         ...(permission?.source !== undefined ? { source: permission.source } : {}),
                         ...(permission?.nativeChoices ? { nativeChoices: permission.nativeChoices } : {}),
@@ -358,7 +363,7 @@ export function collectTranscriptRequestStates(
             }
         }
 
-        collectTranscriptRequestStates(message.children ?? [], completedRequests, states, requestCoverage);
+        collectTranscriptRequestStates(message.children ?? [], completedRequests, states, requestCoverage, true);
     }
 }
 
@@ -425,6 +430,7 @@ function listPendingAgentStateRequests(
         const handler = SessionQuestionHandlerV1Schema.safeParse('currentHandler' in request ? request.currentHandler : undefined);
         return [{
             id,
+            ...('sidechainId' in request && request.sidechainId ? { inSidechain: true as const } : {}),
             ...(typeof request.turnId === 'string' && request.turnId.trim().length > 0
                 ? { turnId: request.turnId.trim() }
                 : {}),

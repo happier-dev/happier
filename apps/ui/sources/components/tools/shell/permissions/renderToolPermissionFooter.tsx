@@ -2,7 +2,7 @@ import type { ComponentProps } from 'react';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
 import { Text } from '@/components/ui/text/Text';
-import { isPlanAnswerForAgent } from '@/components/sessions/plans/offeredPlanAnswer';
+import { readOfferedPlanRevisionText } from '@/components/sessions/plans/offeredPlanAnswer';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { PermissionFooter } from './PermissionFooter';
 import { PendingPromptPointer } from './PendingPromptPointer';
@@ -22,10 +22,12 @@ export function renderToolPermissionFooter({ tool, sessionId, showPrompt, compos
     if (!permission || !sessionId) return null;
 
     const { nativeChoice, nativeChoices } = permission;
-    if (permission.status === 'denied' && nativeChoice?.feedback) {
-        if (normalizeToolNameForView(tool.name) === 'ExitPlanMode' && isPlanAnswerForAgent(nativeChoice.feedback)) return null;
+    const feedback = normalizeToolNameForView(tool.name) === 'ExitPlanMode'
+        ? readOfferedPlanRevisionText(tool)
+        : permission.status === 'denied' ? nativeChoice?.feedback : undefined;
+    if (feedback) {
         return <Text selectable variant="body" testID="tool-permission-feedback">
-            {nativeChoice.feedback}
+            {feedback}
         </Text>;
     }
     const hasCatalogReceipt = permission.status === 'approved' && permission.mcpTool !== undefined && nativeChoice !== undefined

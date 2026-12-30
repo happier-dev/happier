@@ -445,6 +445,19 @@ it.each([
     expect(taskWrites()).toHaveLength(0);
 });
 
+// A phone keeps its last row for the two answers and what stands beside them, so declining stands in the card's head.
+it('declines an offered plan on a phone', async () => {
+    const { Dimensions } = await import('react-native');
+    const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    try {
+        const { screen, respondToPermission } = await renderPlan({ graph: tasks, offered: true });
+        expect(collectHostText(screen.tree)).toContain('session.planOutput.nothingStarted');
+        await screen.pressByTestIdAsync('plan-card-decline');
+        expect(respondToPermission.mock.calls[0]![0].nativeChoice?.choiceId).toBe('deny');
+        expect(taskWrites()).toHaveLength(0);
+    } finally { window.mockRestore(); }
+});
+
 // Seen live 12-30: after a reload the stored answer names no person, and a changed plan read "Permission denied" in red.
 it.each([
     { name: 'a started plan', status: 'approved', result: undefined, shown: 'session.planOutput.youStarted' },

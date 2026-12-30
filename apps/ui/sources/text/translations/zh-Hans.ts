@@ -10733,6 +10733,8 @@ export const zhHans: TranslationStructure = {
       leads: ({ name }: { name: string }) => `${name} 负责`,
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} 负责，1 个智能体协助` : `${name} 负责，${count} 个智能体协助`,
       youStarted: '已开始',
+      changeWithoutFiles: '修改计划只能发送文字。请移除文件后重新发送。',
+      changeNotTaken: '计划等待期间，此智能体不接受修改。请先选择“不执行”，再给它发消息。',
       changed: '已更改',
       startedByYou: '你已开始',
       changedBelow: '已在下方更改',

@@ -232,7 +232,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     const resolvedPermissionPromptSurface =
         forcePermissionFooterInTranscript
             ? 'transcript'
-            : resolvePermissionPromptSurface(permissionPromptSurface);
+            : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name);
 
     const transcriptInteraction = interaction;
     const loadOlderSidechain = React.useMemo(
