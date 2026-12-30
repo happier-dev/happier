@@ -181,12 +181,12 @@ if (failed.length) { console.error('WorkspacePackageBuildError: pnpm failed (cod
 
   write('packages/a/build.sh', "echo \"src/a.ts(3,1): error TS2883: No name without '$TMPDIR/tmp/happier-workspace-capture.1.2/repo/packages/b'.\"; echo '[workspace-build] a: undeclared; the JavaScript is new, 1 declarations could not be written: src/a.ts'\n");
   write('packages/a/src/a.ts', 'export const value = 2;\n');
-  write('packages/b/build.sh', 'echo "Error: no page was made"; exit 1\n');
+  write('packages/b/build.sh', 'echo "Error: no page was made"; echo "- one file is missing"; echo two; echo three; echo four; exit 1\n');
   commit('feat: break two builds', 'TWO');
   const events = await builds();
   assert.deepEqual(asked(), ['a b reader']);
   assert.match(events[0], /^NEW types packages\/a\/src\/a\.ts\(3\): TS2883: No name without 'packages\/b'\. <- .*break two builds/u);
-  assert.match(events[1], /^NEW types packages\/b\/: it does not build: .*no page was made.* <- .*break two builds/u);
+  assert.match(events[1], /^NEW types packages\/b\/: it does not build: .*no page was made.*one file is missing.* <- .*break two builds/u);
   assert.equal(events.length, 2);
   assert.equal(told().length, 2);
   assert.match(entry.unbuilt, /^the build of 1 packages, they need one that failed: packages\/reader$/u);
@@ -474,6 +474,8 @@ function landingRepository(t) {
   const paths = 'apps/stack/scripts/utils/test/test_paths.mjs';
   cpSync(join(tooling, paths), join(repo, paths));
   cpSync(join(tooling, 'scripts/git/commitFromPrivateIndex.mjs'), join(repo, 'scripts/git/commitFromPrivateIndex.mjs'));
+  // What generated.mjs imports.
+  for (const path of ['packages/plugin-sdk/scripts/apiSurface.mjs', 'scripts/api-governance']) cpSync(join(tooling, path), join(repo, path), { recursive: true });
   const push = (subject, lane = 'ONE') => { git('add', '-A'); git('commit', '-qm', `${subject}\n\nLane: ${lane}`); git('push', '-q', 'origin', 'v0.3'); };
   return { home, repo, git, write, push };
 }

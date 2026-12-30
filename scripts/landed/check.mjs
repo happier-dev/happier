@@ -158,9 +158,10 @@ async function generated({ entry, sha, tell }) {
 
 /** Why something failed: its first line that names an error, and how it ended. */
 function tail(output) {
-  const told = lines(output.replace(/\u001b\[[\d;]*m/gu, '')).filter(line => !/^\s*at |ELIFECYCLE|^\[typescript\]/u.test(line));
-  const cause = told.find(line => /(?:^|\s)\[?\w*Error\]?: |Cannot find |ERR_/u.test(line));
-  return [...new Set([...cause ? [cause.trim().slice(0, 250)] : [], ...told.slice(-3)])].join(' | ').slice(0, 400);
+  const told = lines(output.replace(/\u001b\[[\d;]*m/gu, '')).filter(line => !/^\s*at |ELIFECYCLE|^\[typescript\]|^Entrypoints: /u.test(line));
+  const at = told.findIndex(line => /(?:^|\s)\[?\w*Error\]?: |Cannot find |ERR_/u.test(line));
+  // What an error names stands right below it; other programs may speak after it.
+  return [...new Set(at < 0 ? told.slice(-3) : [told[at].trim().slice(0, 250), ...told.slice(at + 1, at + 4), told.at(-1)])].join(' | ').slice(0, 600);
 }
 /** The first line of a failure. When a command failed, what it said last follows that line, and the page is read by everybody. */
 function cause(message) {
@@ -811,9 +812,9 @@ function lastChange(file) {
 const borrowed = (entry, { file, folder }) => Boolean(folder && folder !== packageOf(file) && entry.packages?.[packageOf(file)]);
 const laneOf = ({ by: commit }) => commit && !commit.before ? commit.lane || 'no Lane' : undefined;
 /** How many errors one package's check found, per Lane: [in product code, in tests]. */
-function perLane(entry, folder, chosen = () => true) {
+function perLane(entry, folder, chosen = () => true, failures = Object.values(entry.failures)) {
   const lanes = {};
-  for (const failure of Object.values(entry.failures)) {
+  for (const failure of failures) {
     const lane = laneOf(failure);
     if (lane && failure.folder === folder && !borrowed(entry, failure) && chosen(failure)) (lanes[lane] ??= [0, 0])[Number(inTests(failure))] += 1;
   }
@@ -1068,7 +1069,8 @@ export function render(state, { running = {}, landing, note, restart }) {
   const older = all.filter(failure => !failure.fresh);
   const near = older.filter(laneOf);
   // What the last reading of each package changed. A Lane without errors stays for as long as it has a change to show.
-  const changes = Object.entries(state.types?.packages ?? {}).filter(([, { change }]) => change).map(([folder, { change }]) => ({ ...change, now: perLane(state.types, folder) }));
+  const found = Map.groupBy(Object.values(state.types?.failures ?? {}), ({ folder }) => folder);
+  const changes = Object.entries(state.types?.packages ?? {}).filter(([, { change }]) => change).map(([folder, { change }]) => ({ ...change, now: perLane(state.types, folder, undefined, found.get(folder) ?? []) }));
   const open = Map.groupBy(all.filter(laneOf), laneOf);
   const total = (lane, key, i) => changes.reduce((sum, one) => sum + (one[key][lane]?.[i] ?? 0), 0);
   const count = (lane, i) => (open.get(lane) ?? []).filter(one => Number(inTests(one)) === i).length;
