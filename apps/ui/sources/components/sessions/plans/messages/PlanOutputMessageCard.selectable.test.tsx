@@ -6,6 +6,8 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import type { KvItem } from '@/sync/api/account/apiKv';
 import { installSessionMessageCardCommonModuleMocks } from '@/components/sessions/sessionMessageCardTestHelpers';
 import type { PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import { buildSessionApprovalConsentsHeaderV1, serializeSessionApprovalConsentsBodyV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
@@ -175,15 +177,26 @@ describe('PlanOutputMessageCard (selection)', () => {
     }, 'owner'));
     const readStarted = createDeferred<void>();
     const finishRead = createDeferred<void>();
-    homes.answer(serverId, 'POST /v1/kv/bulk', { select: async () => {
+    const rows = new Map<string, KvItem>();
+    const kv = createAccountKvHttpFixture({ rows });
+    const answerKv = async (_input: unknown, { url, init }: { url: string; init?: RequestInit }) => {
+      const response = await kv.handleFetch(url, init);
+      if (!response) throw new Error('Expected KV route');
+      for (const key of rows.keys()) {
+        if (key === 'todo.index') continue;
+        const path = `/v1/tasks/owner/${encodeURIComponent(key.slice('todo.'.length))}`;
+        homes.answer(serverId, `GET ${path}`, { status: 404,
+          body: { statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` } });
+      }
+      return { status: response.status, body: await response.json() };
+    };
+    homes.answer(serverId, 'POST /v1/kv/bulk', { select: async (input, request) => {
       readStarted.resolve();
       await finishRead.promise;
-      return { body: { values: [] } };
+      return answerKv(input, request);
     } });
-    homes.answer(serverId, 'POST /v1/kv', { select: input => {
-      const { mutations } = input as { mutations: { key: string; version: number; value: string }[] };
-      return { body: { success: true, results: mutations.map(({ key, version }) => ({ key, version: version + 1 })) } };
-    } });
+    homes.answer(serverId, 'GET /v1/kv', { select: answerKv });
+    homes.answer(serverId, 'POST /v1/kv', { select: answerKv });
     homes.answer(serverId, 'GET /v1/tasks', { body: { tasks: [] } });
     const submitMessageSpy = await captureLeadMessage();
     const tasks = [
@@ -224,7 +237,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     const adopted = JSON.parse(body!);
     expect(adopted).toMatchObject({ generatedAtMs: 10, tasks });
     const writes = homes.requests.filter(request => request.method === 'POST' && request.path === '/v1/kv');
-    expect(writes.map(write => write.serverId)).toEqual([serverId]);
+    expect(writes.map(write => write.serverId)).toEqual(accessLevel ? [serverId] : [serverId, serverId]);
     const { mutations } = writes[0]!.input as { mutations: { key: string; value: string }[] };
     const taskRows = mutations.filter(row => row.key !== 'todo.index')
       .map(row => JSON.parse(Buffer.from(row.value, 'base64').toString('utf8')).v);

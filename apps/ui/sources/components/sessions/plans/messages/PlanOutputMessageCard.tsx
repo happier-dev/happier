@@ -176,9 +176,9 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
     const handleStart = () => {
         if (!canSendMessagesRef.current) return;
         fireAndForget(start(async () => {
-            const saved = taskSave ? await taskSave.save() : null;
-            if (taskSave && !saved) return 'not_released';
-            const forAgent = taskSave?.inOwnSession ? saved : null;
+            const prepared = taskSave ? await taskSave.prepareStart() : null;
+            if (taskSave && !prepared) return 'not_released';
+            const forAgent = prepared?.forAgent;
             const wire = {
                 ...props.payload,
                 kind: 'plan_output.v1',
@@ -190,6 +190,7 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
             const text = `@happier/plan.adopt\n${JSON.stringify(wire)}`;
             const delivery = await sync.submitMessage(props.sessionId, text, 'Adopt plan', undefined, {
                 callerSurface: 'plan_output_adopt',
+                ...(prepared?.forAgent ? { accountLifetime: prepared.account } : {}),
                 ...(offerKey ? { localId: offerKey } : {}),
                 ...(props.serverId ? { serverId: props.serverId } : {}),
             });

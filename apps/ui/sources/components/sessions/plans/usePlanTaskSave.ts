@@ -13,11 +13,13 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { selectSessionDisplayNameSource, storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { useSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
+import { resolveSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
+import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import { canSavePlanTasks, type PlanTaskSaveState, type PlanVersionChange } from './planTaskSaveState';
+import { takePlanTasks, taskFailure } from './planTaskTakes';
 
 type PlanInput = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan'];
 type OfferedPlan = Readonly<Omit<PlanInput, 'compare' | 'copy' | 'joins' | 'revision' | 'tasks'> & {
@@ -110,8 +112,7 @@ type Offer = {
 /** Presents the bound Account's Task-owner answers for the offer currently on the card. */
 export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, milestones, tasks, visible, answered }: OfferedPlan) {
     const home = serverId ?? resolveServerIdForSessionIdFromLocalCache(sessionId);
-    const { binding, executeValue, isCurrent, ready, resolution } = useMountedActionExecution(home);
-    const inOwnSession = useSessionOwnedByViewer(tasks.length > 0 ? sessionId : null, home);
+    const { binding, executeCaptured, executeValue, isCurrent, ready, resolution } = useMountedActionExecution(home);
     const scope = resolution.kind === 'bound' ? resolution.scope : null;
     const accountId = scope?.accountId;
     const scopedServerId = scope?.serverId;
@@ -243,6 +244,41 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         return pending;
     }, [binding, offer, isCurrent, hasPlan, publish, ask, makePlan, readReview]);
 
+    const markTakeUnconfirmed = React.useCallback((check: () => Promise<boolean>) => {
+        if (active.current !== offer || !isCurrent()) return;
+        offer.checkUnconfirmedTake = check;
+        publish(UNSURE);
+    }, [isCurrent, offer, publish]);
+
+    const prepareStart = React.useCallback(async () => {
+        if (!binding) return null;
+        const account = readServerAccountScopeOwnerLifetime(binding);
+        const saved = await run('save');
+        if (!saved) return null;
+        const owned = await resolveSessionOwnedByViewer(sessionId, account);
+        if (owned === null) throw taskFailure('task_scope_mismatch');
+        // A recipient keeps the Tasks in their own list without handing their ids to this agent.
+        if (!owned) return { forAgent: null, account, release: undefined };
+        const read = createFrontDoorActionExecute();
+        const signal = new AbortController();
+        const retirement = account.onRetire(() => signal.abort());
+        try {
+            const taken = await takePlanTasks(async (action, input) => {
+                if (!account.isCurrent()) throw taskFailure('task_scope_mismatch');
+                // Reads belong to the pressed Start, which already retains its save across navigation.
+                const result = action === 'tasks.internal.read'
+                    ? await read(action, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                        serverId: account.scope.serverId, expectedAccountId: account.scope.accountId, signal: signal.signal })
+                    : await executeCaptured(account, action, input, { confirmed: true, retainEffectResult: true });
+                requireActionSuccess(result);
+                return result.result;
+            }, sessionId, { kind, id }, saved.tasks.map(({ taskId }) => taskId), markTakeUnconfirmed);
+            return taken && { ...taken, forAgent: saved, account };
+        } finally {
+            retirement.dispose();
+        }
+    }, [binding, run, sessionId, executeCaptured, kind, id, markTakeUnconfirmed]);
+
     // Task pages show the App's own Account; a plan on another Home has none to open here.
     const appScope = useActiveServerAccountScope();
     const openHref = openTaskId && accountId && areServerAccountScopesEqual(appScope, scope)
@@ -251,8 +287,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     const shownChange = state.kind === 'changed' ? state.change : undefined;
     return {
         state, saved,
-        /** Only the agent of the person's own Session can read and finish their Tasks. Elsewhere it gets neither them nor their addresses. */
-        inOwnSession,
+        prepareStart,
         openHref, jobTitle: readJobTitle(),
         save: React.useCallback(() => run('save'), [run]),
         check: React.useCallback(() => run('check'), [run]),
@@ -264,10 +299,5 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             publish({ state: { kind: 'changed' }, openTaskId });
         }, [isCurrent, offer, publish]),
         useNewVersion: React.useCallback(() => run('revise', shownChange), [run, shownChange]),
-        markTakeUnconfirmed: React.useCallback((check: () => Promise<boolean>) => {
-            if (active.current !== offer || !isCurrent()) return;
-            offer.checkUnconfirmedTake = check;
-            publish(UNSURE);
-        }, [isCurrent, offer, publish]),
     };
 }

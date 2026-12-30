@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { useSessionListRowAndDetailSelector, useStorage } from '@/sync/domains/state/storage';
+import { storage, useSessionListRowAndDetailSelector, useStorage } from '@/sync/domains/state/storage';
 import { isSessionWriteKnownDenied } from '@/utils/sessions/deriveTranscriptInteraction';
 import { buildSessionMetadataStabilitySignatureValue } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
@@ -19,6 +19,7 @@ import {
 import { buildSessionFromListRenderable } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 type ShellVisibleAgentStateRequestSignature = ReadonlyArray<readonly [
     string,
@@ -386,7 +387,22 @@ const EMPTY_SCOPED_KEYS: readonly string[] = Object.freeze([]);
  * does not own is someone else's (`foreign_session_html`). Missing or unknown ownership reads as not owned.
  */
 export function useSessionOwnedByViewer(sessionId: string | null, serverId: string | null | undefined): boolean {
-    return useSessionAccessSelection(sessionId, serverId, session => session?.access?.role === 'owner');
+    return useSessionAccessSelection(sessionId, serverId, session => readProjectedOwnership(session) === true);
+}
+
+function readProjectedOwnership(session: Pick<Session, 'access'> | null): boolean | null {
+    return session?.access ? session.access.role === 'owner' : null;
+}
+
+/** Start can be pressed from an Inbox request before the Session access projection arrives. */
+export async function resolveSessionOwnedByViewer(sessionId: string, account: ServerAccountScopeLifetime): Promise<boolean | null> {
+    if (!account.isCurrent()) return null;
+    const projected = readProjectedOwnership(selectSessionAccessSource(storage.getState(), sessionId, account.scope.serverId));
+    if (projected !== null) return projected;
+    const { readSessionPresentationSnapshotsBySessionId } = await import('@/sync/ops/sessionPendingNavigationDetails');
+    const snapshots = await readSessionPresentationSnapshotsBySessionId(account.scope, [sessionId], { isCurrent: account.isCurrent });
+    const exact = snapshots.get(sessionId);
+    return exact?.kind === 'available' ? readProjectedOwnership(exact.session) : null;
 }
 
 export function selectSessionRunActionOwner(
@@ -394,8 +410,7 @@ export function selectSessionRunActionOwner(
     sessionId: string,
     serverId: string | null | undefined,
 ): boolean {
-    const session = selectSessionViewShellSessionForRouteState(state, sessionId, serverId)
-        ?? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
+    const session = selectSessionAccessSource(state, sessionId, serverId);
     return session !== null && isSessionAccessOwner(session.access, session.accessLevel);
 }
 
@@ -406,6 +421,15 @@ export function useSessionRunActionOwner(sessionId: string | null, serverId: str
 
 export function useSessionRunControlAccess(sessionId: string | null, serverId: string | null | undefined): boolean {
     return useSessionAccessSelection(sessionId, serverId, session => session !== null && hasSessionAgentInputAccess(session));
+}
+
+function selectSessionAccessSource(
+    state: Parameters<typeof selectSessionViewShellSessionForRouteState>[0],
+    sessionId: string,
+    serverId: string | null | undefined,
+) {
+    return selectSessionViewShellSessionForRouteState(state, sessionId, serverId)
+        ?? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
 }
 
 function useSessionAccessSelection(
@@ -422,6 +446,5 @@ function useSessionAccessSelection(
         };
     }, [sessionId, serverId]);
     return useStorage(state => sessionId !== null
-        && select(selectSessionViewShellSessionForRouteState(state, sessionId, serverId)
-            ?? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId)), scope);
+        && select(selectSessionAccessSource(state, sessionId, serverId)), scope);
 }
