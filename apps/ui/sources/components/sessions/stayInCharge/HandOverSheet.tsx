@@ -18,7 +18,7 @@ import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { setSessionManager } from '@/sync/ops/relations/setSessionManager';
 import { t } from '@/text';
@@ -74,7 +74,7 @@ export function HandOverSheet(props: CustomModalInjectedProps & Readonly<{
         setMoves(current => new Map([...current, ...keys.map(key => [key, { state: 'moving' }] as const)]));
         const settled = await Promise.all(keys.map(async (key): Promise<HelperHandOver> => {
             const result = await setSessionManager({ sessionId: key, managerSessionId: to.sessionId, expectedManagerSessionId: sessionId,
-                serverId, expectedAccountId: accountId }).catch(() => null);
+                serverId, expectedAccountId: accountId, confirmed: true }).catch(() => null);
             const outcome: HelperHandOver = result ? readHelperHandOver(result) : { state: 'maybe' };
             setMoves(current => new Map([...current, [key, outcome]]));
             return outcome;
@@ -96,7 +96,7 @@ export function HandOverSheet(props: CustomModalInjectedProps & Readonly<{
             }),
             onSelectSession: ({ sessionId: chosen }: Readonly<{ sessionId: string }>) => {
                 const session = candidates.current.get(chosen);
-                if (session) setDestination({ sessionId: chosen, title: sessionDisplayTitle(session, serverId), agentId: readSessionPresentationAgentId(session) });
+                if (session) setDestination({ sessionId: chosen, title: sessionDisplayTitle(session, serverId), agentId: readSessionRowPresentationAgentId(session) });
             },
             onDismiss: () => undefined,
         } });
