@@ -215,6 +215,12 @@ it.each(['engine error', 'unknown outcome'] as const)('shows a detached write %s
                 : { ok: false, errorCode: 'action_outcome_unknown', error: 'The Machine lost the receipt.', effectAttempted: true });
             await running;
         });
+        // Nothing of the Console's write stands under the saved query's name; it waits in the Console.
+        for (const failure of ['Check constraint failed',
+            'Workbench could not confirm the result, so check what changed in the database before trying again.']) {
+            expect(await fixture.queryByText(failure)).toBeUndefined();
+        }
+        await act(async () => console.closeSaved());
         if (scenario === 'engine error') {
             expect(await fixture.getByText('Check constraint failed')).toBeTruthy();
             expect(await fixture.queryByText('Line 1: Check constraint failed')).toBeUndefined();

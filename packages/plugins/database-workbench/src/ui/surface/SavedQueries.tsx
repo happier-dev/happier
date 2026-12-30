@@ -892,7 +892,7 @@ export function SavedQueriesRailGroup(
           key={savedQueryRowKey(query)}
           title={query.label}
           icon="file"
-          detail={savedQueryRevisionLabel(t, query)}
+          description={savedQueryRevisionLabel(t, query)}
           selected={props.selected && saved?.ownerAccountId === query.ownerAccountId && saved.rowId === query.rowId}
           // The page's Console with this revision, as the catalogue's Open does: the host's open-in and drag carry it.
           destination={workbenchPageDestination(descriptor, { mode: 'console' }, savedQueryRef(query))}

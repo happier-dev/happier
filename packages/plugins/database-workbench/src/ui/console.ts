@@ -68,6 +68,8 @@ export function createConsoleSavedState() {
     return {
         saved: createKeyedState<SavedQuery | null>(() => null),
         savedListRevision: createKeyedState(() => 0),
+        /** The Console's failed write, kept while a saved query stands in its place; the rail marks Console with it. */
+        writeFailure: createKeyedState<ConsoleExecution['error'] | null>(() => null),
     };
 }
 
@@ -84,7 +86,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     const execution = createKeyedState<ConsoleExecution>(() => ({ mode: 'read', running: false }));
     const parameterInputs = createKeyedState<readonly ReadonlyMap<string | number, ConsoleParameterInput>[]>(() => []);
     // The saved query the Console holds, with its SQL; a page-local leaf, never a setting.
-    const { saved, savedListRevision } = instance.consoleSavedState(targetKey);
+    const { saved, savedListRevision, writeFailure } = instance.consoleSavedState(targetKey);
     let cancellation = new AbortController();
     let opening = new AbortController();
     let closed = false;
@@ -95,6 +97,22 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     let originalTarget: DatabaseDescriptorV1['target'] | undefined;
     // The requested page offset is absent when a saved-query open detaches the running result.
     let requestedOffset: number | undefined;
+    /** The text of the latest run: its failure belongs to this text. */
+    let ranSql: string | undefined;
+    function keepWriteFailure(error: ConsoleExecution['error']) {
+        if (!error?.sentAsWrite) return;
+        // Its line marks belong to the text it came from, which is no longer in the editor.
+        const { range, positionedIn, statementRange, ...failure } = error;
+        writeFailure.set('write', failure);
+    }
+    /** Back in the Console, a kept failure shows again beside what a later run answered. */
+    function showWriteFailure() {
+        const { mode, running, result, rowOffset, error } = execution.get('run');
+        const failure = writeFailure.get('write');
+        if (!failure || saved.get('saved') || running || error?.sentAsWrite) return;
+        execution.set('run', { mode, running, ...(result?.ok ? { result, ...(rowOffset ? { rowOffset } : {}) } : {}), error: failure });
+        writeFailure.set('write', null);
+    }
     let draft: { sql: string; engine: string; layout: ReturnType<typeof readConsoleStatementLayout> } | undefined;
     function statementLayout() {
         const sql = text.get().sql;
@@ -228,6 +246,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     subscriptionId === undefined ? {} : { subscriptionId };
                 submitted = statements;
                 submittedSql = sql;
+                ranSql = sql;
                 requestedOffset = 0;
                 if (!explainMode && mode === 'read') {
                     const readDemand: Pick<DatabaseReadStatementInputV1, 'subscriptionId' | 'demand'> =
@@ -258,15 +277,9 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 const settled = databaseActionSettlement(value, explainMode ? 'statement.explain' : 'statement.run');
                 const { mode, result: previousResult, rowOffset } = execution.get('run');
                 function finish(outcome: Omit<ConsoleExecution, 'mode' | 'running'>) {
-                    if (requestedOffset !== undefined) {
-                        execution.set('run', { mode, running: false, ...outcome });
-                        return;
-                    }
-                    if (outcome.error?.sentAsWrite) {
-                        // This write still needs an answer, but its diagnostic belongs to the previous editor.
-                        const { range, positionedIn, statementRange, ...error } = outcome.error;
-                        execution.set('run', { mode, running: false, error });
-                    } else execution.set('run', { mode, running: false });
+                    if (requestedOffset === undefined) keepWriteFailure(outcome.error);
+                    execution.set('run', { mode, running: false, ...(requestedOffset === undefined ? {} : outcome) });
+                    showWriteFailure();
                 }
                 const retainedPage = page && previousResult?.ok ? previousResult : undefined;
                 const retained = retainedPage ? { result: retainedPage, ...(rowOffset ? { rowOffset } : {}) } : {};
@@ -344,25 +357,36 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             requestedOffset = undefined;
             originalRead = undefined;
             originalTarget = undefined;
+            const held = execution.get('run');
+            if (!saved.get('saved')) keepWriteFailure(held.error);
             saved.set('saved', query);
             // Leave parameter defaults to the saved-query Action when the Console has no overrides.
             parameterInputs.set('parameters', []);
-            const held = execution.get('run');
             execution.set('run', { mode: 'read', running: held.running });
             return text.edit(query.sql).catch(instance.client.presentDeviceStorageError);
         },
         /** A save, verify or deprecate answered with this revision of the SQL the Console holds. */
         adoptSaved(query: SavedQuery, sql: string) {
             if (closed) return;
+            const held = execution.get('run');
+            if (held.error && ranSql !== undefined && !matchesSavedQuerySql({ sql }, ranSql)) {
+                keepWriteFailure(held.error);
+                const { error, ...rest } = held;
+                execution.set('run', rest);
+            }
             saved.set('saved', { ...query, sql });
             savedListRevision.set('list', savedListRevision.get('list') + 1);
         },
-        closeSaved() { saved.set('saved', null); },
+        closeSaved() {
+            saved.set('saved', null);
+            showWriteFailure();
+        },
         /** The open query was deleted: its SQL stays as unsaved Console text. */
         savedDeleted() {
             if (closed) return;
             saved.set('saved', null);
             savedListRevision.set('list', savedListRevision.get('list') + 1);
+            showWriteFailure();
         },
         setText: (sql: string) => text.edit(sql).catch(instance.client.presentDeviceStorageError),
         setEditorText(sql: string) {
@@ -396,6 +420,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             opening.abort();
             void flushDraft();
             saved.set('saved', null);
+            writeFailure.set('write', null);
             parameterInputs.set('parameters', []);
             execution.set('run', { mode: 'read', running: false });
         },

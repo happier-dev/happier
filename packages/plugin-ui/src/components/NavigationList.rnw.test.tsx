@@ -275,6 +275,20 @@ describe('NavigationList (public plugin column anatomy)', () => {
     view.unmount();
   });
 
+  it('gives a described row its whole first line for the name, with the description under it', () => {
+    const view = mount(
+      <NavigationList title="Database">
+        <NavigationList.Row title="Weekly revenue by region and plan" description="Draft · revision 1" onPress={() => {}} testID="described" />
+      </NavigationList>,
+    );
+    onTestFinished(() => view.unmount());
+    const [title, description] = ['Weekly revenue by region and plan', 'Draft · revision 1'].map(text =>
+      [...byTestId(view.container, 'described').querySelectorAll<HTMLElement>('*')].find(element => element.childElementCount === 0 && element.textContent === text));
+    expect(title).toBeTruthy();
+    // One column holds both, so the description never takes width from the name.
+    expect(description?.parentElement).toBe(title?.parentElement);
+  });
+
   it('pushes from a list pane that is the whole page: rows end with the chevron and none stays selected', () => {
     const view = mount(
       <HappierListDetailLayout testID="split" stackedPane="list" minListWidth={232} minDetailWidth={360} preferredListRatio={0.24}

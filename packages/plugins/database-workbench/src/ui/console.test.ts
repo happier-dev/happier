@@ -466,6 +466,9 @@ it.each([
         status: 'verified', access: 'owner' });
     run.controller.onSettled(scenario.settlement);
 
+    // The write isn't the saved query's: its failure waits until the person is back in the Console.
+    expect(console.execution.get('run')).toEqual({ mode: 'read', running: false });
+    console.closeSaved();
     const state = console.execution.get('run');
     if ('error' in scenario) {
         expect(state).toMatchObject({ mode: 'read', running: false, error: scenario.error });
@@ -481,6 +484,63 @@ it.each([
     expect(text.get().history).toEqual('history' in scenario
         ? [{ sql: write, finishedAt: expect.any(Number), ...scenario.history }]
         : []);
+});
+
+it.each(['opened', 'saved'] as const)('keeps a failed Console write out of a query that is then %s', async how => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const connectionRef = { ownerAccountId: 'owner', connectionId: 'connection' };
+    const console = createConsole({
+        consoleState: () => text, consoleSavedState: () => createConsoleSavedState(),
+        target: () => ({ ...descriptor, target: { kind: 'connection', ...connectionRef } }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target');
+    const run = console.run();
+    const gesture = { signal: run.signal! };
+    const failure = { ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+        cause: { source: 'engine', code: '23514', message: 'Check constraint failed', position: 8 } } } as const;
+    const query: Parameters<typeof console.openSaved>[0] = { ...connectionRef, queryId: 'saved', rowId: 'saved:1', revision: 1, label: 'Saved', connectionRef,
+        sql: 'select 2', parameters: [], visibility: 'private', contentDigest: 'a'.repeat(64), status: 'draft', access: 'owner' };
+    await console.setText('update items set note = 1');
+    console.setMode('write');
+    await run.controller.prepare(gesture);
+    run.controller.onSettled(failure);
+    expect(console.execution.get('run').error).toMatchObject({ message: 'Check constraint failed' });
+
+    if (how === 'opened') await console.openSaved(query);
+    else {
+        await console.setText(query.sql);
+        console.adoptSaved(query, query.sql);
+    }
+    expect(console.execution.get('run').error).toBeUndefined();
+
+    console.setMode('read');
+    await run.controller.prepare(gesture);
+    run.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run', results: [] } });
+    expect(console.execution.get('run').error).toBeUndefined();
+
+    console.closeSaved();
+    expect(console.execution.get('run').error).toMatchObject({ message: 'Check constraint failed', sentAsWrite: true });
+});
+
+it('keeps the failure of the SQL that is then saved under its name', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const connectionRef = { ownerAccountId: 'owner', connectionId: 'connection' };
+    const console = createConsole({
+        consoleState: () => text, consoleSavedState: () => createConsoleSavedState(),
+        target: () => ({ ...descriptor, target: { kind: 'connection', ...connectionRef } }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target');
+    const run = console.run();
+    const sql = 'select missing from items';
+    await console.setText(sql);
+    await run.controller.prepare({ signal: run.signal! });
+    run.controller.onSettled({ ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+        cause: { source: 'engine', code: '42703', message: 'Column missing' } } });
+    console.adoptSaved({ ...connectionRef, queryId: 'saved', rowId: 'saved:1', revision: 1, label: 'Saved', connectionRef,
+        parameters: [], visibility: 'private', contentDigest: 'a'.repeat(64), status: 'draft', access: 'owner' }, sql);
+    expect(console.execution.get('run').error).toMatchObject({ message: 'Column missing' });
 });
 
 it('runs a contributed ClickHouse query from the ordinary Console cursor', async () => {

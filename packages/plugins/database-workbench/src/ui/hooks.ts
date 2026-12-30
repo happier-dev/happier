@@ -352,7 +352,7 @@ export function useDatabaseConsole(targetKey: string) {
         run: controller.run, next: controller.next, canContinue: controller.canContinue(execution.result), explain: controller.explain, cancel: controller.cancel, dismissError: controller.dismissError }), [controller, execution, history]);
 }
 
-/** The rail marks the open query and refreshes its list after a successful Console mutation. */
+/** The rail marks the open query and a Console write that failed behind it, and refreshes its list after a successful Console mutation. */
 export function useDatabaseSavedQueryRecord(targetKey: string) {
     const controller = useWorkbenchInstance().consoleSavedState(targetKey);
     const subscribe = useCallback((listener: () => void) => controller.saved.subscribe('saved', listener), [controller]);
@@ -361,7 +361,10 @@ export function useDatabaseSavedQueryRecord(targetKey: string) {
     const subscribeList = useCallback((listener: () => void) => controller.savedListRevision.subscribe('list', listener), [controller]);
     const getListRevision = useCallback(() => controller.savedListRevision.get('list'), [controller]);
     const listRevision = useSyncExternalStore(subscribeList, getListRevision, getListRevision);
-    return { query, listRevision };
+    const subscribeFailure = useCallback((listener: () => void) => controller.writeFailure.subscribe('write', listener), [controller]);
+    const getFailure = useCallback(() => controller.writeFailure.get('write'), [controller]);
+    const writeFailure = useSyncExternalStore(subscribeFailure, getFailure, getFailure);
+    return { query, listRevision, writeFailure };
 }
 
 /** The saved query the Console holds, and its badge: it changes only when the trust word would. */

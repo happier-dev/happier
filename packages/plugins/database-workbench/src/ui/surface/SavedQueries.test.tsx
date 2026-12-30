@@ -1497,8 +1497,48 @@ describe('saved queries in the Console', () => {
     expect(console.text.get().sql).toBe('SELECT 2 + 40');
   });
 
+  it.each([
+    ['failed', 'database_engine_error', 'Console, Failed'],
+    ['outcome_unknown', 'database_outcome_unknown',
+      'Console, Workbench could not confirm the result, so check what changed in the database before trying again.'],
+  ] as const)('marks Console in the rail while its %s write waits behind an open saved query', async (status, code, marked) => {
+    const { page, remote, instance, targetKey } = await mountConsole({ sql: '', readRailPage: async () => ({ queries: [] }) });
+    const sql = 'SELECT 1';
+    const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Weekly report', connectionRef, sql, parameters: [],
+    }));
+    const console = instance.console(targetKey);
+    const run = console.run();
+    await act(async () => {
+      await instance.navigate({ mode: 'console' });
+      await console.setText('UPDATE items SET note = 1');
+      console.setMode('write');
+      await run.controller.prepare({ signal: run.signal! });
+      await console.openSaved({ ...query, sql });
+    });
+    await settle();
+    expect(await page.queryByRole('button', { name: marked })).toBeUndefined();
+
+    await act(async () => run.controller.onSettled({ ok: true, result: { ok: false, status, code,
+      cause: { source: 'engine', code: '23514', message: 'Check constraint failed' } } }));
+    await settle();
+    // The saved query's own failed read leaves the mark, and does not keep the write's failure back in the Console.
+    await act(async () => {
+      await run.controller.prepare({ signal: run.signal! });
+      run.controller.onSettled({ ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+        cause: { source: 'engine', code: '42703', message: 'Column missing' } } });
+    });
+    await settle();
+    await page.press(await page.getByRole('button', { name: marked }));
+    await settle();
+
+    expect(await page.queryByRole('button', { name: marked })).toBeUndefined();
+    expect(await page.getByRole('button', { name: 'Console' })).toBeTruthy();
+    expect(console.execution.get('run').error).toMatchObject({ code, sentAsWrite: true });
+  });
+
   it('leaves the open saved query when the person presses Console, and keeps its SQL as a draft', async () => {
-    const { page, remote, instance, targetKey } = await mountConsole({ sql: '', readRailPage: true });
+    const { page, remote, instance, targetKey } = await mountConsole({ sql: '', readRailPage: async () => ({ queries: [] }) });
     const sql = 'SELECT 1';
     const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
       label: 'Weekly report', connectionRef, sql, parameters: [],

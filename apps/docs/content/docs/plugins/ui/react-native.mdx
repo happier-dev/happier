@@ -3166,6 +3166,10 @@ title. `detailEnd` is the part that tells same-named groups apart (a machine's s
 id, "Offline"): it stays whole while a narrow label shortens `detail` first. While a
 group has no rows, `empty` says what it will hold, on the rows' text edge.
 
+`NavigationList.Row` takes `detail` for a short value at the row's end, such as a
+count. Put words such as a status or version in `description` (0.3 development):
+they stand under the title, so the name keeps the row's width.
+
 In 0.3 development source, data-sized navigation columns use `NavigationList`'s
 `items`, `keyForItem` and `renderItem` props. The shared list virtualizer mounts
 the presented window; put row-specific Session hooks inside the row component

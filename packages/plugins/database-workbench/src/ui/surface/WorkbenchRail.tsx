@@ -426,10 +426,12 @@ function RelationSearchResults(props: RelationNavigation & { targetKey: string; 
   });
 }
 
+type ConsoleRowStatus = React.ComponentProps<typeof NavigationList.Row>['status'];
+
 /** The database's own pages, first in its rail. */
 function WorkbenchPlaces(props: Readonly<{ mode: RailIntent['mode'] | undefined; onOpen: (intent: RailIntent) => void; showOverview: boolean;
   /** A saved query open in the Console is the selected row; Console itself then is not (lab data-views v1). */
-  savedQueryOpen?: boolean }>) {
+  savedQueryOpen?: boolean; consoleStatus?: ConsoleRowStatus }>) {
   const translate = usePluginTranslation();
   const { mode } = props;
   return (
@@ -446,6 +448,7 @@ function WorkbenchPlaces(props: Readonly<{ mode: RailIntent['mode'] | undefined;
         title={translate('plugins.database.rail.console', 'Console')}
         icon="terminal"
         selected={mode === 'console' && !props.savedQueryOpen}
+        status={props.consoleStatus}
         onPress={() => props.onOpen({ mode: 'console' })}
       />
       {props.showOverview ? (
@@ -500,6 +503,8 @@ export function WorkbenchRailList(
     savedQueries?: React.ReactNode;
     /** A saved query is open in the Console: its rail row, not Console, is selected. */
     savedQueryOpen?: boolean;
+    /** The Console's own write failed while a saved query stands in its place. */
+    consoleStatus?: ConsoleRowStatus;
     /**
      * On the page, the database it shows: each table row also names the page place its press navigates to, so the
      * host offers that place in a tab or split and as a drag. The Session rail opens details tabs and passes none.
@@ -511,7 +516,7 @@ export function WorkbenchRailList(
     return (
       <NavigationList rovingFocus titleControl={props.header}>
         <WorkbenchPlaces mode={props.selected?.mode} onOpen={props.onOpen}
-          showOverview={props.showOverview} savedQueryOpen={props.savedQueryOpen} />
+          showOverview={props.showOverview} savedQueryOpen={props.savedQueryOpen} consoleStatus={props.consoleStatus} />
         {props.savedQueries}
       </NavigationList>
     );
@@ -567,7 +572,8 @@ function WorkbenchCatalogueRail(props: Parameters<typeof WorkbenchRailList>[0]) 
         label: translate('plugins.database.rail.find', 'Find a table'),
       }}
     >
-      <WorkbenchPlaces mode={mode} onOpen={props.onOpen} showOverview={props.showOverview} savedQueryOpen={props.savedQueryOpen} />
+      <WorkbenchPlaces mode={mode} onOpen={props.onOpen} showOverview={props.showOverview} savedQueryOpen={props.savedQueryOpen}
+        consoleStatus={props.consoleStatus} />
       {search ? null : props.savedQueries}
       {search ? (
         search === submittedSearch
@@ -661,6 +667,11 @@ function SavedQueryRail({ onOpenedSaved, consoleOpen, ...rail }: Parameters<type
 }>) {
   const record = useDatabaseSavedQueryRecord(rail.targetKey);
   const savedQueryOpen = consoleOpen && record.query !== null;
+  const translate = usePluginTranslation();
+  const consoleStatus: ConsoleRowStatus = record.writeFailure ? { kind: 'attention', label: record.writeFailure.outcomeUnknown
+    ? translate('plugins.database.failure.database_outcome_unknown',
+      'Workbench could not confirm the result, so check what changed in the database before trying again.')
+    : translate('plugins.database.console.historyFailed', 'Failed') } : undefined;
   const instance = useWorkbenchInstance();
   const { targetKey, onOpen } = rail;
   const open = React.useCallback((intent: RailIntent) => {
@@ -672,6 +683,6 @@ function SavedQueryRail({ onOpenedSaved, consoleOpen, ...rail }: Parameters<type
     }
     onOpen(intent);
   }, [instance, targetKey, onOpen]);
-  return <WorkbenchRailList {...rail} onOpen={open} savedQueryOpen={savedQueryOpen}
+  return <WorkbenchRailList {...rail} onOpen={open} savedQueryOpen={savedQueryOpen} consoleStatus={consoleStatus}
     savedQueries={<SavedQueriesRailGroup targetKey={rail.targetKey} selected={consoleOpen} onOpened={onOpenedSaved} />} />;
 }
