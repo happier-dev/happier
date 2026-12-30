@@ -10,7 +10,7 @@ import { readExternalActionEnvelopeRefusalStepV1 } from '@happier-dev/protocol/a
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readActionStartTargetUnavailableDetailsV1, WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { SessionCreationCurrentnessFailureV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
+import { SessionCreationCurrentnessFailureV1Schema, type SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 
 import { readTeamCredentialRefusalCodeV1, TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
@@ -49,12 +49,13 @@ export function readSessionSpawnNewFailure(result: unknown): Extract<SessionSpaw
     return parsed.success && parsed.data.type === 'error' ? parsed.data : null;
 }
 
-function readChildExitLaunchError(launchError: NonNullable<Extract<SessionSpawnNewResultV1, { type: 'error' }>['launchError']> | undefined) {
+function readChildExitLaunchError(launchError: SessionSpawnLaunchErrorV1 | undefined) {
     return launchError?.code === SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK && launchError.childExit ? launchError : undefined;
 }
 
-export function readSessionSpawnFailureTechnicalDetails(result: unknown) {
-    const childExit = readChildExitLaunchError(readSessionSpawnNewFailure(result)?.launchError);
+export function readSessionSpawnFailureTechnicalDetails(result: unknown): Readonly<{ nativeErrorReason?: string }> {
+    const failure = readSessionSpawnNewFailure(result);
+    const childExit = readChildExitLaunchError(failure && 'launchError' in failure ? failure.launchError : undefined);
     return childExit ? { nativeErrorReason: redactBugReportSensitiveText(childExit.message) } : {};
 }
 
