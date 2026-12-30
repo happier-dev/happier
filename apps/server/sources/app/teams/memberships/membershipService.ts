@@ -16,7 +16,7 @@ import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv, type HomeConfigSource } from "@/app/features/catalog/serverFeatureGate";
 import { assertTeamCanGrowInTx, type TeamGrowthRefusal } from "./teamGrowth";
 import { hasActiveTeamPlan } from "./teamGrowth";
-import { scheduleNextTeamSeatConfirmationInTx, scheduleTeamSeatSyncInTx, writeAutomaticTeamSeatPurchase } from "@/app/billing/teamSeats";
+import { scheduleNextTeamSeatConfirmationInTx, scheduleTeamSeatSyncInTx, writeTeamSeatApprovalSubscription } from "@/app/billing/teamSeats";
 import { isSeatedTeamRole, SEATED_TEAM_ROLE_WHERE } from "./effectiveMembership";
 import { acquireTeamMutationLockInTx } from "../actorContext";
 import { applyReadyDirectorySourceFactsForAccountInTx } from "../directory/directoryProjectionRepository";
@@ -90,15 +90,24 @@ type TeamMemberAdmissionParams = Readonly<{
     env?: NodeJS.ProcessEnv;
 }>;
 
-/** Start confirmation. Billing verifies the subscription before saving consent to buy. */
-export async function approveWaitingTeamSeatRequestInTx(
-    tx: Tx, input: Readonly<{ teamId: string; requestId: string; status: "pending_approval" | "pending_confirmation"; publishChange?: boolean }>,
+/** Start confirmation on the admitted plan. Billing verifies the quote before saving consent to buy. */
+export async function approveWaitingTeamSeatRequestInTx(tx: Tx, input: Readonly<{
+    teamId: string;
+    requestId: string;
+    status: "pending_approval" | "pending_confirmation";
+    planSubscriptionId: string | null | undefined;
+    publishChange?: boolean;
+}>,
 ): Promise<boolean> {
     const where = { id: input.requestId, teamId: input.teamId, status: input.status };
     // A retry leaves the verified quote in place until billing can act on the new answer.
     if (input.status === "pending_confirmation") return await tx.teamSeatRequest.count({ where }) > 0;
     const approved = await tx.teamSeatRequest.updateMany({
-        where, data: { status: "pending_confirmation", purchaseAgreed: false, purchaseShown: null },
+        where,
+        data: {
+            status: "pending_confirmation", purchaseAgreed: false,
+            purchaseShown: writeTeamSeatApprovalSubscription(input.planSubscriptionId),
+        },
     });
     if (approved.count === 0) return false;
     if (input.publishChange !== false) {
@@ -138,7 +147,8 @@ export async function queueTeamSeatRequestInTx(
             || (previous.requestedRole === input.requestedRole && previous.historyAccess === input.historyAccess)) {
             if (seatApproved) {
                 await approveWaitingTeamSeatRequestInTx(tx, {
-                    teamId: input.teamId, requestId: previous.id, status: previous.status, publishChange: input.publishChange,
+                    teamId: input.teamId, requestId: previous.id, status: previous.status,
+                    planSubscriptionId: input.team.planSubscriptionId, publishChange: input.publishChange,
                 });
             }
             return { ok: true, outcome: "seat_pending", requestId: previous.id, seatApproved };
@@ -157,20 +167,21 @@ export async function queueTeamSeatRequestInTx(
         if (replaced.count === 0) return { ok: false, error: "team_seat_request_conflict" };
     }
     const confirmInBackground = !seatApproved && (input.team.autoApproveSeats || input.invitationSeatApproval !== undefined);
-    let purchaseShown: string | null = null;
-    if (confirmInBackground && input.team.autoApproveSeats) {
-        purchaseShown = writeAutomaticTeamSeatPurchase(input.team.planSubscriptionId);
-    } else if (confirmInBackground && input.invitationSeatApproval) {
-        const invitationPurchase = input.invitationSeatApproval.purchaseShown;
-        // An older invitation can request a spare on its first acceptance without carrying over the price it showed.
-        if (!input.team.planSubscriptionId || readTeamSeatPurchaseTermsV1(invitationPurchase)?.subscriptionId === input.team.planSubscriptionId) {
-            purchaseShown = invitationPurchase;
-        }
+    const approved = seatApproved || confirmInBackground;
+    const automatic = confirmInBackground && input.team.autoApproveSeats;
+    let purchaseShown = approved ? writeTeamSeatApprovalSubscription(input.team.planSubscriptionId) : null;
+    let purchaseAgreed = automatic && purchaseShown !== null;
+    const invitationPurchase = input.invitationSeatApproval?.purchaseShown;
+    // An older invitation can fill a spare on first acceptance without carrying over the price it showed.
+    if (confirmInBackground && !automatic && invitationPurchase
+        && (!input.team.planSubscriptionId || readTeamSeatPurchaseTermsV1(invitationPurchase)?.subscriptionId === input.team.planSubscriptionId)) {
+        purchaseShown = invitationPurchase;
+        purchaseAgreed = true;
     }
     const request = await tx.teamSeatRequest.create({
         data: {
-            ...teamSeatRequestData(input, seatApproved || confirmInBackground, context),
-            purchaseAgreed: purchaseShown !== null,
+            ...teamSeatRequestData(input, approved, context),
+            purchaseAgreed,
             purchaseShown,
         },
         select: { id: true },

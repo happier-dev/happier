@@ -14,7 +14,7 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 import { createPolarClient } from "./polarClient";
 import { reconcileBillingForRef } from "./reconcileBilling";
 import { confirmPendingTeamSeatRequest, reconcileTeamBilling } from "./reconcileTeamBilling";
-import { writeAutomaticTeamSeatPurchase } from "./teamSeats";
+import { writeTeamSeatApprovalSubscription } from "./teamSeats";
 
 const DAY_MS = 86_400_000;
 const teamProductId = "34c6bbff-168b-45a7-a383-d9a54ea1cdad";
@@ -221,7 +221,7 @@ it.for(["reconcile", "seat confirmation"] as const)(
             const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest.id, role: "guest" } });
             const request = await db.teamSeatRequest.create({ data: { teamId: team.id, accountId: guest.id,
                 requestedRole: "member", historyAccess: "from_membership", status: "pending_confirmation",
-                purchaseAgreed: true, purchaseShown: writeAutomaticTeamSeatPurchase("reordered-team-subscription") } });
+                purchaseAgreed: true, purchaseShown: writeTeamSeatApprovalSubscription("reordered-team-subscription") } });
             expect(await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar }))
                 .toEqual({ ok: true, outcome: "confirmed" });
             expect(await db.teamMembership.findUniqueOrThrow({ where: { id: membership.id } })).toMatchObject({ role: "member" });

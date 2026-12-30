@@ -29,7 +29,14 @@ import {
 import { isReversedPolarReferralOrder } from './polarOrderCorrections';
 import type { RevenueCatClient } from './revenueCatClient';
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
-import { countActiveTeamSeats, readAutomaticTeamSeatPurchaseSubscriptionId, resolveTeamSubscriptionUnits, scheduleNextTeamSeatConfirmationInTx, scheduleReleasedTeamSeatInTx } from "./teamSeats";
+import {
+    countActiveTeamSeats,
+    readTeamSeatApprovalSubscriptionId,
+    resolveTeamSubscriptionUnits,
+    scheduleNextTeamSeatConfirmationInTx,
+    scheduleReleasedTeamSeatInTx,
+    writeTeamSeatApprovalSubscription,
+} from "./teamSeats";
 import { recordVerifiedPolarTeamOrders } from './revenueLedger';
 import {
     endTeamPlanInTx, enqueueEndingTeamBillingInTx, enqueueTeamBillingCancellationInTx, isLivePolarTeamSubscription,
@@ -213,8 +220,14 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     if (input.approval && request.status === "pending_approval") return { ok: false, reason: "purchase_not_agreed" };
     if (request.status !== "pending_confirmation") return { ok: false, reason: "request_not_ready" };
 
-    const recordPurchase = async (purchaseShown: string | null) => {
-        const purchaseAgreed = purchaseShown !== null;
+    const livePurchase = input.approval?.purchaseShown;
+    const liveTerms = readTeamSeatPurchaseTermsV1(livePurchase);
+    const savedSubscriptionId = readTeamSeatApprovalSubscriptionId(request.purchaseShown);
+    const savedTerms = request.purchaseAgreed ? readTeamSeatPurchaseTermsV1(request.purchaseShown) : undefined;
+    const queuedSubscriptionId = savedSubscriptionId ?? savedTerms?.subscriptionId;
+    const approvedSubscriptionId = liveTerms?.subscriptionId ?? queuedSubscriptionId;
+
+    const recordPurchase = async (purchaseShown: string | null, purchaseAgreed: boolean) => {
         const recorded = await db.teamSeatRequest.updateMany({
             where: { id: request.id, status: "pending_confirmation", updatedAt: request.updatedAt,
                 purchaseAgreed: request.purchaseAgreed, purchaseShown: request.purchaseShown },
@@ -226,9 +239,14 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
         request.purchaseShown = purchaseShown;
         return true;
     };
-    // An explicit yes to using a paid place withdraws any earlier consent to buy, even when lookup fails.
-    if (input.approval && !input.approval.purchaseShown && request.purchaseAgreed && !await recordPurchase(null)) {
-        return await readChangedTeamSeatConfirmation(request.id);
+    if (input.approval) {
+        // Keep the approved plan through a lookup failure. Only verified terms can carry consent to buy.
+        const withdrawsPrice = !livePurchase && request.purchaseAgreed;
+        const changesUnverifiedPlan = !request.purchaseAgreed && approvedSubscriptionId !== queuedSubscriptionId;
+        if ((withdrawsPrice || changesUnverifiedPlan)
+            && !await recordPurchase(writeTeamSeatApprovalSubscription(approvedSubscriptionId), false)) {
+            return await readChangedTeamSeatConfirmation(request.id);
+        }
     }
 
     const oldest = await db.teamSeatRequest.findFirst({
@@ -242,7 +260,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
         await inTx(async tx => { await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId); });
         return { ok: false, reason: "waiting_for_prior_request" } as const;
     };
-    if (waitsForPrior && !input.approval?.purchaseShown) return await waitForPrior();
+    if (waitsForPrior && !livePurchase) return await waitForPrior();
 
     const [team, pendingCancellation] = await Promise.all([
         db.team.findUnique({ where: { id: input.teamId }, select: TEAM_BILLING_LIFECYCLE_SELECT }),
@@ -280,13 +298,8 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     const desired = resolveTeamSubscriptionUnits(seated + 1);
     const current = { ...subscription, units: subscription.units };
     const buysSeat = current.units < desired;
-    const purchaseShown = input.approval
-        ? input.approval.purchaseShown ?? null
-        : request.purchaseAgreed ? request.purchaseShown : null;
-    const automaticSubscriptionId = input.approval ? null : readAutomaticTeamSeatPurchaseSubscriptionId(purchaseShown);
-    const automatic = automaticSubscriptionId !== null;
-    const shownTerms = readTeamSeatPurchaseTermsV1(purchaseShown);
-    const approvedSubscriptionId = automaticSubscriptionId ?? shownTerms?.subscriptionId;
+    const automatic = !input.approval && request.purchaseAgreed && savedSubscriptionId !== null;
+    const shownTerms = input.approval ? liveTerms : savedTerms;
     if (approvedSubscriptionId && approvedSubscriptionId !== subscription.id) {
         return await returnTeamSeatRequestToApproval(request, "approved_for_earlier_plan");
     }
@@ -296,14 +309,14 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
         : undefined;
     const shownPurchase = shownTerms && currentTerms && shownTerms.currency === currentTerms.currency
         && currentTerms.monthlyMinor <= shownTerms.monthlyMinor && currentTerms.dueNowMinor <= shownTerms.dueNowMinor;
-    if (buysSeat && !automatic && !shownPurchase) {
+    if ((!input.approval && !approvedSubscriptionId) || (buysSeat && !automatic && !shownPurchase)) {
         return await returnTeamSeatRequestToApproval(request, "purchase_not_agreed");
     }
     // An ending plan needs no change at Polar for a seat it already paid for, and it still ends.
     const keepsPlan = subscription.cancel_at_period_end === true && buysSeat;
     if (keepsPlan && !input.mayRenew) return await returnTeamSeatRequestToApproval(request, "renewal_not_agreed");
     // A prior request can still take a paid place. Verify the queued owner's price while the live answer is here.
-    if (input.approval && purchaseShown && shownPurchase && !await recordPurchase(purchaseShown)) {
+    if (livePurchase && shownPurchase && !await recordPurchase(livePurchase, true)) {
         return await readChangedTeamSeatConfirmation(request.id);
     }
     if (waitsForPrior) return await waitForPrior();

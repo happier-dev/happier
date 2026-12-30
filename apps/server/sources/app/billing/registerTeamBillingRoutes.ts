@@ -200,7 +200,9 @@ export function registerTeamBillingRoutes(
                 await publishTeamChangedInTx(tx, { teamId, additionalAccountIds: [seatRequest.accountId], discussions: "unchanged" });
                 return { ok: true, status: "cancelled" } as const;
             }
-            const approved = await approveWaitingTeamSeatRequestInTx(tx, { teamId, requestId, status: seatRequest.status });
+            const approved = await approveWaitingTeamSeatRequestInTx(tx, {
+                teamId, requestId, status: seatRequest.status, planSubscriptionId: qualified.team.planSubscriptionId,
+            });
             if (!approved) {
                 const now = await tx.teamSeatRequest.findUnique({ where: { id: requestId }, select: { status: true } });
                 if (now?.status !== "pending_confirmation" && now?.status !== "confirmed") {

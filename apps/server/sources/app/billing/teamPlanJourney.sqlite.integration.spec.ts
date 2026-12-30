@@ -2870,9 +2870,11 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             { approval: "automatic", replacesPlan: true },
             { approval: "manual", replacesPlan: false },
             { approval: "manual", replacesPlan: true },
+            { approval: "manual", replacesPlan: false, firstLookupFails: true },
+            { approval: "manual", replacesPlan: true, firstLookupFails: true },
             { approval: "manual", replacesPlan: true, replay: "lookup outage" },
             { approval: "manual", replacesPlan: true, replay: "stale quote" },
-        ])("fills an already-paid place only on the approved plan ($approval, replacement: $replacesPlan, replay: $replay)", async ({ approval, replacesPlan, replay }) => {
+        ])("fills an already-paid place only on the approved plan ($approval, replacement: $replacesPlan, first lookup fails: $firstLookupFails, replay: $replay)", async ({ approval, replacesPlan, firstLookupFails, replay }) => {
             const [owner, leaving, joining] = await Promise.all([createAccount(), createAccount(), createAccount()]);
             const teamId = await createTeam("Replacement with a spare seat", owner, [leaving]);
             const originalCheckout = await open(teamId, owner);
@@ -2893,8 +2895,13 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
                 if (approval === "manual") {
                     quote = await quoteApproval(teamId, owner);
                     expect(readTeamSeatPurchaseTermsV1(quote.purchaseShown)?.subscriptionId).toBe(original.id);
-                    const waiting = await approve(teamId, owner, request, quote);
-                    expect(waiting.statusCode, waiting.body).toBe(502);
+                    polar.state.teamListDown = firstLookupFails === true;
+                    try {
+                        const waiting = await approve(teamId, owner, request, quote);
+                        expect(waiting.statusCode, waiting.body).toBe(502);
+                    } finally {
+                        polar.state.teamListDown = false;
+                    }
                     if (replay === "lookup outage") {
                         polar.state.teamListDown = true;
                         try {
@@ -2905,7 +2912,11 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
                         }
                     }
                 }
-                await vi.waitFor(() => expect(polar.unitChangeAttempts()).toBeGreaterThan(attempts), { timeout: 10_000 });
+                if (firstLookupFails) {
+                    expect(polar.unitChangeAttempts()).toBe(attempts);
+                } else {
+                    await vi.waitFor(() => expect(polar.unitChangeAttempts()).toBeGreaterThan(attempts), { timeout: 10_000 });
+                }
                 await vi.waitFor(async () => expect((await readSeats(teamId, owner)).pendingRequests)
                     .toMatchObject([{ id: request, status: "pending_confirmation" }]));
                 if (approval === "automatic") await policy(false);

@@ -4,17 +4,17 @@ import { SEATED_TEAM_ROLE_WHERE } from "@/app/teams/memberships/effectiveMembers
 
 import { schedulePolarQuantitySyncInTx } from "./polarSubscriptionQuantity";
 
-/** Stored with an approval admitted under the Team's automatic seat policy, for the subscription that pays for it. */
-const AUTOMATIC_TEAM_SEAT_PURCHASE_PREFIX = "automatic:";
+/** Marks the subscription an approval was given for. Consent to buy stands apart, in the request's purchaseAgreed. */
+const TEAM_SEAT_APPROVAL_SUBSCRIPTION_PREFIX = "automatic:";
 
-/** Without a known subscription there is nothing to buy from, so an owner decides. */
-export function writeAutomaticTeamSeatPurchase(subscriptionId: string | null | undefined): string | null {
-    return subscriptionId ? `${AUTOMATIC_TEAM_SEAT_PURCHASE_PREFIX}${subscriptionId}` : null;
+/** Without a known subscription there is nothing to record with the approval. */
+export function writeTeamSeatApprovalSubscription(subscriptionId: string | null | undefined): string | null {
+    return subscriptionId ? `${TEAM_SEAT_APPROVAL_SUBSCRIPTION_PREFIX}${subscriptionId}` : null;
 }
 
-export function readAutomaticTeamSeatPurchaseSubscriptionId(purchaseShown: string | null): string | null {
-    if (!purchaseShown?.startsWith(AUTOMATIC_TEAM_SEAT_PURCHASE_PREFIX)) return null;
-    return purchaseShown.slice(AUTOMATIC_TEAM_SEAT_PURCHASE_PREFIX.length) || null;
+export function readTeamSeatApprovalSubscriptionId(purchaseShown: string | null): string | null {
+    if (!purchaseShown?.startsWith(TEAM_SEAT_APPROVAL_SUBSCRIPTION_PREFIX)) return null;
+    return purchaseShown.slice(TEAM_SEAT_APPROVAL_SUBSCRIPTION_PREFIX.length) || null;
 }
 
 export function countActiveTeamSeats(

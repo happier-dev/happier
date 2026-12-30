@@ -419,10 +419,11 @@ the person pending until billing confirms the seat. A direct approval for an
 already-paid seat can only fill a paid place, including when billing continues
 the approval in the background. If the paid place is taken, the request goes
 back to the owner for a new price confirmation. Billing keeps the approved
-subscription, currency, estimated immediate charge and monthly seat price for
-retries. When the Team changes subscriptions, an approval waiting with a saved
-quote returns to the owner before billing fills a seat, even if the new
-subscription has a prepaid place available. A different currency or a higher
+subscription when confirmation starts. After verifying a quote, it also keeps
+the currency, estimated immediate charge and monthly seat price for retries.
+When the Team changes subscriptions, a queued approval returns to the owner
+before billing fills a seat, even if the new subscription has a prepaid place
+available. A different currency or a higher
 price requires a new approval before buying. Invitation approval covers up to
 the monthly seat price shown for that subscription. When a Team opts into automatic
 seat purchases, the approval stays with the subscription that funded the Team
