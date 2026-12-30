@@ -48,6 +48,7 @@ import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/polic
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
+import { retainScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { qualifyMcpExecutionSourceForHost, readMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { readRequesterSessionCredentialsForChild, requesterSessionCredentialPath, REQUESTER_SESSION_ID_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -189,7 +190,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       actionId: 'execution.run.start', admittedMachineRole: 'use', requestId: 'start',
       requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
     } });
-    // Admission binds the starter's own Account ports to the proof; a proof alone may not prepare a Project.
+    // Admission binds the starter's own Project grant to the proof at the receiving Machine.
     const authorization = { ...proof,
       requesterAccountProjection: { serverId: 'fixture-home', accountId: 'runner', accountEncryptionMode: 'plain' as const,
         projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: bytes => new Uint8Array(bytes) }),
@@ -232,6 +233,9 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       resolveExecutionSurfaces: async () => executionSurfaces,
     };
     const directory = await mkdtemp(join(tmpdir(), 'happier-run-project-lifetime-'));
+    retainScopedRunSignIns(authorization, { startContent: { kind: 'direct', content: {
+      project: { directory, grant: { rows: { workspaceRefs: [] } } },
+    } } });
     const settings = accountSettingsParse({});
     const read = async () => ({ source: 'network' as const, settings, rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
       settingsSecretsReadKeys: [], scopeKey: 'runner', mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const,
@@ -243,7 +247,14 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
         captureForDetachedRun: async () => ({ read, authorization, release: async () => {} }),
       }),
     });
-    const resolveRuntime = vi.fn(async (_ingress: { signal: AbortSignal }) => null);
+    let preparationEntered = Promise.withResolvers<void>();
+    const resolveScopedProjectLaunchPorts = vi.fn(async (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      preparationEntered.resolve();
+      return await new Promise<null>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    }).mockResolvedValueOnce(null);
     const backendTarget = resolveExecutionRunRuntimeBackendTarget({ kind: 'agent', identity }, engineRegistry.contributions);
     if (!backendTarget) throw new Error('Expected the fixture Agent target');
     try {
@@ -251,20 +262,32 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
         backendTarget,
         signal: startRequest.signal, modelSelection: null, instructions: 'Inspect the Project.',
         permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
-        projectLaunchContext: { ingress: { signal: startRequest.signal }, isCurrent: () => true, resolveRuntime },
+        projectLaunchContext: { ingress: { signal: startRequest.signal, callerInputAuthorization: authorization }, isCurrent: () => true,
+          resolveScopedProjectLaunchPorts, resolveRuntime: async () => { throw new Error('Expected the requester’s scoped Project grant'); } },
       });
       const [{ signal, prepare }] = await Promise.race([
         Promise.all([preparation.promise, opened.promise]),
         bridge.waitForTerminal(started.runId).then(() => { throw new Error('Run ended before Project preparation was bound'); }),
       ]);
-      await expect(prepare(startRequest.signal, directory, {})).rejects.toMatchObject({ code: 'project_finite_execution_unavailable' });
-      expect(resolveRuntime.mock.calls[0]?.[0].signal).toBe(signal);
-      expect(signal).not.toBe(startRequest.signal);
+      await expect(prepare(startRequest.signal, directory, {})).rejects.toMatchObject({ executionRunErrorCode: 'project_finite_execution_unavailable' });
+      const launch = new AbortController();
+      const cancelledPreparation = prepare(launch.signal, directory, {}).catch(error => error);
+      await preparationEntered.promise;
+      const launchCancellation = new Error('Cancel this launch');
+      launch.abort(launchCancellation);
+      expect(resolveScopedProjectLaunchPorts.mock.calls[1]?.[0].reason).toBe(launchCancellation);
+      expect(await cancelledPreparation).toBe(launchCancellation);
+      expect(signal.aborted).toBe(false);
+
+      preparationEntered = Promise.withResolvers<void>();
+      const stoppedPreparation = prepare(startRequest.signal, directory, {}).catch(error => error);
+      await preparationEntered.promise;
       await expect(bridge.stop(started.runId)).resolves.toMatchObject({ ok: true });
+      expect(await stoppedPreparation).toBe(signal.reason);
       expect(signal.aborted).toBe(true);
       expect(startRequest.signal.aborted).toBe(false);
       await expect(prepare(startRequest.signal, directory, {})).rejects.toBe(signal.reason);
-      expect(resolveRuntime).toHaveBeenCalledTimes(1);
+      expect(resolveScopedProjectLaunchPorts).toHaveBeenCalledTimes(3);
     } finally {
       await bridge.dispose();
       await rm(directory, { recursive: true, force: true });

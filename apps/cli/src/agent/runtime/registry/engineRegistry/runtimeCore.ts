@@ -631,7 +631,9 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                         ...buildActionExecutorContextForRpc({ ...captured.ingress, signal: input.signal }),
                                         ...(options.reviewVerification ? { reviewVerification: options.reviewVerification } : {}),
                                     } } : {}),
-                                    ...(nativeOperation ? { nativeOperation } : {}), prepareAgentNativeLaunch: invocation.prepareAgentNativeLaunch }); }
+                                    ...(nativeOperation ? { nativeOperation } : {}),
+                                    prepareAgentNativeLaunch: (signal, cwd, environment, prepareMemberProjectAccess) =>
+                                        invocation.prepareAgentNativeLaunch(AbortSignal.any([signal, input.signal]), cwd, environment, prepareMemberProjectAccess) }); }
                                 catch (error) { projectInvocations.delete(invocation); await invocation.disposeProjectAgentLaunch(); throw error; }
                             }
                             : undefined;
