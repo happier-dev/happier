@@ -380,7 +380,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     oldInCode: "A versão antiga ainda está no código.",
     takeItOut: "Tirar",
     readyRow: "Pronto. Ninguém vê ainda. Comece quando quiser.",
-    stepDesigns: "Designs",
+    stepDesigns: "Desenhos",
     stepBuilt: "Pronto no código",
     stepHidden: "No ar, oculto",
     peopleSoFar: "{people} pessoas até agora.",
