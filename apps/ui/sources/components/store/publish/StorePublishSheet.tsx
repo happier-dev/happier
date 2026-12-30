@@ -19,6 +19,8 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Avatar } from '@/components/ui/avatar/Avatar';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
@@ -101,19 +103,33 @@ type PublicationCard = Readonly<{
   newListing: boolean;
 }>;
 
+const CARD_AVATAR_SIZE = 16;
+
 /** The preview is the card as the Store shows it; it opens nothing. */
 function PublicationCardPreview({ card }: Readonly<{ card: PublicationCard }>) {
+  const { theme } = useUnistyles();
   return (
     <HappierStoreListingCard
       title={card.title}
-      byline={[card.byline, storeKindWord(card.kind)].filter(Boolean).join(' · ')}
+      byline={card.byline ? (
+        <View style={styles.byline}>
+          <Avatar id={card.byline} monogram={card.byline} size={CARD_AVATAR_SIZE} />
+          <Text variant="meta" emphasis="semiBold" numberOfLines={1} style={styles.bylineName}>{card.byline}</Text>
+          <Text variant="meta" numberOfLines={1} style={styles.quiet}>{`· ${storeKindWord(card.kind)}`}</Text>
+        </View>
+      ) : storeKindWord(card.kind)}
       summary={card.summary || null}
       cover={card.coverUri ? (
         <SafeExpoImage source={{ uri: card.coverUri }} contentFit="cover" style={styles.cover} testID="store.publish.preview.cover" />
       ) : undefined}
       mark={card.coverUri ? undefined : <StoreItemMark facts={{ kind: card.kind, title: card.title, listing: true }} size={40} />}
       factsStart={card.newListing ? t('capabilities.store.community.publish.newListing') : null}
-      factsEnd={card.newListing ? t('capabilities.store.community.listing.likes', { count: 0, shown: '0' }) : null}
+      factsEnd={card.newListing ? (
+        <View accessible accessibilityLabel={t('capabilities.store.community.listing.likes', { count: 0, shown: '0' })} style={styles.likes} testID="store.publish.preview.likes">
+          <Icon name="heart" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+          <Text variant="meta" style={styles.quiet}>0</Text>
+        </View>
+      ) : null}
       testID="store.publish.preview.card"
     />
   );
@@ -386,7 +402,8 @@ export function StorePublishSheet(
     licenceFact,
     bylineFact,
   ] : [
-    ...(!toFile && visibility ? [{ label: t('capabilities.store.community.publish.visibility'), value: visibility }] : []),
+    ...(!toFile && visibility ? [{ label: t('capabilities.store.community.publish.visibility'), value: visibility,
+      ...(publicDraft ? { leading: <Icon name="globe" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> } : {}) }] : []),
     ...(byline ? [bylineFact] : []),
     licenceFact,
     ...(selectedDestination ? [{ label: listedOn, value: selectedDestination.label }] : []),
@@ -717,6 +734,9 @@ const styles = StyleSheet.create((theme) => ({
     columnGap: theme.space.s8,
   },
   cover: { width: '100%', height: '100%' },
+  byline: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, minWidth: 0 },
+  bylineName: { flexShrink: 1, minWidth: 0 },
+  likes: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
   removed: { gap: theme.space.s6 },
   section: { gap: theme.space.s8 },
   quiet: { color: theme.colors.text.secondary },

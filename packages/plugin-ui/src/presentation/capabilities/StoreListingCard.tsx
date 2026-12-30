@@ -13,8 +13,8 @@ const DEFAULT_COVER_ASPECT_RATIO = 16 / 10;
 export type HappierStoreListingCardProps = Readonly<{
   /** A string is drawn as the card's title; an element (a link to the listing) is drawn as-is. */
   title: ReactNode;
-  /** Who published it and what it is ("Ana Ruiz · Design template"), under the title. */
-  byline?: string | null;
+  /** Who published it and what it is ("Ana Ruiz · Design template"), under the title; an element is drawn as-is. */
+  byline?: ReactNode;
   summary?: string | null;
   /** The cover picture, drawn by the host (an app image, a server-rendered `img`) to fill the band. */
   cover?: ReactNode;
@@ -22,9 +22,9 @@ export type HappierStoreListingCardProps = Readonly<{
   coverAspectRatio?: number;
   /** Without a cover: the item's mark beside its title. */
   mark?: ReactNode;
-  /** The foot's quiet facts: its start ("1.2k uses", "New") and its end ("214 likes"). */
+  /** The foot's quiet facts: its start ("1.2k uses", "New") and its end ("214 likes", or a drawn count). */
   factsStart?: string | null;
-  factsEnd?: string | null;
+  factsEnd?: ReactNode;
   testID?: string;
 }>;
 
@@ -55,14 +55,15 @@ export function HappierStoreListingCard(props: HappierStoreListingCardProps): Re
         title={props.title}
         source={props.byline || props.summary ? (
           <View style={sourceStyle}>
-            {props.byline ? <HappierText variant="meta" tone="muted" numberOfLines={1} testID={`${testID}:byline`}>{props.byline}</HappierText> : null}
+            {typeof props.byline === 'string' && props.byline ? <HappierText variant="meta" tone="muted" numberOfLines={1} testID={`${testID}:byline`}>{props.byline}</HappierText> : props.byline}
             {props.summary ? <HappierText variant="body" tone="secondary" numberOfLines={2} testID={`${testID}:summary`}>{props.summary}</HappierText> : null}
           </View>
         ) : undefined}
         facts={hasFacts ? (
           <View style={factsStyle} testID={`${testID}:facts`}>
             {props.factsStart ? <HappierText variant="meta" tone="muted" numberOfLines={1} tabularNumbers style={shrinkStyle}>{props.factsStart}</HappierText> : null}
-            {props.factsEnd ? <HappierText variant="meta" tone="muted" numberOfLines={1} tabularNumbers style={endStyle}>{props.factsEnd}</HappierText> : null}
+            {typeof props.factsEnd === 'string' && props.factsEnd ? <HappierText variant="meta" tone="muted" numberOfLines={1} tabularNumbers style={endStyle}>{props.factsEnd}</HappierText>
+              : props.factsEnd ? <View style={endStyle}>{props.factsEnd}</View> : null}
           </View>
         ) : null}
         testID={`${testID}:frame`}
