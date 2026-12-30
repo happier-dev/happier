@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_191c2f0f15b6a34c, ActionDtoShape_1bdf5932940101e7, ActionDtoShape_35743730220635d7, ActionDtoShape_35d3d06fc1f088a8, ActionDtoShape_39d847c282097a8d, ActionDtoShape_43bc49be5a3d8a56, ActionDtoShape_4e78689ee1858106, ActionDtoShape_73d2335de34ca83e, ActionDtoShape_870c9cbc66ad3a86, ActionDtoShape_8d1c121da3206070, ActionDtoShape_956e37634772c321, ActionDtoShape_ad6acb768f10d308, ActionDtoShape_ada9ab3417586a3d, ActionDtoShape_af55101c431f3f28, ActionDtoShape_bb0dd605b5bf816a, ActionDtoShape_cc15fc287481a101, ActionDtoShape_d3a9e5be87e2748b, ActionDtoShape_f48b204ec242a286 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_191c2f0f15b6a34c, ActionDtoShape_1bdf5932940101e7, ActionDtoShape_35743730220635d7, ActionDtoShape_39d847c282097a8d, ActionDtoShape_4d97fb0e08e97cd0, ActionDtoShape_4e78689ee1858106, ActionDtoShape_7930eda6d372ec93, ActionDtoShape_7ad9cc9631d7c177, ActionDtoShape_8d1c121da3206070, ActionDtoShape_956e37634772c321, ActionDtoShape_ad6acb768f10d308, ActionDtoShape_ada9ab3417586a3d, ActionDtoShape_af55101c431f3f28, ActionDtoShape_bb0dd605b5bf816a, ActionDtoShape_c6a76991aba03a2c, ActionDtoShape_cc15fc287481a101, ActionDtoShape_d3a9e5be87e2748b, ActionDtoShape_f48b204ec242a286 } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type ScmPullRequestActionInputById = {
@@ -29,6 +29,7 @@ export type ScmPullRequestActionInputById = {
         gitIdentityOfTurn?: ActionDtoShape_191c2f0f15b6a34c;
         backendPreference?: ActionDtoShape_35743730220635d7;
         outcomeVersion?: 1 | undefined;
+        returnedHeadSha?: string | undefined;
         workEvidence?: undefined | {
             sessionId: string;
         };
@@ -122,8 +123,8 @@ export type ScmPullRequestActionResultById = {
     readonly "scm.pullRequest.list": ActionDtoShape_4e78689ee1858106 | {
         [x: string]: unknown;
         success: true;
-        pullRequests: ActionDtoShape_43bc49be5a3d8a56[];
-        workEvidence?: ActionDtoShape_73d2335de34ca83e;
+        pullRequests: ActionDtoShape_4d97fb0e08e97cd0[];
+        workEvidence?: ActionDtoShape_7ad9cc9631d7c177;
         workEvidenceStatus?: 'available' | 'partial' | 'unavailable' | undefined;
         freshness?: ActionDtoShape_ad6acb768f10d308;
         refreshPolicy?: 'cache-first' | 'force-refresh' | 'local-only' | 'stale-while-revalidate' | undefined;
@@ -131,8 +132,8 @@ export type ScmPullRequestActionResultById = {
     readonly "scm.pullRequest.get": ActionDtoShape_4e78689ee1858106 | {
         [x: string]: unknown;
         success: true;
-        pullRequest: ActionDtoShape_35d3d06fc1f088a8;
-        workEvidence?: ActionDtoShape_73d2335de34ca83e;
+        pullRequest: ActionDtoShape_c6a76991aba03a2c;
+        workEvidence?: ActionDtoShape_7ad9cc9631d7c177;
         workEvidenceStatus?: 'available' | 'partial' | 'unavailable' | undefined;
         freshness?: ActionDtoShape_ad6acb768f10d308;
         refreshPolicy?: 'cache-first' | 'force-refresh' | 'local-only' | 'stale-while-revalidate' | undefined;
@@ -141,7 +142,7 @@ export type ScmPullRequestActionResultById = {
         [x: string]: unknown;
         success: true;
         nextAction: ActionDtoShape_39d847c282097a8d;
-        pullRequest?: ActionDtoShape_870c9cbc66ad3a86;
+        pullRequest?: ActionDtoShape_7930eda6d372ec93;
         reused?: boolean | undefined;
         result?: 'created' | 'opened_compose' | 'reused' | undefined;
         outcome?: ActionDtoShape_ada9ab3417586a3d;
@@ -165,7 +166,7 @@ export type ScmPullRequestActionResultById = {
         [x: string]: unknown;
         success: true;
         outcome?: ActionDtoShape_ada9ab3417586a3d;
-        pullRequest?: ActionDtoShape_870c9cbc66ad3a86;
+        pullRequest?: ActionDtoShape_7930eda6d372ec93;
         branch?: string | undefined;
         headSha?: null | string | undefined;
         baseSha?: null | string | undefined;
@@ -176,7 +177,7 @@ export type ScmPullRequestActionResultById = {
         targetPath: string;
         outcome?: ActionDtoShape_ada9ab3417586a3d;
         branch?: string | undefined;
-        pullRequest?: ActionDtoShape_870c9cbc66ad3a86;
+        pullRequest?: ActionDtoShape_7930eda6d372ec93;
     } | ActionDtoShape_cc15fc287481a101;
     readonly "scm.reviewWorkspace.materializePrepared": {
         success: false;
@@ -229,7 +230,7 @@ export type ScmPullRequestActionResultById = {
         nextAction: ActionDtoShape_39d847c282097a8d;
         events: ActionDtoShape_d3a9e5be87e2748b[];
         outcome?: ActionDtoShape_ada9ab3417586a3d;
-        pullRequest?: ActionDtoShape_870c9cbc66ad3a86;
+        pullRequest?: ActionDtoShape_7930eda6d372ec93;
         composeUrl?: string | undefined;
         branch?: null | string | undefined;
         commitSha?: null | string | undefined;

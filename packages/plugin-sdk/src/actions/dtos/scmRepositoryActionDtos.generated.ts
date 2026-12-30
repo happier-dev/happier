@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_008b040f4e5802ff, ActionDtoShape_02d94431ee65cd12, ActionDtoShape_05dccfd53f24e17d, ActionDtoShape_131b6789e0d51d53, ActionDtoShape_191c2f0f15b6a34c, ActionDtoShape_1bdf5932940101e7, ActionDtoShape_35743730220635d7, ActionDtoShape_468903b73984434a, ActionDtoShape_47e5814cb0fc4ecf, ActionDtoShape_4d781d478569d563, ActionDtoShape_5f146c228340154b, ActionDtoShape_956e37634772c321, ActionDtoShape_ada9ab3417586a3d, ActionDtoShape_af55101c431f3f28, ActionDtoShape_bc75c39fd44a5501, ActionDtoShape_cc15fc287481a101 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_008b040f4e5802ff, ActionDtoShape_05dccfd53f24e17d, ActionDtoShape_131b6789e0d51d53, ActionDtoShape_191c2f0f15b6a34c, ActionDtoShape_1bdf5932940101e7, ActionDtoShape_2c63019d182aedef, ActionDtoShape_35743730220635d7, ActionDtoShape_468903b73984434a, ActionDtoShape_47e5814cb0fc4ecf, ActionDtoShape_4d781d478569d563, ActionDtoShape_5f146c228340154b, ActionDtoShape_956e37634772c321, ActionDtoShape_ada9ab3417586a3d, ActionDtoShape_af55101c431f3f28, ActionDtoShape_bc75c39fd44a5501, ActionDtoShape_cc15fc287481a101 } from './pluginActionDtoShapes.generated.js';
 
 export type ScmRepositoryActionInputById = {
     readonly "scm.repository.discover": {
@@ -119,7 +119,7 @@ export type ScmRepositoryActionResultById = {
         cloneProtocol: 'https' | 'ssh';
         cloneUrl: string;
         repository: ActionDtoShape_bc75c39fd44a5501;
-        snapshot?: ActionDtoShape_02d94431ee65cd12;
+        snapshot?: ActionDtoShape_2c63019d182aedef;
         repositoryReused?: boolean | undefined;
         worktreeReused?: boolean | undefined;
         stdout?: string | undefined;
@@ -130,7 +130,7 @@ export type ScmRepositoryActionResultById = {
         success: true;
         alreadyInitialized: boolean;
         outcome?: ActionDtoShape_ada9ab3417586a3d;
-        snapshot?: ActionDtoShape_02d94431ee65cd12;
+        snapshot?: ActionDtoShape_2c63019d182aedef;
         stdout?: string | undefined;
         stderr?: string | undefined;
     } | ActionDtoShape_cc15fc287481a101;
@@ -141,7 +141,7 @@ export type ScmRepositoryActionResultById = {
         lockPath: null | string;
         outcome?: ActionDtoShape_ada9ab3417586a3d;
         reason?: 'absent' | 'removed' | undefined;
-        snapshot?: ActionDtoShape_02d94431ee65cd12;
+        snapshot?: ActionDtoShape_2c63019d182aedef;
         stdout?: string | undefined;
         stderr?: string | undefined;
     } | ActionDtoShape_cc15fc287481a101;
@@ -188,7 +188,7 @@ export type ScmRepositoryActionResultById = {
         remote: ActionDtoShape_4d781d478569d563;
         pushed: boolean;
         outcome?: ActionDtoShape_ada9ab3417586a3d;
-        snapshot?: ActionDtoShape_02d94431ee65cd12;
+        snapshot?: ActionDtoShape_2c63019d182aedef;
         stdout?: string | undefined;
         stderr?: string | undefined;
     } | ActionDtoShape_cc15fc287481a101;
