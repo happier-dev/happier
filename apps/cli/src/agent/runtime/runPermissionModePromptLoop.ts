@@ -706,6 +706,7 @@ export async function runPermissionModePromptLoop(opts: {
   ) => Promise<void>;
   readActiveModelSelection?: () => SessionModelRef;
   readArmedModelSelection?: () => SessionModelRef | null;
+  isActivePromptModelSelection?: (selection: SessionModelRef) => boolean;
   /**
    * Registers replay/Follow effects against the exact localId settled by the host's canonical
    * provider-input outcome normalizer. Transport send completion is never provider acceptance.
@@ -1441,7 +1442,12 @@ export async function runPermissionModePromptLoop(opts: {
     observePermissionModeWhileTurnRuns();
     try {
       if (refusedPreparation) throw refusedPreparation.error;
-      if (reopensRuntimeForRecovery()) {
+      // Recovery reopens the model that was running. Another one chosen meanwhile opens through its own
+      // admission below: the old model cannot open with the binding the Home holds for the new one.
+      const recoverySelection = reopensRuntimeForRecovery() ? readRequestedModelSelection() : null;
+      const successorSelection = recoverySelection && opts.isActivePromptModelSelection?.(recoverySelection) === false
+        ? recoverySelection : null;
+      if (reopensRuntimeForRecovery() && !successorSelection) {
         // A failed replacement can leave the previous native lifetime closed.
         // Reopen for the new input with current startup instructions and Provider binding admission.
         await reopenRuntimeForRecovery(runtimePermissionMode);
@@ -1518,7 +1524,7 @@ export async function runPermissionModePromptLoop(opts: {
           }
           await dispatch();
         };
-        const requestedSelection = readRequestedModelSelection();
+        const requestedSelection = successorSelection ?? readRequestedModelSelection();
         if (!requestedSelection) {
           return await runProviderInputDispatch(dispatchGrantedInput);
         }
@@ -1541,7 +1547,7 @@ export async function runPermissionModePromptLoop(opts: {
               })
             ).status;
           },
-          { required: runtimeRestartRequired,
+          { required: runtimeRestartRequired || successorSelection !== null,
             run: async () => {
             const intent = readReopenIntent(!runtimeRestartRequired || !sessionIsFresh);
             opts.messageBuffer.addMessage(`Restarting ${opts.providerName} session (model settings changed)…`, 'status');

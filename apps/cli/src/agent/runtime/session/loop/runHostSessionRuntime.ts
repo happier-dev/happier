@@ -5396,6 +5396,7 @@ async function runHostedSessionRuntime(
       readAppliedConnectedAccount,
       isActiveModelAccountPooled: () => modelTransitionCoordinator?.readActiveTarget().connectedAccountBinding?.target.kind === 'group',
       readArmedModelSelection: () => modelTransitionCoordinator!.readArmedSelection(),
+      isActivePromptModelSelection: selection => modelTransitionCoordinator!.isActivePromptModelSelection(selection),
       commitRouteModelTransitionDivider: (localId, change, signal) =>
         currentLifecycleSession.commitRouteModelTransitionDivider(localId, {
           v: 2, kind: 'route_model', agentId: policyAgentId, ...change,

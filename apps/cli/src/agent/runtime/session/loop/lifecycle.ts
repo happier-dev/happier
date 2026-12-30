@@ -296,6 +296,7 @@ export type SessionLoopLifecycleParams = Readonly<{
   readAppliedConnectedAccount?: () => ConnectedServiceFailureSelection | null;
   isActiveModelAccountPooled?: () => boolean;
   readArmedModelSelection?: () => SessionModelRef | null;
+  isActivePromptModelSelection?: (selection: SessionModelRef) => boolean;
   commitRouteModelTransitionDivider?: (
     localId: string,
     change: Pick<SessionRouteModelTransitionDividerV2, 'from' | 'to'>,
@@ -2515,6 +2516,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         : {}),
       ...(params.readArmedModelSelection
         ? { readArmedModelSelection: params.readArmedModelSelection }
+        : {}),
+      ...(params.isActivePromptModelSelection
+        ? { isActivePromptModelSelection: params.isActivePromptModelSelection }
         : {}),
       commitRouteModelTransitionDivider: params.commitRouteModelTransitionDivider,
       onBeforeReset: params.config.lifecycleHooks?.onBeforeReset

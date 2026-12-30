@@ -114,7 +114,7 @@ import {
 } from '@happier-dev/protocol';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
-import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
+import { createDirectCredentialWithdrawalError, SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { SessionModelMutationReversalV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { emptyMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -13516,7 +13516,11 @@ describe('runHostSessionRuntime', () => {
     expect(answered).toEqual(names(reason === 'Agent process exit' ? [chosen] : [chosen, next]));
   });
 
-  it.each(['brokered', 'direct'] as const)('sends through the accepted Team route after switching direct → %s → direct with requester sign-in', async deliveryMode => {
+  it.each(['brokered', 'direct', 'deleted', 'deleted, own model next', 'next model did not open'] as const)('sends through the accepted Team route after a direct model change (%s)', async scenario => {
+    const picksOwnModel = scenario === 'deleted, own model next';
+    const deleted = scenario === 'deleted' || picksOwnModel;
+    const replacementFails = scenario === 'next model did not open';
+    const deliveryMode = scenario === 'brokered' ? 'brokered' : 'direct';
     const harness = createHarness('team-model-switchback');
     const stop = new AbortController();
     onTestFinished(() => stop.abort());
@@ -13529,7 +13533,10 @@ describe('runHostSessionRuntime', () => {
     const agentTargetKey = buildBackendTargetKeyV2(target);
     const first = { source: 'team_resource', resourceId: 'credential-a', teamId: 'team',
       expectedResourceRevision: 3, deliveryMode: 'direct', agentTargetKey, modelId: 'shared-model' } as const;
-    const second = { ...first, resourceId: 'credential-b', deliveryMode };
+    const second = { ...first, resourceId: 'credential-b', deliveryMode,
+      modelId: deleted ? 'replacement-model' : first.modelId };
+    const third = { ...first, resourceId: 'credential-c' };
+    const own = { source: 'native', agentTargetKey, modelId: 'own-model' } as const;
     const selection = { v: 2 as const, ref: first, updatedAt: 1 };
     const acceptedAtLaunch = sessionModelSelectionV2TeamBindingIntent(selection);
     harness.config.flavor = agentId;
@@ -13557,8 +13564,18 @@ describe('runHostSessionRuntime', () => {
     const sources = new Map([
       [first.resourceId, { url: 'http://127.0.0.1:8741/v1', key: 'stand-in-a' }],
       [second.resourceId, { url: 'http://127.0.0.1:8742/v1', key: 'stand-in-b' }],
+      [third.resourceId, { url: 'http://127.0.0.1:8743/v1', key: 'stand-in-c' }],
     ]);
     const delivered: Array<{ url: string; key: string | undefined }> = [];
+    let priorModelDeleted = false;
+    let runsOwnModel = false;
+    const settlements: Array<{ localId: string; reason?: string }> = [];
+    if (deleted) {
+      harness.session.observeProviderInputSettlement = async settlement => {
+        settlements.push(settlement);
+        return true;
+      };
+    }
     const contributions = createExternalContributionFixtures(agentId);
     const plan = await createNativeAgentRuntimeSessionPlanFixture({
       backend: contributions.backend, agent: contributions.agent, lease: createReplacementLease(agentId),
@@ -13568,6 +13585,16 @@ describe('runHostSessionRuntime', () => {
         credentials: harness.opts.credentials, directory: harness.opts.directory, backendTarget: target,
         modelSelection: selection, teamCredentialBindings: [acceptedAtLaunch],
       }),
+      authorizeNewTurn: async () => {
+        // The daemon refuses the deleted A before the native Agent can send.
+        if (priorModelDeleted && !runsOwnModel && delivered.length === 1 && client.getAcceptedTeamCredentialBinding()?.resourceId === null) {
+          throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+            details: { v: 1, source: 'team_credential' },
+            failureCause: createDirectCredentialWithdrawalError('team').failureCause,
+          });
+        }
+        return { status: 'admitted' };
+      },
       // Only the daemon RPC and native provider are substituted. The prepared
       // address and sign-in come from the already accepted Home choice.
       prepareTeamCredentialProviderBinding: async request => {
@@ -13588,9 +13615,13 @@ describe('runHostSessionRuntime', () => {
       },
       runtime: { sessions: { async open(request, context) {
         const binding = request.providerBinding;
-        if (binding?.source?.kind !== 'team_resource') throw new Error('Expected the Team binding');
+        const opensOwnModel = picksOwnModel && priorModelDeleted && !binding;
+        if (!opensOwnModel && binding?.source?.kind !== 'team_resource') throw new Error('Expected the Team binding');
+        runsOwnModel = opensOwnModel;
+        // The Agent running on A is closed by now.
+        if (replacementFails && binding?.upstream.normalizedUrl === sources.get(second.resourceId)!.url) throw new Error('Stand-in Agent did not open');
         const models = context.session.services.models.bind({
-          read: () => ({ models: null, currentModelId: binding.model.id }), subscribe: () => ({ dispose() {} }),
+          read: () => ({ models: null, currentModelId: binding?.model.id ?? own.modelId }), subscribe: () => ({ dispose() {} }),
         });
         let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
         let sequence = 0;
@@ -13601,7 +13632,7 @@ describe('runHostSessionRuntime', () => {
           async updateConfiguration() { return { status: 'applied', changed: ['model'] }; },
           async send(input) {
             const { turnId } = input.delivery;
-            delivered.push({ url: binding.upstream.normalizedUrl, key: request.launchEnvironment?.values.FIXTURE_TEAM_KEY });
+            delivered.push({ url: binding?.upstream.normalizedUrl ?? 'own sign-in', key: request.launchEnvironment?.values.FIXTURE_TEAM_KEY });
             emit({ kind: 'provider-session-id', providerSessionId: 'team-model-conversation' });
             emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
             emit({ kind: 'turn-start', turnId, startedBy: 'host' });
@@ -13622,19 +13653,36 @@ describe('runHostSessionRuntime', () => {
     harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
       let index = 0;
       let promptFailure: unknown;
-      const journey = [first, second, first];
+      const journey = picksOwnModel ? [first, null, own] : deleted ? [first, null, second]
+        : replacementFails ? [first, second, third] : [first, second, first];
       const enqueue = () => {
-        const ref = journey[index]!;
-        // The Home snapshot carries this choice. The message carries no model.
-        client.recordAcceptedTeamCredentialBinding(sessionModelSelectionV2TeamBindingIntent({ v: 2, ref, updatedAt: index + 1 }));
+        const ref = journey[index];
+        // The Home snapshot carries a shared choice. Only the Agent's own model comes with the message.
+        const ownModel = ref?.source === 'native' ? ref : null;
+        client.recordAcceptedTeamCredentialBinding(ref && ref.source !== 'native'
+          ? sessionModelSelectionV2TeamBindingIntent({ v: 2, ref, updatedAt: index + 1 })
+          : { v: 1, slot: { kind: 'provider_model' }, resourceId: null });
+        if (ref === null) priorModelDeleted = true;
         params.messageQueue.push({ text: 'Use the selected Team route.', localId: `team-model-turn-${index}` },
-          { permissionMode: 'default' });
+          { permissionMode: 'default', ...(ownModel ? { modelSelection: ownModel } : {}) });
       };
       enqueue();
       await runPermissionModePromptLoop({ ...params,
         shouldExit: () => stop.signal.aborted, getAbortSignal: () => stop.signal,
         onPromptFailure: async (error, info) => {
           await params.onPromptFailure?.(error, info);
+          if (deleted && index === 1 && settlements.some(settlement => settlement.localId === 'team-model-turn-1'
+            && settlement.reason === 'team_access_removed')) {
+            index++;
+            enqueue();
+            return;
+          }
+          if (replacementFails && index === 1) {
+            expect(params.runtime.getRuntimeLifetimeSignal?.()?.aborted).toBe(true);
+            index++;
+            enqueue();
+            return;
+          }
           promptFailure = error;
           stop.abort();
         },
@@ -13649,7 +13697,10 @@ describe('runHostSessionRuntime', () => {
       if (promptFailure) throw promptFailure;
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-    expect(delivered).toEqual([sources.get(first.resourceId), sources.get(second.resourceId), sources.get(first.resourceId)]);
+    expect(delivered).toEqual(picksOwnModel ? [sources.get(first.resourceId), { url: 'own sign-in', key: undefined }]
+      : deleted ? [sources.get(first.resourceId), sources.get(second.resourceId)]
+      : replacementFails ? [sources.get(first.resourceId), sources.get(third.resourceId)]
+      : [sources.get(first.resourceId), sources.get(second.resourceId), sources.get(first.resourceId)]);
   });
 
   it('applies a model choice where nobody can write the owner record, and hands it back to be saved', async () => {
