@@ -106,14 +106,13 @@ export async function discardSettledWorkflowRunStartMaterialInTx(tx: Tx, runIds:
             select: { runId: true, machineId: true, restrictedRunGrant: true },
         });
         for (const { runId, machineId, restrictedRunGrant: raw } of assignments) {
-            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-            const { binding, keptStart } = raw;
+            const { binding, keptStart, token } = readRecord(raw);
+            const { frozen, ...placement } = readRecord(keptStart);
             let retained: Prisma.InputJsonObject;
-            if (binding && readRecord(binding).restrictedWorkflowStart === true && typeof raw.token === 'string') {
-                retained = { binding };
-            } else if (keptStart && typeof keptStart === 'object' && !Array.isArray(keptStart) && keptStart.frozen) {
-                const { frozen: _start, ...placement } = keptStart;
-                retained = { keptStart: placement };
+            if (readRecord(binding).restrictedWorkflowStart === true && typeof token === 'string') {
+                retained = { binding: binding as Prisma.InputJsonObject };
+            } else if (frozen) {
+                retained = { keptStart: placement as Prisma.InputJsonObject };
             } else continue;
             await tx.automationRunAssignment.update({
                 where: { runId_machineId: { runId, machineId } },

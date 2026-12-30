@@ -6570,8 +6570,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         });
         const retainedKept = readAutomationKeptStartGrant(retainedGrant);
         const requestedGrant = params.input.restrictedArmingGrant;
-        const removedTriggerIds = new Set(params.input.removedTriggers.map(item => item.triggerId));
-        const triggerWrites = new Map(params.input.triggers.map(item => [item.triggerId, item]));
+        const removedTriggerIds = new Set<string>(params.input.removedTriggers.map(item => item.triggerId));
+        const triggerWrites = new Map<string, typeof params.input.triggers[number]>(params.input.triggers.map(item => [item.triggerId, item]));
         const withdrawnScheduleIds = retainedKept || requestedGrant?.issuerMode === 'kept_start' ? existing.triggers.flatMap(trigger => {
             if (!trigger.enabled || trigger.kind !== 'schedule' || trigger.deletedAt !== null) return [];
             const patch = triggerWrites.get(trigger.id);
