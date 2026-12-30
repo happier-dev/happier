@@ -92,22 +92,23 @@ type UnknownRecord = Record<string, unknown>;
 
 /**
  * The variables an Environment saved before this link go to the platform by the same bindings Save as the editor's, with
- * nothing changed: that Save sends every applicable one. False: some are left, and Variables is where they are settled.
+ * nothing changed: that Save sends every applicable one. Its new revisions feed any Deploy from this same press.
  */
 export async function sendSavedPlatformVariables(
   setBindings: ReturnType<typeof createDeploymentActions>['setBindings'],
   linked: Readonly<{ environmentId: string; revision: number }>,
   onApproval: (artifactId: string) => void,
-): Promise<boolean> {
+): Promise<Readonly<{ allSent: boolean; revision?: number; targetLinkRevision?: number }>> {
   try {
     const result = await setBindings({ environmentId: linked.environmentId, expectedRevision: linked.revision, set: [], remove: [] },
       { confirmed: true });
-    return result.ok && !result.providerVariables?.failures.length;
+    return result.ok ? { allSent: !result.providerVariables?.failures.length, revision: result.revision,
+      targetLinkRevision: result.targetLinkRevision } : { allSent: false };
   } catch (error) {
     const outcome = readDeploymentActionError(error);
-    if (outcome.kind !== 'approval') return false;
+    if (outcome.kind !== 'approval') return { allSent: false };
     onApproval(outcome.artifactId);
-    return true;
+    return { allSent: true };
   }
 }
 const record = (value: unknown): value is UnknownRecord =>

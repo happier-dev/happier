@@ -1,3 +1,4 @@
+import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { expect, it } from 'vitest';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
@@ -92,4 +93,54 @@ it('uses the captured Git Workers Preview and follows its returned Build without
     ['GET', '/client/v4/accounts/account/builds/builds/preview-build'],
   ]);
   expect(JSON.parse(new TextDecoder().decode(requests[0]?.body))).toEqual({ commit_hash: sourceIntent.sha, branch: 'review' });
+});
+
+it.each([
+  { platform: 'Pages', run: runCloudflarePagesHostedDeployment, method: 'PATCH',
+    path: '/pages/projects/example-pages', environment: 'production',
+    selection: { kind: 'production' } },
+  { platform: 'Workers', run: runCloudflareWorkersHostedDeployment, method: 'PUT',
+    path: '/workers/scripts/example-pages/secrets', environment: 'script:example-pages',
+    selection: { kind: 'script', scriptName: 'example-pages' } },
+])('writes an admitted Saved Secret through the hosted $platform variables role', async variant => {
+  const name = 'API_TOKEN';
+  const ref = 'happier:shared-secret:v1:token';
+  const resourceRevision = 3;
+  const fixtureValue = 'fixture-runtime-value';
+  let wroteValue = false;
+  const http = createPluginHttpFixture({ async request(request) {
+    if (request.method === variant.method && new URL(request.url).pathname.endsWith(variant.path)) {
+      const body = JSON.parse(new TextDecoder().decode(request.body));
+      const entry = variant.platform === 'Pages'
+        ? body.deployment_configs.production.env_vars[name] : body;
+      wroteValue = entry.type === 'secret_text'
+        && (variant.platform === 'Pages' ? entry.value === fixtureValue : entry.name === name && entry.text === fixtureValue);
+    }
+    const result = variant.platform === 'Pages' ? {
+      id: 'project', name: 'example-pages', deployment_configs: { production: {
+        env_vars: wroteValue ? { [name]: { type: 'secret_text', value: fixtureValue } } : {},
+      } },
+    } : { bindings: wroteValue ? [{ name, type: 'secret_text' }] : [] };
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
+  } });
+  const result = await variant.run('variables.sync', {
+    v: input.v, serverId: input.serverId, environmentId: input.environmentId, expectedRevision: input.expectedRevision,
+    targetLinkId: input.targetLinkId, expectedTargetLinkRevision: input.expectedTargetLinkRevision,
+    credentialPrincipal: { ...input.credentialPrincipal,
+      target: { kind: 'hosted', hostedCredential: { resourceId: 'cloudflare-credential', resourceRevision: 1 } } },
+    providerIdentity: { ...input.providerIdentity, providerAccountId: 'a'.repeat(32), providerEnvironment: variant.environment },
+    providerEnvironment: { kind: 'native', selection: variant.selection },
+    preparedNative: { projectName: 'example-pages' },
+    desiredRevision: 2, owned: [], remove: [], useOurs: [], keepTheirs: [],
+    set: [createDeploymentVariableBindingV1({ phase: 'runtime', name, source: { kind: 'secret', ref, resourceRevision } })],
+  }, { http, signal: new AbortController().signal, now: () => 42,
+    secrets: { async readSavedSecret(requestedRef: string, options?: { resourceRevision?: number }) {
+      expect(requestedRef).toBe(ref);
+      expect(options?.resourceRevision).toBe(resourceRevision);
+      return fixtureValue;
+    } },
+  });
+  expect(result).toMatchObject({ failures: [], owned: [{ key: name, providerId: name }] });
+  expect(wroteValue).toBe(true);
+  expect(JSON.stringify(result).includes(fixtureValue)).toBe(false);
 });

@@ -1,7 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { DeploymentTargetRoleInputSchemasV1, DeploymentTargetVariablesReadResultV1Schema,
-    DeploymentTargetVariablesSyncResultV1Schema, type DeploymentTargetVariablesSyncInputV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+    DeploymentTargetVariablesSyncResultV1Schema, projectDeploymentTargetVariableChangesV1, projectDeploymentTargetVariableSettlementV1, type DeploymentTargetVariablesSyncInputV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { DeploymentObservationGetResultV1Schema, DeploymentObservationGetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { environmentSecretBindingIdentityV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -97,10 +97,9 @@ export function createPlatformVariablesForHost(host: Host) {
                 const input = DeploymentTargetRoleInputSchemasV1['variables.sync'].parse({ ...scope.common,
                     ...(preview ? { managedPreviewEnvironmentId: preview.environmentId,
                         managedPreviewUnchangedKeys: [...managedPreviewUnchangedKeys] } : {}),
-                    owned, desiredRevision: request.input.expectedRevision + 1, set: desired,
-                    remove: owned.filter(row => !desired.some(binding => binding.name === row.key)).map(row => row.key),
-                    useOurs: 'providerVariables' in request.input ? request.input.providerVariables?.useOurs ?? [] : [],
-                    keepTheirs: [...keepTheirs], ...(telemetryDestination ? { telemetryDestination } : {}) });
+                    ...projectDeploymentTargetVariableChangesV1({ owned, desiredRevision: request.input.expectedRevision + 1, set: desired,
+                        useOurs: 'providerVariables' in request.input ? request.input.providerVariables?.useOurs ?? [] : [],
+                        keepTheirs: [...keepTheirs] }), ...(telemetryDestination ? { telemetryDestination } : {}) });
                 await scope.admit(input, 'preparation');
                 const invoke = async (syncInput: DeploymentTargetVariablesSyncInputV1) => {
                     const invoked = await child.invoke({ action: scope.action, role: 'variables.sync',
@@ -119,8 +118,7 @@ export function createPlatformVariablesForHost(host: Host) {
                 if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal.code, error: refusal.code,
                     details: { key: refusal.key }, effectAttempted: false });
                 const destination = result.telemetryDestination;
-                const providerVariables = { v: 1 as const, variables: result.variables, failures: result.failures, persisted: false,
-                    ...(destination ? { telemetryDestination: destination } : {}) };
+                const providerVariables = projectDeploymentTargetVariableSettlementV1(result, false);
                 const vercelExporterAcknowledged = sendsVercelExporter && exporterKeys.every(key =>
                     (preview ? result.variables.some(variable => variable.key === key && variable.owned)
                         : result.owned.some(owned => owned.key === key && owned.desiredRevision === input.desiredRevision))

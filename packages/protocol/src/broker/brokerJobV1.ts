@@ -4,6 +4,7 @@ import {
 } from '../crypto/accountMlDsa65.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '../auth/accountDirectory.js';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -13,10 +14,11 @@ import { z } from '../zodRuntimePolicy.js';
 import { BrokerPermissionRefV1Schema } from './brokerPermissionReferenceV1.js';
 export { BrokerPermissionRefV1Schema, type BrokerPermissionRefV1 } from './brokerPermissionReferenceV1.js';
 import {
-    BrokerSavedSecretRefV1Schema, BrokerSealedSecretV1Schema,
+    BrokerSavedSecretRefV1Schema,
     brokerBase64UrlSchemaV1 as base64url, brokerCanonicalBytesV1 as canonicalBytes, brokerDigestSchemaV1 as digest,
     brokerIdentifierSchemaV1 as id, brokerScopeFieldsV1 as fields,
     BrokerScopedAddressV1Schema, BrokerScopedEntrySubmissionV1Schema, BrokerEntrySubmissionV1Schema,
+    BrokerSealedSecretV1Schema, computeBrokerSealedSecretDigestV1, type BrokerSealedSecretV1,
 } from './brokerEntryV1.js';
 
 export {
@@ -88,7 +90,9 @@ export const BrokerJobV1Schema = lazyZodSchema(() => z.strictObject({
     press: SignedBrokerPressV1Schema,
     input: StrictJsonValueSchema,
     rentalRouting: z.optional(BrokerRentalRoutingV1Schema),
-}));
+    sealedInput: z.optional(BrokerSealedSecretV1Schema),
+}).check(z.refine(({ press, sealedInput }) =>
+    sealedInput === undefined || press.request.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1)));
 export type BrokerJobV1 = z.output<typeof BrokerJobV1Schema>;
 export const BrokerJobSuccessV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true), result: StrictJsonValueSchema }));
 
@@ -150,8 +154,16 @@ export function createBrokerEntryPinSigningInputV1(pin: BrokerEntryKeyPinV1): Ui
     return canonicalBytes({ domain: 'happier:broker:entry-pin:v1', pin });
 }
 
-export function createBrokerPressSigningInputV1(request: BrokerPressV1): Uint8Array {
-    return canonicalBytes({ domain: 'happier:broker:press:v1', request });
+export function createBrokerPressSigningInputV1(request: BrokerPressV1, sealedInput?: BrokerSealedSecretV1): Uint8Array {
+    return canonicalBytes({
+        domain: 'happier:broker:press:v1',
+        request,
+        ...(sealedInput === undefined ? {} : { sealedInputDigest: computeBrokerSealedSecretDigestV1(sealedInput) }),
+    });
+}
+
+export function createBrokerPressSealContextV1(request: BrokerPressV1, keyId: string): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:press-operand:v1', request, keyId });
 }
 
 export function createBrokerWithdrawalSigningInputV1(request: BrokerWithdrawalV1): Uint8Array {

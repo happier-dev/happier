@@ -14,7 +14,7 @@ import {
   DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_PREPARE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1,
-  DEPLOYMENT_CANCEL_ACTION_ID_V1,
+  DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1,
   DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1,
   DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_RESTART_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
   DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
@@ -29,7 +29,7 @@ import { DeploymentDomainIdInUseFailureV1Schema } from './deploymentDomainFailur
 import { DeploymentDomainTunnelDispositionV1Schema } from './deploymentDomainProviderResultV1.js';
 export * from './deploymentDomainDnsV1.js';
 export { isDeploymentDomainDnsActionIdV1, isDeploymentDomainDnsVerifyActionIdV1, DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_DNS_VERIFY_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
-import { DeploymentBindingsSetInputV1Schema } from './deploymentBindingPatchV1.js';
+import { DeploymentBindingsSetInputV1Schema, isDeploymentVariableOnlyBindingPatchV1 } from './deploymentBindingPatchV1.js';
 export { DeploymentBindingsPreparedInputV1Schema, DeploymentBindingsSetInputV1Schema, type DeploymentBindingsPreparedInputV1, type DeploymentBindingsSetInputV1 } from './deploymentBindingPatchV1.js';
 import { DeploymentDeployInputV1Schema, DeploymentDeployActionInputV1Schema, DeploymentHostedDeployIntentInputV1Schema, DeploymentHostedRollbackIntentInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentRollbackActionInputV1Schema, isPreparedHostedDeploymentActionV1 } from './deploymentDeployIntentV1.js';
 export { DeploymentHostedCredentialPinV1Schema, DeploymentDeployInputV1Schema, DeploymentDeployActionInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentRollbackIntentInputV1Schema, DeploymentRollbackActionInputV1Schema, type DeploymentDeployInputV1, type DeploymentDeployActionInputV1, type DeploymentRollbackInputV1, type DeploymentRollbackIntentInputV1, type DeploymentRollbackActionInputV1 } from './deploymentDeployIntentV1.js';
@@ -622,14 +622,14 @@ export const DeploymentEnvironmentUpdateResultV1Schema = lazyZodSchema(() => z.u
 ]));
 /** The preparing host returns its exact candidate for the Team Move sharing consumer. */
 export const DeploymentBindingsSetResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...result, preparedArtifact: z.optional(DeploymentArtifactContentReferenceV1Schema),
+  z.strictObject({ ...result, preparedArtifact: z.optional(DeploymentArtifactContentReferenceV1Schema), targetLinkRevision: z.optional(DeploymentRevisionV1Schema),
     /** The computers this save sealed values to. Absent when it sealed none, and for a Plain Account. */
     secretRecipients: z.optional(z.array(DeploymentSecretRecipientV1Schema)),
     providerVariables: z.optional(z.strictObject({ v: z.literal(1),
         variables: DeploymentTargetVariablesReadResultV1Schema.shape.variables,
         failures: DeploymentTargetVariablesSyncResultV1Schema.shape.failures,
         telemetryDestination: DeploymentTargetVariablesSyncResultV1Schema.shape.telemetryDestination, persisted: z.boolean() })) }),
-  DeploymentActionFailureV1Schema,
+  DeploymentActionFailureV1Schema, ActionExecuteFailureSchema,
 ]));
 export type DeploymentBindingsSetResultV1 = z.infer<typeof DeploymentBindingsSetResultV1Schema>;
 export const DeploymentTargetLinkAlreadyLinkedResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -914,6 +914,11 @@ export const DeploymentReceiptGetInputV1Schema = lazyZodSchema(() => z.strictObj
 export const DeploymentReceiptObserveInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...deploymentEnvironmentReadAddress, deploymentId: DeploymentIdentifierV1Schema,
 }));
+/** The hosted variables-only projection has its own HTTP route. Receipt and live reads stay with the controller. */
+export const DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1 = {
+  method: 'GET', path: '/v1/deployments/environments/:environmentId/targets/:targetLinkId/variables',
+} as const;
+
 /** Native projection of private deployment observation facts; never an Artifact reader. */
 export const DeploymentObservationGetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...deploymentEnvironmentReadAddress, targetLinkId: DeploymentIdentifierV1Schema,
@@ -926,7 +931,7 @@ export const DeploymentObservationGetResultV1Schema = lazyZodSchema(() => z.unio
     targetLink: DeploymentTargetLinkHeaderV1Schema, credentialPrincipal: DeploymentTargetCredentialPrincipalV1Schema,
     providerVariables: z.optional(DeploymentTargetVariablesReadResultV1Schema),
     receipt: z.optional(z.strictObject({ deployment: DeploymentReceiptHeaderV1Schema,
-      providerDeploymentId: DeploymentIdentifierV1Schema, liveState: z.optional(DeploymentEffectStateV1Schema) })) }), DeploymentActionFailureV1Schema,
+      providerDeploymentId: DeploymentIdentifierV1Schema, liveState: z.optional(DeploymentEffectStateV1Schema) })) }), DeploymentActionFailureV1Schema, ActionExecuteFailureSchema,
 ]));
 export const DeploymentEnvironmentGetResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), environment: DeploymentEnvironmentHeaderV1Schema,
@@ -1654,12 +1659,16 @@ export async function resolveDeploymentEnvironmentExecutionPlacementV1(
   if (!controller.ok) return { ...controller, effectAttempted: false };
   // An admitted native read addresses an installed member or its captured builder.
   if (authoredMachineId && isDeploymentNativeReadActionIdV1(actionId)) return { ok: true, machineId: authoredMachineId };
-  // Without a controller, Home settles a cancel and a saved Check runs where it was asked.
-  if (controller.machineId === null && (actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 || actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1)) {
-    return { ok: true, machineId: null, environmentId: input.environmentId };
+  if (controller.machineId === null) {
+    const observation = actionId === DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1 ? readRecord(input) : undefined;
+    if (actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 || actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1
+      || actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && isDeploymentVariableOnlyBindingPatchV1(input)
+      || observation?.variables === true && observation.deploymentId === undefined && observation.live === undefined) {
+      return { ok: true, machineId: null, environmentId: input.environmentId };
+    }
+    return actionId === DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1
+      ? deploymentControllerMissingFailureV1() : { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
   }
-  if (controller.machineId === null) return actionId === DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1
-    ? deploymentControllerMissingFailureV1() : { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
   return { ok: true, machineId: authoredMachineId ?? controller.machineId };
 }
 

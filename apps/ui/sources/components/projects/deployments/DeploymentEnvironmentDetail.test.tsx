@@ -13,7 +13,7 @@ import {
 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1, type MachineBackedDeploymentEnvironmentHeaderFixtureV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentSecretVariableBindingV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 
 function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploymentReceiptHeaderV1>[0]) {
   const header = createDeploymentReceiptHeaderV1(overrides);
@@ -23,7 +23,12 @@ import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/con
 import { act, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
 import type { DeploymentReadLogs } from './useDeploymentStepLog';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
+import { formatSavedSecretCatalogReferenceV1, SavedSecretResourceMaterialV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -5358,6 +5363,166 @@ describe('Project deployments page', () => {
       if (answer === 'refused') await vi.waitFor(() => expect(screen.findAllByType(DeployOutcomeBanner)
         .map(node => node.props.controller?.outcome)).toContainEqual(expect.objectContaining({ kind: 'refused', code: 'deployment_access_denied' })));
     } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  async function openHostedVariables(options: Readonly<{ controllerMachineId?: string; plan?: Parameters<typeof homes.answer>[2]; keyService?: true; encrypted?: true }> = {}) {
+    const { createDeploymentActions } = await import('./deploymentActions');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const resolution = await resolveServerCredentialAccountScope(scope.serverId);
+    if (resolution.kind !== 'bound') throw new Error('Expected the hosted Environment Account scope');
+    const { serverId } = resolution.scope;
+    scope.serverId = serverId;
+    const lifetime = captureServerCredentialAccountScopeLifetime(resolution);
+    const base = environmentDetailForHome();
+    const environment = { ...base.environment, id: 'hosted-variables', controllerMachineId: options.controllerMachineId ?? null,
+      runtimeTargetLinkId: 'hosted-variables-link', capabilities: { ...base.environment.capabilities, manageBindings: true, manage: true, delete: true } };
+    const contribution = { pluginId: 'happier.deploy.vercel', localId: 'project' };
+    const targetLink = createDeploymentTargetLinkHeaderV1({
+      id: environment.runtimeTargetLinkId, environmentId: environment.id, revision: 3,
+      source: { kind: 'plugin', contribution }, targetKind: 'vercel',
+      state: 'configured', activeDeploymentId: undefined, machines: [], members: [], machineId: undefined, installationId: undefined,
+    });
+    const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
+      credentialPrincipal: { kind: 'account', accountId: scope.accountId,
+        purpose: { consumer: contribution, purpose: 'deploy.manage' },
+        target: { kind: 'hosted', hostedCredential: { resourceId: 'variables-token', resourceRevision: 7 } } },
+      providerIdentity: { providerAccountId: 'vercel-account', providerResourceId: 'app', providerEnvironment: 'production' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+      sourceMethod: 'gitIntegration',
+    });
+    const runtime = createDeploymentVariableBindingV1({ name: 'LOG_LEVEL', phase: 'runtime', source: { kind: 'value', value: 'info' } });
+    const detail = environmentDetailForHome({ environment, content: { ...base.content,
+      definition: { kind: 'repository', ref: 'main' }, bindings: [runtime],
+    }, targetLinks: [{ targetLink, content: provider }] });
+    if (options.keyService) Object.assign(detail, { hostedBrokerEntry: {
+      accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
+      entryMaterial: SavedSecretResourceMaterialV1Schema.parse({ resourceId: 'variables-token', encryptionMode: 'plain',
+        storedContent: null, recipientEnvelope: null, entry: { ref: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'variables-token' }),
+          source: 'shared_resource', relationship: 'owner', name: 'Vercel', kind: 'token', revision: 7, materialStatus: 'preparing_encrypted_access',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }),
+    } });
+    // The page already holds the opened content; only a Save reads these back.
+    const account = options.encrypted ? null : await captureLazyActionAccountContext(serverId);
+    if (account) try {
+      await account.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
+        header: { kind: 'deployment-environment.v1', title: detail.content.name }, body: JSON.stringify(detail.content) });
+      await account.createArtifactDocument({ artifactId: targetLink.contentArtifactId,
+        header: { kind: 'deployment-target-link.v1', title: 'Vercel App' }, body: JSON.stringify(provider) });
+    } finally { account.dispose(); }
+    const path = `/v1/deployments/environments/${environment.id}`;
+    const bindingsPath = `${path}/bindings`;
+    homes.answer(serverId, 'GET /v1/account/plan', options.plan ?? { status: 404,
+      body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home' } } });
+    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [] } });
+    homes.answer(serverId, `GET ${path}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
+    homes.answer(serverId, `POST ${bindingsPath}`, { body: { ok: true, environmentId: environment.id,
+      revision: environment.revision + 1, providerVariables: { v: 1, variables: [], failures: [], persisted: true } } });
+
+    const { controller } = controllerFor({ detail, history: [] });
+    const actions = createDeploymentActions(lifetime, environment.projectSourceId);
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={environment.id} demand={shown}
+      accountId={scope.accountId} serverId={serverId} phone={false} deploy={null} review={noReview}
+      setBindings={actions.setBindings} environmentActions={actions} onOpenReceipt={() => {}} lifetime={lifetime}
+      disposition={actions} /></ModalProvider>);
+    await waitForContent(screen, 'project-deployments.environment.tab:variables');
+    await selectEnvironmentTab(screen, 'variables');
+    const readRow = () => screen.findAll(node => node.props.testID === 'project-deployments.environment.variable.LOG_LEVEL')[0];
+    await vi.waitFor(() => expect(readRow()).toBeDefined());
+    return { screen, controller, environment, targetLink, runtime, bindingsPath, detail };
+  }
+  async function pressVariablesNotice(screen: Awaited<ReturnType<typeof renderScreen>>, need: 'machine' | 'relink') {
+    const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+    await waitForContent(screen, variablesNotice(need));
+    await act(async () => screen.findAllByType(AttentionBanner).find(node => node.props.testID === variablesNotice(need))!.props.action.onPress());
+  }
+  const variablesNotice = (need: 'machine' | 'phoneOrMachine' | 'relink') => `project-deployments.environment.variables.needs.${need}`;
+  /** The saved row stays, and nothing on the page can start a change this Environment could not save. */
+  function expectVariablesReadOnly(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    expect(screen.findAll(node => node.props.testID === 'project-deployments.environment.variable.LOG_LEVEL')[0]).toBeDefined();
+    expect(screen.findAll(node => node.props.testID === 'project-deployments.environment.variable.LOG_LEVEL'
+      && Array.isArray(node.props.secondaryActions) && node.props.secondaryActions.some((action: { id: string }) => action.id === 'both'))).toEqual([]);
+    expect(screen.findByTestId('project-deployments.environment.variables.save')).toBeNull();
+  }
+
+  it('handles Variables Save on a hosted Environment with home custody and a plain Account', async () => {
+    const { screen, controller, environment, targetLink, runtime, bindingsPath } = await openHostedVariables();
+    try {
+      for (const need of ['machine', 'phoneOrMachine', 'relink'] as const) expect(screen.findByTestId(variablesNotice(need))).toBeNull();
+      const readRow = () => screen.findAll(node => node.props.testID === 'project-deployments.environment.variable.LOG_LEVEL'
+        && Array.isArray(node.props.secondaryActions))[0];
+      await vi.waitFor(() => expect(readRow()).toBeDefined());
+      await act(async () => readRow()!.props.onSecondaryAction('both'));
+      const save = 'project-deployments.environment.variables.save';
+      await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(screen.findHostByTestId(save)?.props.accessibilityState?.disabled).toBe(false);
+      });
+      await screen.pressByTestIdAsync(save);
+      const writes = () => homes.requestsFor(bindingsPath);
+      await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
+      expect(writes()[0]?.input).toMatchObject({
+        expectedRevision: environment.revision, targetLinkId: targetLink.id, expectedTargetLinkRevision: targetLink.revision,
+        variables: expect.arrayContaining([runtime, expect.objectContaining({ name: runtime.name, phase: 'build', source: runtime.source })]),
+      });
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it.each(['encrypted Account', 'Home without a key place'] as const)('says variables need a Machine and opens that choice (%s)', async reason => {
+    if (reason === 'encrypted Account') {
+      const credentials = { token: createAccountTokenForTests(scope.accountId, { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+      scope.serverId = await homes.addHome({ name: 'Encrypted Home', serverUrl: 'https://encrypted-variables.test',
+        accountId: scope.accountId, serverIdentityId: 'srv_encrypted_variables', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+      homes.answer(scope.serverId, 'GET /v1/account/encryption/currentness', {
+        body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    }
+    const { screen, controller } = await openHostedVariables(reason === 'encrypted Account' ? { encrypted: true }
+      : { plan: { status: 404, body: { error: 'not_found' } } });
+    try {
+      await waitForContent(screen, variablesNotice('machine'));
+      expectVariablesReadOnly(screen);
+      if (reason === 'Home without a key place') expect(homes.requestsFor('/v1/deployments/environments/hosted-variables/targets/hosted-variables-link/variables')).toEqual([]);
+      await pressVariablesNotice(screen, 'machine');
+      await waitForContent(screen, 'project-deployments.environment.settings.controller');
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('says the phone app or a Machine helps where a browser cannot use the key service', async () => {
+    scope.serverId = await homes.addHome({ name: 'Happier Cloud', serverUrl: HAPPIER_CLOUD_ORIGIN,
+      accountId: scope.accountId, serverIdentityId: `srv_${'a'.repeat(32)}`, currentAccount: true });
+    const { screen, controller } = await openHostedVariables({ keyService: true });
+    try {
+      await waitForContent(screen, variablesNotice('phoneOrMachine'));
+      expect(screen.findByTestId(variablesNotice('machine'))).toBeNull();
+      expect(screen.findByTestId('project-deployments.environment.variables.provider.unavailable')).toBeNull();
+      expectVariablesReadOnly(screen);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('claims nothing about variables before the Home has answered', async () => {
+    const pending = createDeferred<void>();
+    const { screen, controller } = await openHostedVariables({ plan: { status: 404, body: { error: 'not_found' }, respondAfter: pending.promise } });
+    try {
+      await act(async () => {});
+      for (const need of ['machine', 'phoneOrMachine', 'relink'] as const) expect(screen.findByTestId(variablesNotice(need))).toBeNull();
+      expectVariablesReadOnly(screen);
+    } finally {
+      pending.resolve();
+      await screen.unmount(); controller.retire();
+    }
+  });
+
+  it('asks to link the platform again once a Machine was chosen after it was linked without one', async () => {
+    const { screen, controller } = await openHostedVariables({ controllerMachineId: 'machine-a' });
+    try {
+      await waitForContent(screen, variablesNotice('relink'));
+      expectVariablesReadOnly(screen);
+      await pressVariablesNotice(screen, 'relink');
+      await waitForContent(screen, 'project-deployments.disposition.confirm');
+    } finally { await screen.unmount(); controller.retire(); }
   });
 
   // The editor's own test covers the Both pair; this proves the page's one write.

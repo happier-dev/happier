@@ -6,7 +6,7 @@ import axios from '@/api/client/credentialAxios';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { DeploymentBindingsSetInputV1Schema, DeploymentBindingsPreparedInputV1Schema, captureDeploymentBindingSavedSecretRevisionsV1, matchesDeploymentBindingSavedSecretCapturesV1, applyEnvironmentSecretBindingsPatchV1,
+import { DeploymentBindingsSetInputV1Schema, DeploymentBindingsPreparedInputV1Schema, captureDeploymentBindingSavedSecretRevisionsV1, matchesDeploymentBindingSavedSecretCapturesV1, applyEnvironmentSecretBindingsPatchV1, keepsAuthoredDeploymentVariableBindingV1, readConflictedDeploymentVariableRemovalNamesV1,
     isManagedDeploymentDataRoleBindingPatchV1, isManagedDeploymentDataRoleBindingV1,
     isOwnServerDataRoleBindingRemovalV1, readRemovedDataRoleSecretResourcesV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentGetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -298,7 +298,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 : !isDeploymentEnvironmentBindingsOnlyUpdateV1(current.content, candidate.content, telemetryChild ? 'telemetry' : 'bindings')) return refuse('deployment_invalid');
             if ('providerVariables' in input && input.providerVariables) {
                 const keep = new Set(input.providerVariables.keepTheirs);
-                candidate.content.bindings = candidate.content.bindings.filter(binding => binding.purpose !== 'variable' || !keep.has(binding.name));
+                candidate.content.bindings = candidate.content.bindings.filter(binding => keepsAuthoredDeploymentVariableBindingV1(binding, keep));
             }
             if ('set' in input && currentDocument?.encryptionMode === 'e2ee') {
                 // The first save of an encrypted Environment's variables starts the value its secrets are saved for.
@@ -398,17 +398,12 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 providerVariables = synchronized.providerVariables;
                 if ('set' in input && providerVariables.failures.length) {
                     const managedPreview = readDeploymentManagedHostedPreviewCleanupV1(loaded.environment, platformLink, opened.content);
-                    let retainPrevious: Set<string>;
-                    if (managedPreview) {
-                        // Keep the previous value for failed writes so the next preview push retries them.
-                        retainPrevious = new Set(providerVariables.failures.map(failure => failure.key));
-                    } else {
-                        // A conflicted removal needs its authored value so the next edit can resolve it.
-                        const removed = new Set(input.remove.filter(binding => binding.purpose === 'variable').map(binding => binding.name));
-                        const remaining = new Set(candidate.content.bindings.filter(binding => binding.purpose === 'variable').map(binding => binding.name));
-                        retainPrevious = new Set(providerVariables.failures.filter(failure => failure.code === 'deployment_conflict'
-                            && removed.has(failure.key) && !remaining.has(failure.key)).map(failure => failure.key));
-                    }
+                    const retainPrevious = managedPreview
+                        // A preview push retries failed writes with the previous authored state.
+                        ? new Set(providerVariables.failures.map(failure => failure.key))
+                        : readConflictedDeploymentVariableRemovalNamesV1(providerVariables.failures,
+                            input.remove.filter(binding => binding.purpose === 'variable').map(binding => binding.name),
+                            candidate.content.bindings);
                     if (retainPrevious.size > 0) {
                         candidate.content.bindings = [
                             ...candidate.content.bindings.filter(binding => binding.purpose !== 'variable' || !retainPrevious.has(binding.name)),

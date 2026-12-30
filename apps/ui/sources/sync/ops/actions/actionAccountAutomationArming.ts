@@ -14,7 +14,8 @@ import type { BrokerConnectedAccountCredentialV1, BrokerEntryHeaderV1, BrokerEnt
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signInitialAccountMlDsa65Proof,
     signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { sealPrivateBrokerCredentialV1, sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { sealBrokerOperandV1 } from '@happier-dev/protocol/broker/brokerOperandV1';
 import { createBrokerOperationSigningInputV1, DeploymentBrokerEnrollmentPackageV1Schema, PrivateBrokerOperationRequestV1Schema,
     type PrivateBrokerTargetPinV1, type SignedPrivateBrokerOperationV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createBrokerEffectSigningInputV1, PrivateBrokerEffectRequestV1Schema, type PrivateBrokerDeploymentEffectIntentV1,
@@ -234,20 +235,9 @@ export async function prepareInstalledScopedBrokerEntry(authority: InstalledBrok
     });
 }
 
-export async function sealInstalledBrokerOperand(wrappingKey: InstalledBrokerEntryInput['wrappingKey'], context: Uint8Array,
-    secret: JsonValue): Promise<BrokerSealedSecretV1 | null> {
-    const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
-    if (!recipientPublicKey) return null;
-    const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
-    const kem = await loadXWingDraft11();
-    const plaintext = new TextEncoder().encode(createCanonicalJsonSigningInput(secret));
-    try {
-        return { keyId: wrappingKey.keyId, ciphertext: encodeBase64(sealXWingBoxV1({
-            plaintext, recipientPublicKey, purpose: 'private-deployment-broker', context, kem, randomBytes: getRandomBytes,
-        }), 'base64url') };
-    } finally {
-        plaintext.fill(0);
-    }
+export function sealInstalledBrokerOperand(wrappingKey: InstalledBrokerEntryInput['wrappingKey'], context: Uint8Array,
+    value: JsonValue): Promise<BrokerSealedSecretV1 | null> {
+    return sealBrokerOperandV1({ wrappingKey, context: () => context, value, randomBytes: getRandomBytes });
 }
 
 type InstalledBrokerEntryFor<T> = T extends BrokerScopedEntryHeaderV1 ? BrokerScopedEntryV1 : BrokerEntryV1;
@@ -417,6 +407,11 @@ export async function verifySelectedBrokerEntry(selected: SelectedBrokerEntry,
     return { entry, entryDigest };
 }
 
+type InstalledBrokerPressOperand = Readonly<{
+    wrappingKey: InstalledBrokerEntryInput['wrappingKey'];
+    value: JsonValue;
+}>;
+
 type InstalledBrokerPressInput = Readonly<{
     brokerId: string;
     entries: readonly SelectedBrokerEntry[];
@@ -425,6 +420,7 @@ type InstalledBrokerPressInput = Readonly<{
     operationId?: string;
     schedulePermission?: BrokerPressV1['schedulePermission'];
     sessionId?: BrokerPressV1['requester']['sessionId'];
+    seal?: InstalledBrokerPressOperand;
 }>;
 
 export async function prepareInstalledBrokerPress(authority: InstalledBrokerJobAuthority,
@@ -450,7 +446,7 @@ export async function prepareInstalledBrokerPressForVerifiedEntries(authority: I
         }
         const body = projectInput(verified);
         if (body === undefined) return null;
-        return signInstalledBrokerPress(seed, installedBrokerPressFields(authority, homeId, input), body, Array.from(verified, entry => entry.entryDigest));
+        return signInstalledBrokerPress(seed, installedBrokerPressFields(authority, homeId, input), body, Array.from(verified, entry => entry.entryDigest), input.seal);
     });
 }
 
@@ -459,7 +455,7 @@ export function prepareInstalledScopedBrokerPress(authority: InstalledBrokerJobA
     input: Omit<InstalledBrokerPressInput, 'entries'> & Readonly<{ entryDigest: string; input: JsonValue }>,
 ) {
     return withInstalledBrokerJobSigningSeed(authority, false, (homeId, seed) =>
-        signInstalledBrokerPress(seed, installedBrokerPressFields(authority, homeId, input), input.input, [input.entryDigest]));
+        signInstalledBrokerPress(seed, installedBrokerPressFields(authority, homeId, input), input.input, [input.entryDigest], input.seal));
 }
 
 function installedBrokerPressFields(authority: InstalledBrokerJobAuthority, homeId: string,
@@ -487,16 +483,20 @@ export async function prepareInstalledBrokerRentalClosePress(authority: Installe
 }
 
 export async function signInstalledBrokerPress(seed: Uint8Array, fields: Omit<BrokerPressV1, 'entries' | 'inputDigest'>,
-    input: JsonValue, digests: readonly string[]): Promise<BrokerJobV1 | null> {
-    const { BrokerPressV1Schema, createBrokerPressSigningInputV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+    input: JsonValue, digests: readonly string[], seal?: InstalledBrokerPressOperand): Promise<BrokerJobV1 | null> {
+    const { BrokerPressV1Schema, createBrokerPressSealContextV1, createBrokerPressSigningInputV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
     const parsed = BrokerPressV1Schema.safeParse({
         ...fields, entries: [...new Set(digests)].sort().map(entryDigest => ({ entryDigest })),
         inputDigest: computeActionInputApprovalDigestV1(fields.actionId, input),
     });
     if (!parsed.success || Date.now() >= fields.expiresAt) return null;
     const request = parsed.data;
-    const signature = encodeBase64(await signAccountMlDsa65(createBrokerPressSigningInputV1(request), seed, getRandomBytes), 'base64url');
-    return Date.now() < request.expiresAt ? { press: { request, signature }, input } : null;
+    const sealedInput = seal ? await sealBrokerOperandV1({
+        ...seal, context: keyId => createBrokerPressSealContextV1(request, keyId), randomBytes: getRandomBytes,
+    }) : undefined;
+    if (sealedInput === null) return null;
+    const signature = encodeBase64(await signAccountMlDsa65(createBrokerPressSigningInputV1(request, sealedInput), seed, getRandomBytes), 'base64url');
+    return Date.now() < request.expiresAt ? { press: { request, signature }, input, ...(sealedInput ? { sealedInput } : {}) } : null;
 }
 
 export async function prepareInstalledBrokerWithdrawal(authority: InstalledBrokerJobAuthority, input: Readonly<{

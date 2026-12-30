@@ -1,4 +1,4 @@
-import type { HttpService } from '@happier-dev/cli-common/plugins/http';
+import type { HostedDeploymentRoleIo } from '@happier-dev/plugin-sdk/deployment-targets';
 import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentTargetRoleV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
@@ -59,11 +59,7 @@ export type PlatformDeploymentTarget = Readonly<{
     publicHostSuffix?: string;
 }>;
 
-export type PlatformTargetRoleIo = Readonly<{
-    http: Pick<HttpService, 'request'>;
-    signal: AbortSignal;
-    now(): number;
-}>;
+export type PlatformTargetRoleIo = HostedDeploymentRoleIo;
 
 export type PlatformTargetRole = DeploymentTargetRoleV1 | 'options';
 

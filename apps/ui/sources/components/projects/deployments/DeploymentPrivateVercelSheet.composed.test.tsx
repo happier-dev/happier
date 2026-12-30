@@ -29,6 +29,9 @@ import { SERVER_MONITOR_ADD_ON_PACK_SIZE, type AccountPlanResponseV1 } from '@ha
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { captureActiveServerRuntimeTarget, getActiveServerSnapshot, publishActiveServerRuntimeOrigin,
+    releaseActiveServerRuntimeOrigin } from '@/sync/domains/server/serverProfiles';
+import { bindUiBrokerAccount, inspectUiDeploymentBrokerProfileCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { t } from '@/text';
@@ -194,6 +197,44 @@ async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 
     await screen.pressByTestIdAsync(submit);
     return { serverId, screen, account, enrollment, installed, frame, wrappingKey };
 }
+
+it('agrees with the Action Broker binding when the active Home uses a different runtime origin', async () => {
+    const homeId = `srv_${'b'.repeat(32)}`;
+    const homeOrigin = 'https://broker-variables.test';
+    const runtimeOrigin = 'http://127.0.0.1:4123';
+    await homes.addHome({ name: 'Broker Variables', serverUrl: homeOrigin, serverIdentityId: homeId,
+        accountId: 'owner', currentAccount: true, accountEncryptionMode: 'plain' });
+    const wrappingKey = await createXWingDraft11Recipient(randomBytes(32));
+    native.manifest = { extra: { app: { happierCloudBrokerPin: {
+        v: 1, homeOrigin, homeId, brokerId: 'broker', proofLifetimeMs: 60_000,
+        wrappingKey: { keyId: 'broker-wrap', publicKey: encodeBase64(wrappingKey.publicKey, 'base64url') },
+        callbackUrl: 'https://broker.test/v1/broker/oauth/callback',
+        appCallbackUrl: `${homeOrigin}/oauth/connected-account/callback`,
+    } } } };
+    setRuntimeFetch((input, init) => {
+        const url = new URL(String(input));
+        return homes.request(url.origin === runtimeOrigin ? new URL(url.pathname + url.search, homeOrigin) : input, init);
+    });
+    const target = captureActiveServerRuntimeTarget();
+    const leaseId = 'broker-runtime';
+    try {
+        expect(publishActiveServerRuntimeOrigin({ target, leaseId, runtimeOrigin, carrier: 'iroh' })).toBe(true);
+        expect(getActiveServerSnapshot()).toMatchObject({ serverId: homeId, serverUrl: homeOrigin, runtimeOrigin });
+        const serverId = target.serverId;
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            expect(account.endpointUrl).toBe(homeOrigin);
+            const binding = bindUiBrokerAccount(account);
+            if (binding.kind !== 'bound') throw new Error(`Action custody is ${binding.kind}`);
+            expect(inspectUiDeploymentBrokerProfileCustody(serverId)).toEqual({
+                kind: 'bound', cloud: binding.cloud, pin: binding.broker.pin,
+            });
+        } finally { account.dispose(); }
+    } finally {
+        releaseActiveServerRuntimeOrigin({ target, leaseId });
+        setRuntimeFetch((input, init) => homes.request(input, init));
+    }
+});
 
 it.each(['refused Check', 'closed while saving'] as const)('uses the ordinary Broker Saved Secret after %s', async scenario => {
     const { serverId, screen, account, enrollment, installed, wrappingKey } = await openSheet('signed-check', 1, 'signed');

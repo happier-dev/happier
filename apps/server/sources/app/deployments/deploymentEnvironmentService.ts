@@ -1076,7 +1076,7 @@ export async function setDeploymentEnvironmentBindingsInTx(tx: Tx, actorAccountI
     return setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx, actorAccountId, input, loaded, authentication, undefined, executionBinding);
 }
 
-function deploymentContentSavedBy(accountId: string, authentication: DeploymentAuthentication) {
+export function deploymentContentSavedBy(accountId: string, authentication: DeploymentAuthentication) {
     const authority = authentication.authenticationAuthority;
     return authority === undefined ? undefined : artifactSavedByFromActionContextV1({
         authority, surface: 'ui', runtimeAccountId: accountId,
@@ -1156,7 +1156,7 @@ async function setDeploymentEnvironmentCopyRestoreSealInTx(tx: Tx, actorAccountI
 }
 
 /** Combined definition/binding edits continue the same locked Environment admission. */
-async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx, actorAccountId: string,
+export async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx, actorAccountId: string,
     input: DeploymentBindingsSetStorageInputV1, loaded: AdmittedDeploymentEnvironment, authentication: DeploymentAuthentication,
     placement?: Readonly<{ buildMachineId: string | null; protection?: DeploymentEnvironmentCreateStorageInputV1['protection'];
         edgeMachineId?: string | null;
@@ -1167,6 +1167,10 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     preloaded?: Readonly<{
         candidateContent?: Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>>;
         previousContent?: Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>>;
+        hostedTargetContent?: Readonly<{
+            previous: NonNullable<Extract<Awaited<ReturnType<typeof readPlainDeploymentTargetLinkContentInTx>>, { ok: true }>['content']>;
+            candidate: NonNullable<Extract<Awaited<ReturnType<typeof readPlainDeploymentTargetLinkContentInTx>>, { ok: true }>['content']>;
+        }>;
         runtimeLink?: (NonNullable<Awaited<ReturnType<Tx['deploymentTargetLink']['findFirst']>>> & {
             machines: Awaited<ReturnType<Tx['deploymentTargetLinkMachine']['findMany']>>;
         }) | null;
@@ -1275,7 +1279,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     if (managedPlatformBindings && (telemetryChanged || telemetryCapabilitiesChanged || link.detachedAt !== null))
         return deploymentFailure('deployment_conflict');
     const sameEnvRef = isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input));
-    const readLinkPair = Boolean(linkCandidate && link);
+    const readLinkPair = Boolean(linkCandidate && link && !preloaded?.hostedTargetContent);
     const readEnvCandidate = !preloaded?.candidateContent;
     const readEnvPrevious = !sameEnvRef && !preloaded?.previousContent;
     const batchReads: PlainDeploymentContentReadInput<unknown>[] = [];
@@ -1293,9 +1297,13 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     }) - 1 : -1;
     const batchResults = batchReads.length > 0 ? await readPlainDeploymentContentsInTx(tx, actorAccountId, batchReads) : [];
     if (linkCandidate && link) {
-        const candidate = batchResults[linkCandidateIndex] as Awaited<ReturnType<typeof readPlainDeploymentTargetLinkContentInTx>>;
+        // The Home created the target artifact in this transaction. Use its already validated content.
+        const hosted = preloaded?.hostedTargetContent;
+        const candidate = hosted ? { ok: true as const, content: hosted.candidate }
+            : batchResults[linkCandidateIndex] as Awaited<ReturnType<typeof readPlainDeploymentTargetLinkContentInTx>>;
         if (!candidate.ok) return candidate;
-        const previous = batchResults[linkPreviousIndex] as Awaited<ReturnType<typeof readPlainDeploymentTargetLinkContentInTx>>;
+        const previous = hosted ? { ok: true as const, content: hosted.previous }
+            : batchResults[linkPreviousIndex] as Awaited<ReturnType<typeof readPlainDeploymentTargetLinkContentInTx>>;
         if (!previous.ok) return previous;
         if (candidate.content) {
             if (!previous.content) return deploymentFailure('deployment_content_unavailable');

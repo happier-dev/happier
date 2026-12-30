@@ -33,7 +33,7 @@ import {
     BrokerPermissionWithdrawalReceiptV1Schema, SignedBrokerPermissionWithdrawalV1Schema,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerOAuthPendingAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
-import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { z } from 'zod/mini';
@@ -226,12 +226,13 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         accountId: body => 'press' in body ? body.press.request.requester.accountId : body.occurrence.ownerAccountId,
         admit: async (body, request) => {
             const refused = { status: 403 as const, body: brokerUnavailable() };
+            const { actionId } = 'press' in body ? body.press.request : body.occurrence;
+            if (actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || actionId === DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1) return refused;
             if (!('press' in body)) {
                 // These occurrences use the Home worker's admitted trigger revision or funding hold.
-                const { actionId } = body.occurrence;
                 return actionId === publishActionId || actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? refused : undefined;
             }
-            const { actionId, schedulePermission, homeId } = body.press.request;
+            const { schedulePermission, homeId } = body.press.request;
             if (schedulePermission) return refused;
             if (isWorkosBrokerAdministrationAction(actionId)) {
                 if ('sealedInput' in body) return { status: 403, body: brokerUnavailable() };
@@ -246,7 +247,7 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
                 || actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
                 || actionId === HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1
                 || actionId === HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1) return refused;
-            if ('sealedInput' in body) {
+            if ('permission' in body) {
                 if (actionId === DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1) return refused;
                 return admitTeamCredentialPrivateBrokerPress(body, readSessionAccessAuthenticationFromRequest(request));
             }
@@ -262,7 +263,7 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
             return refusal ? { status: 403, body: refusal } : undefined;
         },
         project: async (body, response) => {
-            if (!('press' in body) || 'sealedInput' in body) return response;
+            if (!('press' in body) || 'permission' in body) return response;
             if (body.press.request.actionId !== WORKOS_BROKER_ACTIONS.connectPlatform) return projectHomeBrokerRentalControl(body, response);
             if (response.status !== 200) return response;
             const envelope = BrokerJobSuccessV1Schema.safeParse(response.body);

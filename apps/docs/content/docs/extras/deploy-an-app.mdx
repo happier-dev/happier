@@ -529,6 +529,21 @@ platform in the same step. If some are left, for example because the platform
 already has its own value, **Variables** opens. It names the variables that
 aren't on the platform yet and offers **Send variables**. Where both sides have a
 value, choose **Use ours** or **Keep theirs** and save.
+
+In 0.3 development, an Environment on Vercel, Railway or Cloudflare can send its
+variables without a Machine. Which way it uses depends on your Account and Home:
+
+- On an Account without end-to-end encryption, a Home that keeps the platform key
+  sends them itself.
+- On Happier Cloud, the Happier app on your phone or tablet encrypts them for
+  Happier's key service, which sends them to Vercel. A browser or the desktop app
+  can't do this.
+
+Otherwise **Variables** stays readable and offers **Choose a machine**. After you
+choose one, **Variables** offers **Unlink…**. Unlink the platform and link it
+again, so the Machine can use the platform key. Until then Happier can't deploy
+the Environment. The app keeps running on the platform.
+
 Cloudflare Workers doesn't accept build variables from Happier. Set those in the
 Worker's Builds settings in Cloudflare.
 

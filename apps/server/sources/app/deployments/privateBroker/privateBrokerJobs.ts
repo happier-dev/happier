@@ -164,7 +164,7 @@ export function readBrokerSignedPressDigest(job: BrokerJobV1, signedInput?: Uint
     const { request, signature } = job.press;
     if (computeActionInputApprovalDigestV1(request.actionId, job.input) !== request.inputDigest) return undefined;
     return computeCanonicalDomainSeparatedDigest('happier:broker:signed-press:v1', [
-        signedInput ?? createBrokerPressSigningInputV1(request), signature,
+        signedInput ?? createBrokerPressSigningInputV1(request, job.sealedInput), signature,
     ]);
 }
 
@@ -207,7 +207,7 @@ export async function admitBrokerPress(input: Readonly<{
     }
     let signingPublicKey: string | undefined;
     if (!person) {
-        const signed = createBrokerPressSigningInputV1(request);
+        const signed = createBrokerPressSigningInputV1(request, job.sealedInput);
         for (const key of resolvedKey ? [resolvedKey] : readEntrySigningKeys(first)) {
             if ((resolvedKey || entries.every(entry => readEntrySigningKeys(entry).includes(key)))
                 && await verifyBrokerOwnerSignatureV1(key, signature, signed)) {
@@ -592,9 +592,10 @@ export function registerPrivateBrokerJobRoutes(
         if (!parsed.success) return reply.code(403).send(brokerUnavailable());
         const payload = parsed.data;
         const scheduled = 'occurrence' in payload;
-        const delegated = 'sealedInput' in payload;
+        const delegated = 'permission' in payload;
+        const ownerSealed = !scheduled && !delegated && payload.sealedInput !== undefined;
         const scope = scheduled ? payload.occurrence : payload.press.request;
-        if (!matchesHome(scope, request) || (delegated && loadMedia)) return reply.code(403).send(brokerUnavailable());
+        if (!matchesHome(scope, request) || ((delegated || ownerSealed) && loadMedia)) return reply.code(403).send(brokerUnavailable());
         if (scheduled && scope.actionId === HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1) {
             return loadMedia ? reply.code(403).send(brokerUnavailable()) : executeDataViewDelivery(payload, reply);
         }
@@ -603,6 +604,7 @@ export function registerPrivateBrokerJobRoutes(
                 : settings.runBuiltInPress?.(payload, request, reply, outbound.fetch);
             if (builtIn) return await builtIn;
         }
+        if (ownerSealed) return reply.code(403).send(brokerUnavailable());
         const selection = await readAction(scope.actionId);
         if (!selection) return reply.code(403).send(brokerUnavailable());
         const { operation, plugin } = selection;

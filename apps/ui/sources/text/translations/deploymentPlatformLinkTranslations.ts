@@ -156,6 +156,14 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   onPlatformBodyHome: string;
   /** An Environment without a Machine on a Home whose Broker doesn't take this platform. */
   needsMachine: (params: { platform: string }) => string;
+  /** Variables of an Environment without a Machine that this device, Account or Home can't send. */
+  variablesNeedMachine: string;
+  variablesNeedMachineBody: (params: { platform: string }) => string;
+  variablesNeedPhoneOrMachine: string;
+  variablesNeedPhoneOrMachineBody: (params: { platform: string }) => string;
+  /** The Environment got a Machine after the platform was linked with a key the Home or its key service keeps. */
+  variablesNeedRelink: (params: { platform: string }) => string;
+  variablesNeedRelinkBody: (params: { platform: string }) => string;
   /** A hosted grant Link's withdrawal from any signed-in device (Permissions → Platform access). */
   grantWithdraw: string;
   grantWithdrawBody: (params: { platform: string }) => string;
@@ -320,6 +328,12 @@ export const deploymentPlatformLinkTranslations = {
     homeTokensFailed: 'Couldn’t read your saved tokens',
     onPlatformBodyHome: 'Pick the token, then a project that already exists.',
     needsMachine: ({ platform }) => `On this Home, ${platform} deploys from one of your Machines. Choose the Machine in this environment’s settings.`,
+    variablesNeedMachine: 'Changing these variables needs a machine',
+    variablesNeedMachineBody: ({ platform }) => `Without one, Happier can’t send them to ${platform} from here. After you choose a machine, link ${platform} again; Happier can’t deploy until you do.`,
+    variablesNeedPhoneOrMachine: 'Change these variables on your phone, or choose a machine',
+    variablesNeedPhoneOrMachineBody: ({ platform }) => `This app can’t send them to ${platform}, but the Happier app on your phone or tablet can. If you choose a machine instead, link ${platform} again afterwards; Happier can’t deploy until you do.`,
+    variablesNeedRelink: ({ platform }) => `Link ${platform} again to change these variables`,
+    variablesNeedRelinkBody: ({ platform }) => `This environment has a machine now, but ${platform} was linked without one. Unlink it, then link it again. Your app keeps running on ${platform}, and linking sends your saved variables.`,
     grantWithdraw: 'Withdraw access',
     grantWithdrawBody: ({ platform }) => `Turns off this ${platform} access on every device, including one you lost. Deploys stop until you connect ${platform} again.`,
     grantWithdrawFailed: 'Couldn’t withdraw access',

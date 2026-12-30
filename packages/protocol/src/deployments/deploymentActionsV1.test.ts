@@ -12,7 +12,8 @@ import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResult
   DeploymentAccountChangeHintV1Schema, buildDeploymentAccountChangeV1, readDeploymentAccountChangeV1,
   isDeploymentPreviewActionOperationBypassV1,
   readDeploymentActionOperationRequestIdV1, readDeploymentEnvironmentOperationRequestIdV1 } from './deploymentActionsV1.js';
-import { isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1 } from './deploymentActionsV1.js';
+import { isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1,
+  resolveDeploymentEnvironmentExecutionPlacementV1 } from './deploymentActionsV1.js';
 import { bindHomeDomainHttpRequestV1 } from '../actions/homeDomainHttpBinding.js';
 import { getActionSpec, listActionSpecsForSurface, resolveActionPermissionChangingV1,
   resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
@@ -27,7 +28,8 @@ import { buildDeploymentPromoteInputV1 } from './promoteInput.js';
 import { buildDeploymentPreviewEnvironmentQueryV1 } from './deploymentPreviewProvenanceV1.js';
 import { projectDeploymentPreparationAdmissionV1 } from './deploymentPreparationAdmissionV1.js';
 import { selectDeploymentReviewedChildPlanV1 } from '../actions/specs/deploymentPreparationScope.js';
-import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, deploymentChildEffectActionIdForRootV1 } from './deploymentActionIdsV1.js';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1,
+  deploymentChildEffectActionIdForRootV1 } from './deploymentActionIdsV1.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { DeploymentChildRoutingV1Schema, projectDeploymentChildRoutingV1 } from './deploymentChildRoutingV1.js';
 import { DeploymentBindingsPreparedInputV1Schema } from './deploymentActionsV1.js';
@@ -239,7 +241,40 @@ describe('Environment controller placement', () => {
     expect(isDeploymentEnvironmentPlacementActionV1(actionId, variable, 'account')).toBe(true);
   });
 
-  it.each(['set', 'remove'] as const)('places a managed provider role %s on the Environment controller', (edit) => {
+  it('sends an authored Variables edit to Home if the Environment has no controller', async () => {
+    const actionId = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
+    const input = getActionSpec(actionId).inputSchema.parse({ serverId: 'home', environmentId: 'environment',
+      expectedRevision: 7, set: [{ purpose: 'variable', name: 'PORT', phase: 'runtime',
+        source: { kind: 'value', value: '3000' } }], remove: [] });
+    const select = (machineId: string | null) => resolveDeploymentEnvironmentExecutionPlacementV1(actionId, input, {
+      readEnvironmentController: async () => ({ ok: true, machineId }),
+    });
+    await expect(select('controller')).resolves.toEqual({ ok: true, machineId: 'controller' });
+    await expect(select(null)).resolves.toEqual({ ok: true, machineId: null, environmentId: 'environment' });
+  });
+
+  it('reads only the variables-only observation on Home when there is no controller', async () => {
+    const actionId = DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1;
+    const spec = getActionSpec(actionId);
+    const address = { serverId: 'home', environmentId: 'environment', targetLinkId: 'runtime' };
+    const variables = spec.inputSchema.parse({ ...address, variables: true });
+    const controlled = { readEnvironmentController: async () => ({ ok: true as const, machineId: 'controller' }) };
+    const hosted = { readEnvironmentController: async () => ({ ok: true as const, machineId: null }) };
+    await expect(resolveDeploymentEnvironmentExecutionPlacementV1(actionId, variables, controlled))
+      .resolves.toEqual({ ok: true, machineId: 'controller' });
+    for (const extra of [{ deploymentId: 'receipt' }, { live: true }]) {
+      const observation = spec.inputSchema.parse({ ...variables, ...extra });
+      await expect(resolveDeploymentEnvironmentExecutionPlacementV1(actionId, observation, hosted))
+        .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    }
+    await expect(resolveDeploymentEnvironmentExecutionPlacementV1(actionId, variables, hosted))
+      .resolves.toEqual({ ok: true, machineId: null, environmentId: address.environmentId });
+    // The full observation Action includes controller-only receipt and live reads. Its
+    // variables-only route must not advertise that Action as a general storage read.
+    expect(spec.serverTransport).toBeUndefined();
+  });
+
+  it.each(['set', 'remove'] as const)('places a managed provider role %s on the Environment controller', async (edit) => {
     const actionId = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
     const role = { purpose: 'dataRole', targetLinkId: 'managed-provider', role: 'readOnlyPassword' };
     const input = DeploymentActionInputSchemasV1[actionId].parse({
@@ -252,6 +287,9 @@ describe('Environment controller placement', () => {
     expect(isDeploymentEnvironmentPlacementActionV1(actionId, input, 'account', {
       canPrepareAccountBindings: true,
     })).toBe(true);
+    await expect(resolveDeploymentEnvironmentExecutionPlacementV1(actionId, input, {
+      readEnvironmentController: async () => ({ ok: true, machineId: null }),
+    })).resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
 });
 

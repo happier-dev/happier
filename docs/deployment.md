@@ -868,6 +868,17 @@ results and logs. Missing authorized key-holding E2EE custody returns
 `secret_use_client_required` before the affected provider write. Plain-value
 writes and owned-key removal use the same provider adapter roles.
 
+For a controllerless Git-linked Environment, the App can send variables through
+a Home that holds the deployment key for a Plain Account. An encrypted Account
+without a Broker still needs a computer. When the deployment key belongs to a
+bound private Broker, the App seals the variable operands to its installed Broker
+key. The signed press binds the Home, Account, Environment, target and revisions.
+The Broker opens the platform key and any Broker-held Saved Secret by their
+pinned entries. Other Saved Secret values are opened and sealed by the App. Plain
+typed values remain readable in their ordinary Environment artifact. The result
+and the replay receipt contain only variable metadata. Unbound and unreachable
+Brokers refuse the press.
+
 ## Platform runtime logs (0.3 development)
 
 The canonical `deployments.logs.read` Action uses the retained provider deployment

@@ -143,6 +143,8 @@ export const DeploymentVariablesPanel = React.memo(
   function DeploymentVariablesPanel(
     props: Readonly<{
       draft: BindingsDraft;
+      /** Why this draft can't be edited here, with its way forward; above everything else the section says. */
+      notice?: React.ReactNode;
       title?: string;
       description?: string;
       phone: boolean;
@@ -640,6 +642,7 @@ export const DeploymentVariablesPanel = React.memo(
         action={actions}
         surface="none"
       >
+        {props.notice ? <View style={styles.notice}>{props.notice}</View> : null}
         {outcome ? (
           <SaveOutcome
             outcome={outcome}
@@ -1827,6 +1830,7 @@ function sourceIcon(kind: VariableBinding['source']['kind']) {
 /** The provenance line under the source (lab's second line): which revision, or what kind of value. */
 const styles = StyleSheet.create((theme) => ({
   actions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  notice: { paddingBottom: theme.space.s12 },
   phaseTrigger: {
     flexDirection: 'row',
     alignItems: 'center',

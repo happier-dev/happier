@@ -3,7 +3,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 import { isDeepStrictEqual } from 'node:util';
 
-import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -11,13 +11,17 @@ import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, readBrokerSavedSecretConsent
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { BrokerEventPermissionV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
-import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { ScmCommitOidSchema } from '@happier-dev/protocol/scm/commitPublication';
 import { ScmBranchSourceRefSchema } from '@happier-dev/protocol/scm/remoteNormalization';
 import { admitPrivateBrokerWebhookEvent } from './privateBrokerPermissions';
-import type { BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { SharedSavedSecretReferenceSelectionV1Schema, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { createBrokerPressSealContextV1, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { DeploymentBrokerVariablesInputV1Schema, DeploymentBrokerVariablesSealedInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerVariablesV1';
+import {
+    DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetVariablesReadResultV1Schema, DeploymentTargetVariablesSyncResultV1Schema, projectDeploymentTargetVariableChangesV1,
+} from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { isPrivateBrokerEffectPendingV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
-import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
     DeploymentNativePreviewBrokerInputV1Schema,
     DeploymentTargetHostedOptionsResultV1Schema,
@@ -26,14 +30,18 @@ import {
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
 import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
-import { platformTargetSupportsRole, readPlatformDeploymentContributionKey, readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/workers/platformTargetRole';
+import { isPlatformDeploymentTargetKey, platformTargetSupportsRole, readPlatformDeploymentContributionKey, readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/workers/platformTargetRole';
 import { brokerDeploymentCancelRequestV1, brokerDeploymentEffectAction, brokerDeploymentEffectInputV1, brokerDeploymentEffectResultV1, hostedDeploymentTargetKeyV1, projectHostedDeploymentLifecycleOperands } from '../hostedDeploymentOperationContract';
 import { DeploymentHostedBrokerTargetReadV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetInspectionV1';
 import { lookupHostedNativePreviewCandidates } from '../hostedDeploymentPreviewLookup';
-import { brokerSavedSecretValue, openBrokerStoredEntrySecret, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
+import { brokerSavedSecretValue, openBrokerEntrySecret, openBrokerStoredEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import type { BrokerEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
 import { admitBrokerPress, readBrokerSignedPressDigest } from './privateBrokerJobs';
 import { brokerFailure, brokerUnavailable, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
+
+const variableSecret = z.string();
+const variablesSyncSuccess = z.strictObject({ ok: z.literal(true), result: DeploymentTargetVariablesSyncResultV1Schema });
+const variableSecretKey = (ref: string, revision: number | undefined) => JSON.stringify([ref, revision]);
 
 function matchesSavedSecretPin(entry: BrokerEntryRow | undefined, resourceId: string): entry is BrokerEntryRow {
     const ref = entry?.scope.ref;
@@ -72,6 +80,10 @@ type DeploymentJobSettings = Parameters<typeof admitBrokerPress>[0]['settings'] 
 export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof connectPrivateBrokerStore>>, settings: DeploymentJobSettings) {
     const originalJobs = new WeakMap<FastifyRequest, BrokerJobV1>();
     const press = (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) => {
+        if (job.press.request.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
+            || job.press.request.actionId === DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1) {
+            return runVariables(job, request, reply, fetchProvider);
+        }
         if (job.press.request.actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1) {
             return readTarget(job, request, reply, fetchProvider);
         }
@@ -277,6 +289,123 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
                 failureCause: projectActionFailureCauseV1(error, role === 'cancel' ? 'deployment.hosted.cancel' : 'deployment.hosted.observe'),
                 details: error.data.details };
         }
+    }
+
+    async function runVariables(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
+        const input = DeploymentBrokerVariablesInputV1Schema.safeParse(job.input);
+        const { press: { request: press }, sealedInput } = job;
+        if (!input.success || press.schedulePermission || job.rentalRouting) return reply.code(403).send(brokerUnavailable());
+        const { target, role, operands, credentialEntryDigest } = input.data;
+        const { credentialPrincipal: principal } = operands;
+        if (operands.serverId !== press.homeId || principal.kind !== 'account'
+            || principal.accountId !== press.requester.accountId || principal.target.kind !== 'hosted'
+            || (role === 'variables.sync') !== (sealedInput !== undefined)) return reply.code(403).send(brokerUnavailable());
+
+        const declaredSecrets = role === 'variables.sync' ? input.data.savedSecretEntries : [];
+        const digests = new Set([credentialEntryDigest, ...declaredSecrets.map(secret => secret.entryDigest)]);
+        if (digests.size !== press.entries.length || !press.entries.every(pin => digests.has(pin.entryDigest))) {
+            return reply.code(403).send(brokerUnavailable());
+        }
+        const authority = await admitBrokerPress({
+            job, store, settings, authenticatedHome: settings.authenticatedHome(request),
+            operation: { actionId: role === 'variables.sync' ? DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 : DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1 },
+        });
+        if (!authority.ok) return reply.code(403).send(authority);
+        const entries = new Map(authority.entries.map(entry => [entry.pinned_digest, entry]));
+        const credential = entries.get(credentialEntryDigest);
+        if (!matchesSavedSecretPin(credential, principal.target.hostedCredential.resourceId)) return reply.code(403).send(brokerUnavailable());
+
+        const captures = new Map(role === 'variables.sync'
+            ? input.data.referencedSavedSecretRevisions.map(capture => [capture.resourceId, capture.revision]) : []);
+        const savedEntries = new Map<string, string>();
+        for (const { ref, resourceRevision, entryDigest } of declaredSecrets) {
+            const selection = SharedSavedSecretReferenceSelectionV1Schema.safeParse({ ref, resourceRevision });
+            if (!selection.success) return reply.code(403).send(brokerUnavailable());
+            const reference = parseSavedSecretRefV1(ref);
+            const key = variableSecretKey(ref, resourceRevision);
+            if (reference.kind !== 'shared_resource' || captures.get(reference.resourceId) !== resourceRevision || savedEntries.has(key)
+                || !matchesSavedSecretPin(entries.get(entryDigest), reference.resourceId)) {
+                return reply.code(403).send(brokerUnavailable());
+            }
+            savedEntries.set(key, entryDigest);
+        }
+        if (!isPlatformDeploymentTargetKey(target) || !await platformTargetSupportsRole(target, role)) {
+            return reply.code(403).send(brokerFailure('target_unavailable'));
+        }
+
+        const provider = readPlatformDeploymentTarget(target);
+        async function openProvider(entry: BrokerEntryRow | undefined, signal: AbortSignal) {
+            const secret = entry && await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, brokerSavedSecretValue).catch(() => null);
+            if (!secret || signal.aborted) return null;
+            return { http: createHostedDeploymentHttp(provider, secret, fetchProvider), signal, now: Date.now };
+        }
+
+        if (role === 'variables.read') {
+            const io = await openProvider(credential, createRequestAbortSignal(reply));
+            if (!io) return reply.code(403).send(brokerUnavailable());
+            try {
+                const result = DeploymentTargetVariablesReadResultV1Schema.parse(await runPlatformTargetRole(target, role, operands, io));
+                return reply.code(200).send({ ok: true, result });
+            } catch (error) {
+                return reply.code(409).send(isPluginError(error) ? brokerFailure(error.code) : brokerFailure('provider_response_invalid'));
+            }
+        }
+        if (!sealedInput) return reply.code(403).send(brokerUnavailable());
+        const wrappingKey = readBrokerEntryWrappingKey(settings, sealedInput.keyId);
+        if (!wrappingKey) return reply.code(403).send(brokerUnavailable());
+        const { operationId } = press;
+        const { digest } = authority;
+        // The consumed write settles even if its caller disconnects during the provider effect.
+        const signal = new AbortController().signal;
+        const result = await runConsumedPrivateBrokerOperation({
+            store, operationId, digest, signal, success: variablesSyncSuccess,
+            consume: () => store.consumeEntries(authority.digests, operationId, digest),
+            readOutcome: () => store.readOutcome(operationId),
+            preInvocationFailure: brokerUnavailable,
+            run: async consumed => {
+                const opened = await openBrokerEntrySecret(wrappingKey, createBrokerPressSealContextV1(press, wrappingKey.keyId),
+                    sealedInput, DeploymentBrokerVariablesSealedInputV1Schema).catch(() => null);
+                if (!opened) return brokerUnavailable();
+                const current = new Map(consumed.map(entry => [entry.pinned_digest, entry]));
+                const io = await openProvider(current.get(credentialEntryDigest), signal);
+                if (!io) return brokerUnavailable();
+                const values = new Map<string, string>();
+                for (const { ref, resourceRevision, value } of opened.variableSecrets) {
+                    const key = variableSecretKey(ref, resourceRevision);
+                    if (savedEntries.has(key) || values.has(key)) return brokerUnavailable();
+                    values.set(key, value);
+                }
+                const secrets = {
+                    async readSavedSecret(ref: string, options?: { resourceRevision?: number }) {
+                        const key = variableSecretKey(ref, options?.resourceRevision);
+                        const entryDigest = savedEntries.get(key);
+                        if (entryDigest && !values.has(key)) {
+                            const entry = current.get(entryDigest);
+                            // A variable reads the chosen Saved Secret version even where other roles follow replacements.
+                            const value = entry?.entry_digest === entryDigest
+                                ? await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, variableSecret).catch(() => null) : null;
+                            if (value !== null) values.set(key, value);
+                        }
+                        const value = values.get(key);
+                        if (value === undefined) throw new PluginError({ code: 'secret_missing' });
+                        return value;
+                    },
+                };
+                const roleInput = {
+                    ...operands,
+                    ...projectDeploymentTargetVariableChangesV1({ owned: operands.owned, desiredRevision: operands.expectedRevision + 1,
+                        set: opened.variables, useOurs: opened.providerVariables?.useOurs ?? [], keepTheirs: opened.providerVariables?.keepTheirs ?? [] }),
+                };
+                try {
+                    const value = await runPlatformTargetRole(target, role, roleInput, { ...io, secrets });
+                    return { ok: true, result: value };
+                } catch (error) {
+                    if (!isPluginError(error)) throw error;
+                    return { ...brokerFailure(error.code), effectAttempted: error.data.effectAttempted };
+                }
+            },
+        });
+        return reply.code(result.ok ? 200 : 409).send(result);
     }
 
     async function readTarget(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {

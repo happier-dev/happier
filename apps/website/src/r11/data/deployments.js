@@ -63,7 +63,7 @@ const SECRETS_PROOF = {
     { <span class="c-sun">"name"</span>: "PUBLIC_API_ORIGIN",  <span class="c-sun">"secret"</span>: false, <span class="c-sun">"phase"</span>: "both" }
   ]
 }
-<span class="c-dim"># Raw values stay E2EE and seal per Machine at deploy time.</span>
+<span class="c-dim"># Raw values stay E2EE and seal to the Machine, or Happier's key service, that sends them.</span>
 <span class="c-dim"># Fork PR previews: off by default · per-SHA approval · 0 prod secrets.</span>`,
 };
 
@@ -416,8 +416,8 @@ export default {
         },
         {
           title: 'E2EE Saved Secrets & zero-leak suggestions',
-          claim: 'Secret values stay end-to-end encrypted and sealed per Machine',
-          body: 'Secret values stay end-to-end encrypted and sealed per Machine. Auto-mode suggestion runs receive variable names and a secret flag only, never values.',
+          claim: 'Secret values stay end-to-end encrypted and are sealed for each deploy',
+          body: 'Secret values stay end-to-end encrypted. They are sealed for the Machine that deploys or, when you deploy without a computer on Happier Cloud, for Happier’s key service. Auto-mode suggestion runs receive variable names and a secret flag only, never values.',
           specs: [
             ['Phases', 'Bind per build, runtime, or migration phase'],
             ['Reveal', 'People-only in app, recorded in device activity'],
@@ -425,7 +425,7 @@ export default {
             ['Fork previews', 'Off by default; approve each commit; no production secrets'],
           ],
           code: SECRETS_PROOF,
-          cap: 'Saved Secrets seal per Machine; agents only ever see variable names and references.',
+          cap: 'Saved Secrets are sealed for the Machine or key service that sends them; agents only ever see variable names and references.',
         },
         {
           title: 'Immutable receipts & no double deploys',
@@ -491,7 +491,7 @@ export default {
         ],
         [
           'Can coding agents read our production API keys or database passwords?',
-          'No. Saved Secrets are end-to-end encrypted and sealed per Machine. Agents work only with secret names and references; only people can reveal or copy values inside the app, and every reveal is recorded in device activity.',
+          'No. Saved Secrets are end-to-end encrypted and sealed for the Machine that deploys. When you deploy without a computer on Happier Cloud, they are sealed for Happier’s key service instead. Agents work only with secret names and references; only people can reveal or copy values inside the app, and every reveal is recorded in device activity.',
         ],
         [
           'How do PR Previews work for external fork pull requests?',

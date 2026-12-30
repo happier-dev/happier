@@ -5,6 +5,7 @@ import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSign
 import { registerDeploymentAppEnrollmentRoute } from './deploymentAppEnrollmentRoute';
 import { DeploymentEnvironmentCreateAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { z } from 'zod/mini';
+import { readHostedDeploymentVariables, setHostedDeploymentVariables } from '@/app/deployments/hostedDeploymentVariables';
 import { DeploymentApprovalEnvironmentInputV1Schema, DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { isDeploymentApprovalMetadataPreparationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
@@ -22,10 +23,10 @@ import {
     DeploymentTelemetryAssignmentsInputV1Schema, DeploymentTelemetryAssignmentsV1Schema,
     DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema, DeploymentReceiptReadBatchResultV1Schema,
 } from '@happier-dev/protocol';
-import { DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
+import { DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1, DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
     DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentEnvironmentTemplateSetInputV1Schema, DeploymentEnvironmentBackupSetInputV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
+import { DeploymentHostedBrokerVariablesReadInputV1Schema, DeploymentHostedBindingsSetStorageInputV1Schema, DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1, DeploymentHostedTelemetrySetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { MachineDeploymentReferencesInputV1Schema, MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
@@ -378,15 +379,45 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
             readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
         return reply.code(status(result)).send(result);
     });
+    app.get(DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1.path, {
+        preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: targetParams, querystring: z.strictObject({
+            serverId: inputs['deployments.observation.get'].shape.serverId, variables: z.literal('true'),
+        }), response: responses(outputs['deployments.observation.get']) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await readHostedDeploymentVariables(request.userId, readTeamOperationAuthenticationFromRequest(request), {
+            ...request.params, serverId: request.query.serverId,
+        }, createRequestAbortSignal(reply));
+        return reply.code(status(result)).send(result);
+    });
+    app.post(DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1.path, {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { params: targetParams, body: DeploymentHostedBrokerVariablesReadInputV1Schema,
+            response: responses(outputs['deployments.observation.get']) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId
+            || request.params.targetLinkId !== request.body.targetLinkId) return reply.code(400).send(invalid);
+        const result = await readHostedDeploymentVariables(request.userId, readTeamOperationAuthenticationFromRequest(request),
+            request.body, createRequestAbortSignal(reply));
+        return reply.code(status(result)).send(result);
+    });
     app.post('/v1/deployments/environments/:environmentId/bindings', {
         preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
-        schema: { params: environmentParams, body: DeploymentBindingsSetStorageInputV1Schema,
+        schema: { params: environmentParams, body: z.union([DeploymentBindingsSetStorageInputV1Schema, DeploymentHostedBindingsSetStorageInputV1Schema]),
             response: responses(outputs['deployments.bindings.set']) },
     }, async (request, reply) => {
         if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
+        const authentication = readTeamOperationAuthenticationFromRequest(request);
+        const input = request.body;
+        if ('variables' in input || 'broker' in input) {
+            // A disconnected App can reopen the consumed operation after the Home finishes it.
+            const result = await setHostedDeploymentVariables(request.userId, authentication, input);
+            return reply.code(status(result)).send(result);
+        }
         // The Environment lock and revision CAS serialize this write, independently of Account publication.
-        const result = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, request.userId, request.body,
-            readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined), {
+        const result = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, request.userId, input,
+            authentication, readDeploymentExecutionBindingFromRequest(request) ?? undefined), {
                 isolationLevel: deploymentWriteIsolationLevel(),
             }).catch(projectTelemetryAssignmentConflict);
         return reply.code(status(result)).send(result);

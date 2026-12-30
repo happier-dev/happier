@@ -152,7 +152,7 @@ import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import { DeploymentPlatformTargetEditor, showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
-import { deploymentNeedsMachine, useDeploymentCustody } from './useDeploymentCustody';
+import { canSendHostedDeploymentVariables, deploymentNeedsMachine, useDeploymentCustody } from './useDeploymentCustody';
 import { DeploymentWhereFooter, DeploymentAccountPlanCost, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount } from './DeploymentTargetPlans';
 import { ContainedPageScopeProvider, FieldCardRowsContext, useContainedPageGutterPx } from '@/components/ui/lists/listPresentation';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -917,7 +917,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const backupChoicePending = requestedBackupServices.some(service => !(service in nativeRestores));
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
     // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
-    const { legacyBrokerOnly } = useDeploymentCustody(props.lifetime?.scope.serverId ?? '', onPlatform && Boolean(props.lifetime));
+    const { legacyBrokerOnly, hostedVariablesPlacement } = useDeploymentCustody(props.lifetime?.scope.serverId ?? '', onPlatform && Boolean(props.lifetime), props.lifetime);
     const platformHomeDeployEligible = onPlatform && !folderDefinition && !props.copyFrom && !deploymentNeedsMachine(legacyBrokerOnly, platformTarget)
       && Boolean(props.actions?.createHosted)
       && (hostedNewProject !== null || (source?.repository != null && source.owner?.kind === 'account'
@@ -1434,12 +1434,16 @@ export const DeploymentEnvironmentDraft = React.memo(
           hostedBrokerEntry = 'hostedBrokerEntry' in linked ? linked.hostedBrokerEntry : undefined;
           targetClaim = 'targetClaim' in linked ? linked.targetClaim : undefined;
           createdEnvironment = { ...createdEnvironment, revision: linked.revision };
+          // Sent before the deploy below; what is left is settled in Variables first.
+          const sent = copiesVariables && (place.kind === 'machine' || canSendHostedDeploymentVariables(hostedVariablesPlacement, hostedBrokerEntry))
+            ? await sendSavedPlatformVariables(actions.setBindings, createdEnvironment, onApprovalRequested) : null;
+          if (sent?.revision !== undefined) createdEnvironment = { ...createdEnvironment, revision: sent.revision };
+          runtimeTargetLinkRevision = sent?.targetLinkRevision ?? runtimeTargetLinkRevision;
           keepSavedDraft(createdEnvironment, { id: linked.targetLinkId, provider: platformProvider,
             ...(runtimeTargetLinkRevision !== undefined ? { revision: runtimeTargetLinkRevision } : {}),
             ...(hostedBrokerEntry ? { hostedBrokerEntry } : {}),
             ...(targetClaim ? { targetClaim } : {}) });
-          // Sent before the deploy below; what is left is settled in Variables first.
-          if (copiesVariables && !await sendSavedPlatformVariables(actions.setBindings, createdEnvironment, onApprovalRequested)) {
+          if (copiesVariables && !sent?.allSent) {
             openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId, 'variables',
               createdEnvironment.pageFilesKeptFromSource);
             return;

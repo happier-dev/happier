@@ -2193,9 +2193,17 @@ export async function readHostedDeploymentOperationSecretInTx(tx: Tx,
         emitHostedWorkerSecretAudit(use, { outcome: 'binding_not_found' });
         return { ok: false, error: 'binding_not_found' };
     }
-    const credential = execution.receipt.credential;
-    return await readConsentedHostedWorkerSavedSecretValueInTx(tx, {
-        ...use, resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
+    return readAdmittedHostedDeploymentCredentialInTx(tx, use, execution.receipt.credential);
+}
+
+/** The deployment domain admits the requested Environment and exact Link credential before opening it. */
+export function readAdmittedHostedDeploymentCredentialInTx(tx: Tx,
+    use: Readonly<{ requesterAccountId: string; bindingId: string; jobId: string }>,
+    credential: Readonly<{ resourceId: string; resourceRevision: number }>,
+) {
+    return readConsentedHostedWorkerSavedSecretValueInTx(tx, {
+        ...use, domainOwner: 'deployment_environment', workerIdentity: 'deployment_worker', service: 'always_on', purpose: 'api_deploy',
+        resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
     }, undefined, { ownerOnly: true });
 }
 

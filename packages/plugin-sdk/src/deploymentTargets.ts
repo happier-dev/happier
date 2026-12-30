@@ -1,6 +1,8 @@
 import type { ReadonlyAuthorDeclaration } from './authorDeclaration.js';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from './protocol/protocolFacade.js';
 import type { PluginAccountActionContext } from './actions/contracts.js';
+import type { HttpService } from './http.js';
+import type { SecretsService } from './secrets.js';
 import type { DatabaseEngineConnectionV1, DatabaseEnginesServiceV1 } from './databaseEngines.js';
 import type {
     DatabaseDescriptorV1, DatabaseManagedDeploymentTargetV1, DatabaseOperationClassV1,
@@ -59,6 +61,14 @@ async function loadCompilePluginJsonSchema(): Promise<(schema: object) => Plugin
     }
     return cachedCompilePluginJsonSchema;
 }
+
+/** Services supplied by the host for one admitted deployment role invocation. */
+export type HostedDeploymentRoleIo = Readonly<{
+    http: Pick<HttpService, 'request'>;
+    signal: AbortSignal;
+    now(): number;
+    secrets?: Pick<SecretsService, 'readSavedSecret'>;
+}>;
 
 const hostedRoleValidators = new WeakMap<PluginJsonSchema, PluginJsonSchemaValidator>();
 

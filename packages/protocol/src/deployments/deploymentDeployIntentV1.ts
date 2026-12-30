@@ -123,21 +123,27 @@ export function createDeploymentTargetClaimSigningInputV1(input: DeploymentTarge
   return new TextEncoder().encode(`happier:deployment-target-claim:v1\0${createCanonicalJsonSigningInput(signed)}`);
 }
 
-export function projectHostedDeploymentOperationV1(input: Readonly<{
-  serverId: string; environmentId: string; environmentRevision: number; actionOperationId: string;
+type HostedDeploymentRoleAddress = Readonly<{
+  serverId: string; environmentId: string; environmentRevision: number;
   targetLinkId: string; targetLinkRevision: number; claim: DeploymentTargetLinkProviderContentV1;
-}> & (
-  | Readonly<{ role: 'deploy'; sourceIntent: Extract<z.infer<typeof DeploymentGitIntegrationSourceIntentV1Schema>, { kind: 'repository' | 'repositoryRef' }> }>
-  | Readonly<{ role: 'rollback'; priorDeployment: z.infer<typeof priorHostedDeploymentSchema> }>
-)) {
-  const { serverId, environmentId, environmentRevision, actionOperationId, targetLinkId, targetLinkRevision, claim } = input;
+}>;
+
+export function projectHostedDeploymentRoleAddressV1(input: HostedDeploymentRoleAddress) {
+  const { serverId, environmentId, environmentRevision, targetLinkId, targetLinkRevision, claim } = input;
   const { credentialPrincipal: principal, providerIdentity, providerEnvironment, repositoryAccess, preparedNative } = claim;
-  const operands = {
+  return {
     v: 1 as const, serverId, environmentId, expectedRevision: environmentRevision,
-    actionOperationId, targetLinkId, expectedTargetLinkRevision: targetLinkRevision,
+    targetLinkId, expectedTargetLinkRevision: targetLinkRevision,
     ...(principal.kind === 'account' && principal.target.kind === 'account' ? { credentialRef: principal.target.account } : {}),
     credentialPrincipal: principal, providerIdentity, providerEnvironment, repositoryAccess, preparedNative,
   };
+}
+
+export function projectHostedDeploymentOperationV1(input: HostedDeploymentRoleAddress & { actionOperationId: string } & (
+  | Readonly<{ role: 'deploy'; sourceIntent: Extract<z.infer<typeof DeploymentGitIntegrationSourceIntentV1Schema>, { kind: 'repository' | 'repositoryRef' }> }>
+  | Readonly<{ role: 'rollback'; priorDeployment: z.infer<typeof priorHostedDeploymentSchema> }>
+)) {
+  const operands = { ...projectHostedDeploymentRoleAddressV1(input), actionOperationId: input.actionOperationId };
   return input.role === 'rollback' ? { role: input.role, operands: { ...operands, priorDeployment: input.priorDeployment } }
     : { role: input.role, operands: { ...operands, sourceIntent: input.sourceIntent, sourceMethod: 'gitIntegration' as const } };
 }

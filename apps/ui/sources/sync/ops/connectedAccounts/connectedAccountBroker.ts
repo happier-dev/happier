@@ -109,11 +109,20 @@ export function inspectUiDeploymentBrokerCustody(home: Readonly<{
     return cloud ? { kind: 'unbound', cloud, matchesInstalledPin: false } as const : { kind: 'none' } as const;
 }
 
+export function inspectUiDeploymentBrokerProfileCustody(serverId: string,
+    captured?: Pick<LazyActionAccountContext, 'serverIdentityId' | 'endpointUrl'>,
+    pin: AppConfig['happierCloudBrokerPin'] = loadAppConfig().happierCloudBrokerPin) {
+    const profile = getServerProfileById(serverId);
+    return inspectUiDeploymentBrokerCustody({
+        homeId: captured ? captured.serverIdentityId : profile?.serverIdentityId?.trim(),
+        endpointUrl: captured ? captured.endpointUrl : profile?.serverUrl,
+        configuredHomeUrls: [profile?.canonicalServerUrl, profile?.serverUrl],
+    }, pin);
+}
+
 export function bindUiBrokerAccount(account: LazyActionAccountContext, signal?: AbortSignal,
     pin: AppConfig['happierCloudBrokerPin'] = loadAppConfig().happierCloudBrokerPin) {
-    const profile = getServerProfileById(account.serverId);
-    const custody = inspectUiDeploymentBrokerCustody({ homeId: account.serverIdentityId, endpointUrl: account.endpointUrl,
-        configuredHomeUrls: [profile?.canonicalServerUrl, profile?.serverUrl] }, pin);
+    const custody = inspectUiDeploymentBrokerProfileCustody(account.serverId, account, pin);
     if (custody.kind !== 'bound') return custody;
     const broker = createUiBrokerAccountCustody(account, signal, custody.pin);
     return { kind: 'bound', cloud: custody.cloud, broker } as const;

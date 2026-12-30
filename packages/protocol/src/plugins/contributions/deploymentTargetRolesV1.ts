@@ -4,7 +4,7 @@ import { AccountPrincipalRefV1Schema, TeamPrincipalRefV1Schema } from '../../tea
 import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../connect/connectedAccountPurposeBindings.js';
 import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision, DeploymentTimestampV1Schema as timestamp } from '../../deployments/deploymentIdentifiersV1.js';
 import { DeploymentPlatformSourceIntentV1Schema, DeploymentGitIntegrationSourceIntentV1Schema, DeploymentSecretBindingSourceV1Schema, DeploymentSourceMethodV1Schema, EnvironmentVariableBindingV1Schema } from '../../deployments/storedAppInputV1.js';
-import { DeploymentOwnedTelemetryDestinationsV1Schema, DeploymentTargetOwnedVariableV1Schema } from './deploymentTargetVariablesV1.js';
+import { DeploymentOwnedTelemetryDestinationsV1Schema, DeploymentTargetOwnedVariableV1Schema, type DeploymentTargetVariablesSyncResultV1 } from './deploymentTargetVariablesV1.js';
 export * from './deploymentTargetVariablesV1.js';
 import { DeploymentEffectStateV1Schema, DeploymentStateV1Schema, DeploymentStepV1Schema, DeploymentReceiptOperationV1Schema } from '../../deployments/deploymentStateV1.js';
 import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
@@ -564,3 +564,16 @@ export const DeploymentTargetDataRemovalResultV1Schema = lazyZodSchema(() => z.e
 export const DeploymentTargetDataRemovalResultV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetDataRemovalResultV1Schema);
 
 export { DeploymentTargetRoleFailureV1Schema, type DeploymentTargetRoleFailureV1 } from './deploymentTargetRoleFailureV1.js';
+
+/** Prepare the same desired set, ownership delta and choices for the Controller and Home. */
+export function projectDeploymentTargetVariableChangesV1({ owned, desiredRevision, set, useOurs, keepTheirs }: Pick<
+    DeploymentTargetVariablesSyncInputV1, 'owned' | 'desiredRevision' | 'set' | 'useOurs' | 'keepTheirs'
+>): Pick<DeploymentTargetVariablesSyncInputV1, 'owned' | 'desiredRevision' | 'set' | 'remove' | 'useOurs' | 'keepTheirs'> {
+    const desiredKeys = new Set(set.map(binding => binding.name));
+    return { owned, desiredRevision, set, remove: owned.filter(row => !desiredKeys.has(row.key)).map(row => row.key), useOurs, keepTheirs };
+}
+
+export function projectDeploymentTargetVariableSettlementV1(result: DeploymentTargetVariablesSyncResultV1, persisted: boolean) {
+    const { variables, failures, telemetryDestination } = result;
+    return { v: 1 as const, variables, failures, persisted, ...(telemetryDestination ? { telemetryDestination } : {}) };
+}

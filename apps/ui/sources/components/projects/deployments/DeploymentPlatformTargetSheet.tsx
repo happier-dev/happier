@@ -1,3 +1,4 @@
+import type { HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import {
   DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION,
   readDeploymentDefinitionSourceKindV1,
@@ -96,7 +97,7 @@ import type { createDeploymentActions, DeploymentUiInspectPlatformTargetResult }
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { DeploymentPrivateVercelSheet } from './DeploymentPrivateVercelSheet';
-import { deploymentNeedsMachine, useDeploymentCustody } from './useDeploymentCustody';
+import { canSendHostedDeploymentVariables, deploymentNeedsMachine, useDeploymentCustody } from './useDeploymentCustody';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import {
   buildPlatformTargetDraft,
@@ -424,7 +425,7 @@ export function DeploymentPlatformTargetEditor(
     : targets.find((entry) => entry.key === targetKey) ?? targets[0] ?? null;
   const hosted = props.environment.controllerMachineId === null;
   const serverId = props.lifetime.scope.serverId;
-  const { activeHome, cloudHome, custody, legacyBrokerOnly, signedSavedSecrets } = useDeploymentCustody(serverId, hosted);
+  const { activeHome, cloudHome, custody, legacyBrokerOnly, signedSavedSecrets, hostedVariablesPlacement } = useDeploymentCustody(serverId, hosted, props.lifetime);
   const brokerTarget = target !== null && requiresPrivateBrokerDeploymentCustodyV1(target.pluginId, target.targetKind);
   const privateCustody = hosted && !signedSavedSecrets
     && (legacyBrokerOnly || (brokerTarget && (!activeHome || custody !== 'home')));
@@ -885,10 +886,14 @@ export function DeploymentPlatformTargetEditor(
   const { onClose, onApproval, onLinked, actions } = props;
   const variablesLeft = React.useRef(false);
   const finishAssociation = useEventCallback(() => { onClose(); onLinked?.({ variablesLeft: variablesLeft.current }); });
-  const sendVariables = async (linked: Readonly<{ environmentId: string; revision: number }>) => {
+  const sendVariables = async (linked: Readonly<{ environmentId: string; revision: number; hostedBrokerEntry?: HostedDeploymentBrokerEntryV1 }>) => {
     if (!props.hasSavedVariables || !actions.setBindings) return;
+    if (hosted && (privateCustody || !canSendHostedDeploymentVariables(hostedVariablesPlacement, linked.hostedBrokerEntry))) {
+      variablesLeft.current = true;
+      return;
+    }
     setBusy('variables');
-    variablesLeft.current = !await sendSavedPlatformVariables(actions.setBindings, linked, onApproval);
+    variablesLeft.current = !(await sendSavedPlatformVariables(actions.setBindings, linked, onApproval)).allSent;
   };
   const connect = firstConnection.connect;
   const applyInspection = useEventCallback((inspected: Awaited<ReturnType<Actions['checkPlatformTarget']>>) => {

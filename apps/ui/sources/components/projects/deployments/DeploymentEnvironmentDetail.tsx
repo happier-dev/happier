@@ -96,6 +96,7 @@ import { environmentHealthObservationKey, refreshRetainedEnvironmentChecks } fro
 import { databaseEngineTitle, managedDatabaseTitle, readDeploymentNativeServiceRoster } from './databasePresentation';
 import { DeploymentSecretBindingsNotice } from './DeploymentSecretBindingsNotice';
 import type { DeploymentCiInput } from './DeploymentCiToken';
+import { canSendHostedDeploymentVariables, hostedDeploymentVariablesNeed, useDeploymentCustody } from './useDeploymentCustody';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
@@ -610,11 +611,25 @@ export const DeploymentEnvironmentDetail = React.memo(
     };
     // The draft lives with the page, so a tab switch keeps unsaved Variables edits.
     const addCheck = detail?.environment.capabilities.manage ? () => openTab('settings', 'checks-alerts') : null;
+    const hosted = detail?.environment.controllerMachineId === null;
+    // Once opened, the answer stays with the page as the draft does: a Deploy from another tab saves that draft first.
+    const variablesOpened = React.useRef(false);
+    if (tab === 'variables') variablesOpened.current = true;
+    const { custody: hostedCustody, hostedVariablesPlacement } = useDeploymentCustody(props.serverId, hosted && variablesOpened.current, props.lifetime);
+    const runtimePrincipal = detail?.targetLinks.find(row => row.targetLink.id === runtime?.id)?.content?.credentialPrincipal;
+    // A Machine can't use the key a platform was linked with before the Environment had one.
+    const variablesNeedRelink = !hosted && runtimePrincipal?.kind === 'account' && runtimePrincipal.target.kind === 'hosted';
+    // Without a linked platform nothing takes them either; the page's own notice offers one.
+    const variablesReadOnly = variablesNeedRelink || hosted && (runtime === null
+      || !canSendHostedDeploymentVariables(hostedVariablesPlacement, detail.hostedBrokerEntry));
+    const variablesNeed = !runtime || !detail?.environment.capabilities.manageBindings ? null : variablesNeedRelink ? 'relink'
+      : hosted ? hostedDeploymentVariablesNeed(hostedVariablesPlacement, detail.hostedBrokerEntry) : null;
     const bindings = useEnvironmentSecretBindingsDraft({
       environmentId: props.environmentId,
       lifetime: props.lifetime ?? null,
       snapshot: environment.snapshot,
-      setBindings: props.setBindings ?? null,
+      setBindings: variablesReadOnly ? null : props.setBindings ?? null,
+      readOnly: variablesReadOnly,
     });
     const previewActions = React.useMemo(() => props.lifetime && detail
       ? createDeploymentActions(props.lifetime, detail.environment.projectSourceId) : null,
@@ -1196,7 +1211,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       });
     };
     const needsController = ownServerHosted && controllerMachineId === null;
-    const chooseController = needsController && environmentEditing && manage ? () => openTab('settings', 'controller') : null;
+    const openController = environmentEditing && manage ? () => openTab('settings', 'controller') : null;
+    const chooseController = needsController ? openController : null;
     // Link a machine (lab `servers/add`): the sheet is where the link is made, wherever the person asks for it.
     const openLink = disposition.canLink && !needsController ? async () => {
       const { showDeploymentLinkMachineSheet } = await import('./DeploymentLinkMachineSheet');
@@ -1626,6 +1642,21 @@ export const DeploymentEnvironmentDetail = React.memo(
       refresh={environment.refresh} onOpenRepair={openSecretRepair}
       controlTarget={{ serverId: props.serverId, environmentId: props.environmentId, machineIds,
         active: props.demand.mounted && props.demand.visible && props.demand.focused }} />;
+    const variablesNotice = (() => {
+      if (!variablesNeed || !runtime) return null;
+      const platform = platformName ?? runtime.targetKind;
+      const testID = `project-deployments.environment.variables.needs.${variablesNeed}`;
+      if (variablesNeed === 'relink') return <AttentionBanner tone="neutral" testID={testID}
+        title={t('projects.deployments.platformLink.variablesNeedRelink', { platform })}
+        description={t('projects.deployments.platformLink.variablesNeedRelinkBody', { platform })}
+        action={disposition.canDelete ? { label: t('projects.deployments.unlinkAction'), onPress: () => { void openDisposition(runtime.id, 'detach'); } } : null} />;
+      const phone = variablesNeed === 'phoneOrMachine';
+      return <AttentionBanner tone="neutral" testID={testID}
+        title={t(phone ? 'projects.deployments.platformLink.variablesNeedPhoneOrMachine' : 'projects.deployments.platformLink.variablesNeedMachine')}
+        description={t(phone ? 'projects.deployments.platformLink.variablesNeedPhoneOrMachineBody'
+          : 'projects.deployments.platformLink.variablesNeedMachineBody', { platform })}
+        action={openController ? { label: t('settingsPlugins.targetSelection.chooseMachine'), onPress: openController } : null} />;
+    })();
     const attentionNotice = (() => {
       switch (attention?.kind) {
         case undefined:
@@ -2284,6 +2315,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             <DeploymentSecretRequests environmentId={props.environmentId} scope={props.lifetime?.scope ?? null}
               active={props.demand.mounted && props.demand.visible && props.demand.focused} />
             <DeploymentVariablesPanel
+              notice={variablesNotice}
               controlTarget={{ serverId: props.serverId, environmentId: props.environmentId, machineIds,
                 active: props.demand.mounted && props.demand.visible && props.demand.focused }}
               draft={bindings}
@@ -2300,7 +2332,8 @@ export const DeploymentEnvironmentDetail = React.memo(
               composeDocument={!platformRef && detail.content.definition.kind === 'stored' ? detail.content.definition.document : null}
               providerTargetLinkId={runtime?.source.kind === 'plugin' ? runtime.id : null}
               providerTargetKind={runtime?.source.kind === 'plugin' ? runtime.targetKind : null}
-              providerVariablesActive={props.demand.mounted && props.demand.visible && props.demand.focused}
+              // Only a Home that keeps the key can still read what it can't change; otherwise the notice says it once.
+              providerVariablesActive={(!variablesNeed || variablesNeed === 'machine' && hostedCustody === 'home') && props.demand.mounted && props.demand.visible && props.demand.focused}
               providerDatabase={props.platformLink && platforms.state.status === 'ready'
                 ? { detail, declarations: platforms.state.declarations, inspect: props.platformLink.inspectPlatformTarget } : undefined}
               secretScope={detail.secretScope}
