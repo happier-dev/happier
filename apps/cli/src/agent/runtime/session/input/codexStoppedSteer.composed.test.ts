@@ -91,6 +91,7 @@ it.each(['item completed', 'retained item', 'retained without steer', 'history u
         };
         try {
             await host.sendTurnPrompt('first', { localId: 'first', turnId: 'host-1' });
+            await notify('turn/started', { turn: { id: 'native-1', status: 'inProgress' } });
             await notify('item/agentMessage/delta', { turnId: 'native-1', itemId: 'reply-1', delta: 'First answer' });
             const steer = host.steerInFlightTurn('second', { localId: 'second' }).then(
                 () => ({ status: 'settled' as const }),
@@ -112,6 +113,7 @@ it.each(['item completed', 'retained item', 'retained without steer', 'history u
             if (evidence === 'interrupt before steer reply') steerReply.resolve({ turnId: 'native-1' });
 
             await host.sendTurnPrompt('third', { localId: 'third', turnId: 'host-3' });
+            await notify('turn/started', { turn: { id: 'native-2', status: 'inProgress' } });
             await notify('item/agentMessage/delta', { turnId: 'native-2', itemId: 'reply-3', delta: 'Third answer' });
             await notify('turn/completed', { turn: { id: 'native-2', status: 'completed' } });
             expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId: 'host-3', text: 'Third answer' }));
