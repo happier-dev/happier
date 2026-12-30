@@ -55,14 +55,11 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { createSessionPeekDetailsTab } from './createSessionPeekDetailsTab';
+import { workerUpdateFallbackTitle } from './workerUpdateTitle';
 import { readWorkerResult } from './readWorkerResult';
 import { useSessionWorkSources } from './sessionWorkSources';
 
 const MARK_SIZE = HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX;
-
-function workerUpdateFallbackTitle(update: WorkerUpdateV1): string {
-    return isContentFreeWorkerUpdateHeadline(update) ? describeWorkKind(update.workerKind) : update.headline;
-}
 
 function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<{ title?: string; at?: number; canInspect?: boolean; stateWord?: string }> = {}) {
     const age = options.at === undefined ? '' : formatShortRelativeTime(options.at);

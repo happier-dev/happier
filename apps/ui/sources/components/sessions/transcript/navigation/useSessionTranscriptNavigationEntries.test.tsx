@@ -61,7 +61,8 @@ function renderHook<Result>(hook: () => Result, readPresented = () => true) {
     });
 }
 
-vi.mock('@/sync/store/hooks', () => ({
+vi.mock('@/sync/store/hooks', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/store/hooks')>(),
     useActiveServerAccountScope: () => null,
 }));
 
@@ -460,6 +461,49 @@ describe('useSessionTranscriptNavigationEntries', () => {
             ['Next prompt', null, 'fork-next', true],
         ]);
         expect(rendered.getCurrent().transcriptNavigationEntries.slice(0, 2).map((entry) => entry.id)).toEqual(ids);
+    });
+
+    it('names a followed update by its report card, loaded or from an earlier page, and never by the text for the Agent', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { fetchUserMessageHistoryPage } = await import('@/sync/engine/sessions/fetchUserMessageHistoryPage');
+        const worker = (name: string) => {
+            const base = createSessionFixture({ id: 'worker', encryptionMode: 'plain' });
+            return { ...base, metadata: { ...base.metadata!, name } };
+        };
+        storage.setState({ sessions: { worker: worker('Prepare the itinerary') } });
+        const text = 'Followed source changed. Read the original source context.';
+        const meta = (status: 'completed' | 'failed') => ({
+            happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' },
+            happierInputAuthorityV1: { v: 1, producer: 'sessionAction', caller: { kind: 'host' },
+                permission: { admittedPermissionCeiling: 'default' },
+                followDeliveryV1: { v: 1, delivery: 'wake', original: { sourceSessionId: 'worker', sourceTurn: { id: `turn-${status}`, status } },
+                    event: { kind: status === 'completed' ? 'finished' : 'failed_or_stopped' } } },
+        });
+        seedTranscript([
+            userMessage('mine', 4, 'Plan the weekend'),
+            { kind: 'user-text', id: 'follow', localId: 'follow-input', seq: 5, createdAt: 5000, text, meta: meta('completed') },
+            { kind: 'agent-event', id: 'card', localId: null, seq: 6, createdAt: 6000, event: { type: 'worker-update', followInputLocalId: 'follow-input',
+                update: { v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'published', wake: 'published', headline: 'The itinerary is ready', canInspect: false } } },
+        ]);
+        // The real page reader produces the earlier row, so what it keeps of the input is part of this.
+        fetchUserMessageHistoryPageMock.mockResolvedValueOnce(await fetchUserMessageHistoryPage({ sessionId: 'session-1', sessionEncryptionMode: 'plain',
+            getSessionEncryption: () => null, request: async () => ({ ok: true, status: 200, json: async () => ({ hasMore: false, nextBeforeSeq: null, messages: [
+                { id: 'earlier', seq: 2, localId: null, createdAt: 2000, messageRole: 'user',
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text }, meta: meta('failed') } } }] }) }) as Response }));
+
+        const { useSessionTranscriptNavigationEntries } = await import('./useSessionTranscriptNavigationEntries');
+        const rendered = await renderHook(() => useSessionTranscriptNavigationEntries('session-1'));
+        await drainRemoteHistoryPaging();
+        const names = () => rendered.getCurrent().transcriptNavigationEntries.map((entry) => entry.promptPreview);
+        expect(names()).toEqual([
+            'Prepare the itinerary failed',
+            'Plan the weekend',
+            'Prepare the itinerary published · The itinerary is ready',
+        ]);
+
+        await act(async () => { storage.setState({ sessions: { worker: worker('Weekend itinerary') } }); });
+        expect(names()[2]).toBe('Weekend itinerary published · The itinerary is ready');
     });
 
     it('stops paging at the bounded page cap', async () => {

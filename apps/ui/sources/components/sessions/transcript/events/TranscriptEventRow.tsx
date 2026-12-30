@@ -65,7 +65,7 @@ import { WorkerUpdateCard } from '@/components/sessions/work/WorkerUpdateCard';
 import { useSessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { describeWorkKind } from '@/components/sessions/work/workerKindGlyphs';
+import { describeFollowInputSource } from './followInputWords';
 import { describeWorkerUpdateState } from '@/components/work/status/resolveWorkStatusTone';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { followInputNeedsYou } from '@/sync/domains/session/input/hostAuthoredInput';
@@ -132,10 +132,7 @@ export function TranscriptFollowSourceNotice(props: Readonly<{
     const { original } = props.followInput;
     const sourceSessionId = 'sourceSessionId' in original ? original.sourceSessionId : '';
     const source = useSessionDisplayNameSource(sourceSessionId, props.serverId);
-    const name = 'sourceSessionId' in original
-        ? sessionDisplayTitle(source, props.serverId)
-        : describeWorkKind(original.source.kind);
-    return <TranscriptEventRow event={{ type: 'message', message: name ? t('message.provenanceFrom', { source: name }) : t('message.provenanceFromOtherSession') }}
+    return <TranscriptEventRow event={{ type: 'message', message: describeFollowInputSource(props.followInput, sessionDisplayTitle(source, props.serverId)) }}
         noticeState={followInputNeedsYou(props.followInput)
             ? describeWorkerUpdateState({ workerKind: 'session', ownerState: 'needs_input', wake: 'needs_you' }) : undefined}
         noticeCount={props.count}

@@ -1,5 +1,7 @@
 import { buildMessageRouteId, isTranscriptPermissionProjection } from "@happier-dev/session-core/messages";
 import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { describeFollowInputLine, readFollowInputSourceSessionId } from '../events/followInputWords';
 import { prepareTranscriptMessageBody } from '../messageDisplayText';
 import type { Message } from "@happier-dev/session-core/messages";
 import type { SessionMessageHistoryRemoteRow } from '@/sync/engine/sessions/fetchUserMessageHistoryPage';
@@ -92,9 +94,62 @@ function buildLoadedMessageRow(
         createdAtMs: normalizeFiniteInteger(message.createdAt),
         loaded: true,
         ...(contextSegment ? { contextSegment } : {}),
+        ...followFactsForMessage(message),
         tool: toolFactsForMessage(message),
         preNormalized: true,
     };
+}
+
+/** The loaded facts a followed update's name is made from: the input itself, or the report card that shows it. */
+function followFactsForMessage(message: Message): Pick<TranscriptNavigationLoadedMessage, 'followInput' | 'followCard' | 'localId'> {
+    if (message.kind === 'user-text') {
+        const followInput = readHostFollowInputMeta(message.meta);
+        return followInput ? { followInput, ...(message.localId ? { localId: message.localId } : {}) } : {};
+    }
+    if (message.kind === 'agent-event' && message.event.type === 'worker-update' && message.event.followInputLocalId) {
+        return { followCard: { inputLocalId: message.event.followInputLocalId, update: message.event.update } };
+    }
+    return {};
+}
+
+const NO_SOURCE_SESSIONS: readonly string[] = [];
+
+/** The Sessions whose names the followed updates in these rows need, each once. */
+export function readTranscriptNavigationFollowSources(
+    ...groups: readonly (readonly TranscriptNavigationLoadedMessage[])[]
+): readonly string[] {
+    let sources: Set<string> | undefined;
+    for (const rows of groups) for (const row of rows) {
+        const sessionId = row.followInput ? readFollowInputSourceSessionId(row.followInput) : null;
+        if (sessionId) (sources ??= new Set()).add(sessionId);
+    }
+    return sources ? [...sources] : NO_SOURCE_SESSIONS;
+}
+
+export type TranscriptNavigationNamedRows = WeakMap<TranscriptNavigationLoadedMessage, TranscriptNavigationLoadedMessage>;
+
+/**
+ * Names the followed updates as their report cards do. Rows without one keep their array and their identity, and a
+ * named row keeps its identity while its words are the same, so an arrival derives only its own turn.
+ */
+export function nameTranscriptNavigationFollowRows(
+    rows: readonly TranscriptNavigationLoadedMessage[],
+    sessionTitles: ReadonlyMap<string, string | null>,
+    named: TranscriptNavigationNamedRows,
+): readonly TranscriptNavigationLoadedMessage[] {
+    if (!rows.some(row => row.followInput)) return rows;
+    const cards = new Map(rows.flatMap(row => row.followCard ? [[row.followCard.inputLocalId, row.followCard.update] as const] : []));
+    return rows.map(row => {
+        if (!row.followInput) return row;
+        const sessionId = readFollowInputSourceSessionId(row.followInput);
+        const text = normalizeTranscriptNavigationTextPreview(describeFollowInputLine(row.followInput,
+            sessionId ? sessionTitles.get(sessionId) ?? null : null, row.localId ? cards.get(row.localId) : undefined));
+        const before = named.get(row);
+        if (before?.text === text) return before;
+        const next = { ...row, text };
+        named.set(row, next);
+        return next;
+    });
 }
 
 /**
@@ -146,6 +201,7 @@ export function buildTranscriptNavigationRemoteMessages(params: Readonly<{
             text,
             createdAtMs: normalizeFiniteInteger(row.createdAt),
             loaded: false,
+            ...(row.followInput ? { followInput: row.followInput } : {}),
             preNormalized: true,
         });
     }
