@@ -118,35 +118,48 @@ const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
     );
 });
 
-/** The job's pieces in the List, in the groups the Board has as columns: the first of each, and how many more there are. */
+/**
+ * The job's pieces in the List, in the groups the Board has as columns: the first of each, and how many more there
+ * are. Whoever is on no piece stands under the pieces of the same group.
+ */
 export const WorkPieceSection = React.memo(function WorkPieceSection(props: Readonly<{
     projection: WorkProjection; onOpenItem: (item: WorkItem) => void;
+    agents?: ReadonlyMap<PieceGroup, readonly WorkItem[]>;
+    renderAgents?: (column: PieceGroup, agents: readonly WorkItem[]) => React.ReactNode;
+    /** One operation on everybody at work, beside that heading. */
+    workingAction?: React.ReactNode;
 }>) {
-    const { projection } = props;
+    const { agents, projection, renderAgents } = props;
     const open = useOpenWorkPiece(props.onOpenItem);
     // What went wrong and what could start stand before the others of their group.
     const pieces = React.useMemo(() => PIECE_GROUP_ORDER.flatMap(group => projection.pieces.filter(piece => piece.group === group)), [projection.pieces]);
     const itemByKey = React.useMemo(() => indexWorkItems(projection), [projection]);
-    return <>{PIECE_COLUMNS.map(column => <WorkPieceGroup key={column} column={column} pieces={pieces} itemByKey={itemByKey} onOpen={open} />)}</>;
+    return <>{PIECE_COLUMNS.map(column => <WorkPieceGroup key={column} column={column} pieces={pieces} itemByKey={itemByKey} onOpen={open}
+        agentCount={agents?.get(column)?.length ?? 0} action={column === 'working' ? props.workingAction : undefined}>
+        {agents?.has(column) ? renderAgents?.(column, agents.get(column)!) : null}
+    </WorkPieceGroup>)}</>;
 });
 
 function WorkPieceGroup(props: Readonly<{
     column: PieceGroup; pieces: readonly WorkPiece[]; itemByKey: ReadonlyMap<string, WorkItem>;
     onOpen: (piece: WorkPiece, workers: readonly WorkItem[]) => void;
+    agentCount: number; action?: React.ReactNode; children?: React.ReactNode;
 }>) {
-    const { column, itemByKey } = props;
+    const { agentCount, column, itemByKey } = props;
     const theme = useWorkTheme();
     const [shown, setShown] = React.useState(FIRST_ROWS);
     const pieces = props.pieces.filter(({ group }) => pieceColumn(group) === column);
-    if (pieces.length === 0) return null;
+    if (pieces.length + agentCount === 0) return null;
     const rest = pieces.length - shown;
     return (
-        <WorkSection testID={`session-work-piece-section:${column}`} title={describePieceGroup(column)} count={pieces.length} countMode="quiet">
+        <WorkSection testID={`session-work-piece-section:${column}`} title={describePieceGroup(column)} countMode="quiet" action={props.action}
+            count={agentCount === 0 ? pieces.length : `${pieces.length} ${t('sessionWork.board.andAgents', { agents: t('sessionWork.board.agents', { count: agentCount }) })}`}>
             {pieces.slice(0, shown).map(piece => <WorkPieceRow key={piece.key} piece={piece} workers={readPieceWorkers(piece, itemByKey)} onOpen={props.onOpen} />)}
             {rest > 0 ? (
                 <HappierWorkDisclosureLine testID={`session-work-piece-section-more:${column}`} label={t('sessionWork.showMore', { count: Math.min(rest, MORE_ROWS) })}
                     onPress={() => setShown(count => count + MORE_ROWS)} theme={theme} host={WORK_HOST} />
             ) : null}
+            {props.children}
         </WorkSection>
     );
 }

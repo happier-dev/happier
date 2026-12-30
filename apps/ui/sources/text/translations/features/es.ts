@@ -19666,6 +19666,7 @@ const es: typeof en = {
         more: ({ count }: { count: string }) => `${count} más`,
         agents: ({ count }: { count: number }) => count === 1 ? '1 agente' : `${count} agentes`,
         andAgents: ({ agents }: { agents: string }) => `y ${agents}`,
+        moreAgents: ({ count }: { count: number }) => count === 1 ? `Mostrar ${count} agente más` : `Mostrar ${count} agentes más`,
         last: ({ name }: { name: string }) => `Último: ${name}`,
         all: ({ count }: { count: string }) => `Los ${count}`,
         allColumns: 'Todas las columnas',

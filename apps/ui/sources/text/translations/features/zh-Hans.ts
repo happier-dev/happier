@@ -19652,6 +19652,7 @@ const zhHans: typeof en = {
         more: ({ count }: { count: string }) => `还有 ${count} 个`,
         agents: ({ count }: { count: number }) => count === 1 ? '1 个代理' : `${count} 个代理`,
         andAgents: ({ agents }: { agents: string }) => `以及 ${agents}`,
+        moreAgents: ({ count }: { count: number }) => `再显示 ${count} 个代理`,
         last: ({ name }: { name: string }) => `最近：${name}`,
         all: ({ count }: { count: string }) => `全部 ${count}`,
         allColumns: '所有列',

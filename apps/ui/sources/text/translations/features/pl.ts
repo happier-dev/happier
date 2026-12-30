@@ -19799,6 +19799,7 @@ const pl: typeof en = {
         more: ({ count }: { count: string }) => `Jeszcze ${count}`,
         agents: ({ count }: { count: number }) => count === 1 ? '1 agent' : `Agenci: ${count}`,
         andAgents: ({ agents }: { agents: string }) => `i ${agents}`,
+        moreAgents: ({ count }: { count: number }) => `Pokaż więcej agentów: ${count}`,
         last: ({ name }: { name: string }) => `Ostatnio: ${name}`,
         all: ({ count }: { count: string }) => `Wszystkie ${count}`,
         allColumns: 'Wszystkie kolumny',

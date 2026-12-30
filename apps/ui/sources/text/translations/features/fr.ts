@@ -19804,6 +19804,7 @@ const fr: typeof en = {
         more: ({ count }: { count: string }) => `${count} de plus`,
         agents: ({ count }: { count: number }) => count === 1 ? '1 agent' : `${count} agents`,
         andAgents: ({ agents }: { agents: string }) => `et ${agents}`,
+        moreAgents: ({ count }: { count: number }) => count === 1 ? `Afficher ${count} autre agent` : `Afficher ${count} autres agents`,
         last: ({ name }: { name: string }) => `Dernier : ${name}`,
         all: ({ count }: { count: string }) => `Les ${count}`,
         allColumns: 'Toutes les colonnes',

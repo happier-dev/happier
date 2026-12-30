@@ -19767,6 +19767,7 @@ const ca: typeof en = {
         more: ({ count }: { count: string }) => `${count} més`,
         agents: ({ count }: { count: number }) => count === 1 ? '1 agent' : `${count} agents`,
         andAgents: ({ agents }: { agents: string }) => `i ${agents}`,
+        moreAgents: ({ count }: { count: number }) => count === 1 ? `Mostra ${count} agent més` : `Mostra ${count} agents més`,
         last: ({ name }: { name: string }) => `Últim: ${name}`,
         all: ({ count }: { count: string }) => `Tots ${count}`,
         allColumns: 'Totes les columnes',

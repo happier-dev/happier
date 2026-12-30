@@ -173,6 +173,7 @@ export const en = {
         more: ({ count }: { count: string }) => `${count} more`,
         agents: ({ count }: { count: number }) => count === 1 ? '1 agent' : `${count} agents`,
         andAgents: ({ agents }: { agents: string }) => `and ${agents}`,
+        moreAgents: ({ count }: { count: number }) => count === 1 ? `Show ${count} more agent` : `Show ${count} more agents`,
         last: ({ name }: { name: string }) => `Last: ${name}`,
         all: ({ count }: { count: string }) => `All ${count}`,
         allColumns: 'All columns',

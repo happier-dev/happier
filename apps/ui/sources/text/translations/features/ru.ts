@@ -19809,6 +19809,7 @@ const ru: typeof en = {
         more: ({ count }: { count: string }) => `Ещё ${count}`,
         agents: ({ count }: { count: number }) => count === 1 ? '1 агент' : `Агентов: ${count}`,
         andAgents: ({ agents }: { agents: string }) => `и ${agents}`,
+        moreAgents: ({ count }: { count: number }) => `Показать ещё агентов: ${count}`,
         last: ({ name }: { name: string }) => `Последнее: ${name}`,
         all: ({ count }: { count: string }) => `Все ${count}`,
         allColumns: 'Все столбцы',

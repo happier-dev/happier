@@ -19673,6 +19673,7 @@ const zhHant: typeof en = {
         more: ({ count }: { count: string }) => `還有 ${count} 個`,
         agents: ({ count }: { count: number }) => count === 1 ? '1 個代理' : `${count} 個代理`,
         andAgents: ({ agents }: { agents: string }) => `以及 ${agents}`,
+        moreAgents: ({ count }: { count: number }) => `再顯示 ${count} 個代理`,
         last: ({ name }: { name: string }) => `最近：${name}`,
         all: ({ count }: { count: string }) => `全部 ${count}`,
         allColumns: '所有欄',

@@ -19712,6 +19712,7 @@ const ja: typeof en = {
         more: ({ count }: { count: string }) => `ほか ${count} 件`,
         agents: ({ count }: { count: number }) => count === 1 ? '1 エージェント' : `${count} エージェント`,
         andAgents: ({ agents }: { agents: string }) => `+ ${agents}`,
+        moreAgents: ({ count }: { count: number }) => `エージェントをさらに ${count} 件表示`,
         last: ({ name }: { name: string }) => `最後: ${name}`,
         all: ({ count }: { count: string }) => `${count}件すべて`,
         allColumns: 'すべての列',

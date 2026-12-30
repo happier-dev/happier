@@ -62,7 +62,7 @@ import { useSessionSelector, useSessionTranscriptLoaded } from '@/sync/store/hoo
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { HappierSurfaceStateFit, HappierWorkDisclosureLine, HAPPIER_WORK_PANE_METRICS, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HappierSurfaceStateFit, HappierWorkDisclosureLine, HAPPIER_WORK_PANE_METRICS, happierPageTextMetrics, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
@@ -92,6 +92,7 @@ import { SessionWorkProgress } from './SessionWorkProgress';
 import { WORK_MESSAGE_FIELD_SPACE, WorkMessageField } from './WorkMessageField';
 import { useWorkSelection } from './workSelection';
 import { WorkPieceSection } from './WorkPieceRow';
+import { groupWorkByColumn } from './workBoardEntries';
 import { filterWorkProjection, isOnWorkPiece, selectWorkPieces } from './workPieces';
 import { useWorkShow } from './WorkShowFilter';
 import { SessionWorkMapView } from './SessionWorkMapView';
@@ -726,7 +727,14 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const helperRowKeys = React.useMemo(() => crewTree || !stateGroups ? null
         : new Set(show === 'work' ? [] : [...stateGroups.needsYou, ...stateGroups.working, ...stateGroups.recent].map(({ key }) => key)), [crewTree, show, stateGroups]);
     const recentCount = stateGroups?.recent.length ?? 0;
-    const recentFolds = stateGroups !== null && readVisibleWorkItems(stateGroups.recent, RECENT_COLLAPSED_ROWS, recentExpanded).length < recentCount;
+    // Beside pieces the List has one set of groups: whoever is on none of them stands under the pieces of the same group.
+    const agentsByColumn = React.useMemo(() => stateGroups && show === 'everything' && crewTree === null && projection && projection.pieces.length > 0
+        ? groupWorkByColumn([...stateGroups.needsYou, ...stateGroups.working, ...stateGroups.recent]) : null, [crewTree, projection, show, stateGroups]);
+    const [openColumns, setOpenColumns] = React.useState<ReadonlySet<PieceGroup>>(NO_COLUMNS);
+    const shownRecent = React.useMemo(() => agentsByColumn
+        ? [...agentsByColumn].flatMap(([column, items]) => readVisibleWorkItems(items, COLUMN_AGENT_ROWS, recentExpanded || openColumns.has(column)))
+        : readVisibleWorkItems(stateGroups?.recent ?? EMPTY_ITEMS, RECENT_COLLAPSED_ROWS, recentExpanded), [agentsByColumn, openColumns, recentExpanded, stateGroups]);
+    const recentFolds = agentsByColumn ? shownRecent.length < [...agentsByColumn.values()].reduce((count, { length }) => count + length, 0) : shownRecent.length < recentCount;
     // The digest repeats a Session row only where the lab does: one that needs you. A Working or Recent
     // row the list above already shows is not drawn twice (the Map shows no rows, so there it is).
     const listedQuietSessionIds = React.useMemo(() => {
@@ -739,12 +747,12 @@ export const SessionWorkView = React.memo((props: Readonly<{
         for (const item of [
             ...(fullStateGroups?.working ?? []),
             ...crewRecent,
-            ...readVisibleWorkItems(stateGroups.recent, RECENT_COLLAPSED_ROWS, recentExpanded),
+            ...shownRecent,
         ]) {
             if (item.open.kind === 'session') ids.add(item.open.sessionId);
         }
         return ids;
-    }, [fullStateGroups, recentExpanded, showsBoard, showsTimeline, stateGroups, view, workMap]);
+    }, [fullStateGroups, shownRecent, showsBoard, showsTimeline, stateGroups, view, workMap]);
     const showAllRecent = React.useCallback((): CurrentSessionPresentationIntentResultV1 => {
         if (!presented || view !== 'list' || recentCount === 0) return { status: 'unavailable' };
         if (!recentFolds) return { status: 'unchanged' };
@@ -782,6 +790,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
         });
         return byKey;
     }, [stateGroups]);
+    const stopAll = crewTree === null && fullStateGroups && session && sessionServerId
+        ? <SessionCrewStopAll sessionId={props.sessionId} serverId={sessionServerId} groups={fullStateGroups} inner={NO_CREW_ROWS} leadsCrew
+            title={sessionNameInCrew(session, roles, sessionServerId)} /> : undefined;
     // Sections without agent-roster rows (Needs you, Archived, etc.) never read streaming
     // `session` or `activityPreviewById`; keep their roster prop stable so React.memo skips them.
     const stableRoster = React.useMemo<WorkRoster>(() => ({
@@ -1021,8 +1032,13 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     ) : view === 'map' && workMap && projection ? (
                         <SessionWorkMapView map={workMap} projection={shownWork ?? projection} showFacts={false} agentsOnly={show === 'agents'} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} />
                     ) : stateGroups ? (<>
-                        {projection && show !== 'agents' ? <WorkPieceSection projection={projection} onOpenItem={pressItem} /> : null}
-                        {show === 'work' ? null : WORK_STATE_SECTIONS.map((section) => (
+                        {projection && show !== 'agents' ? <WorkPieceSection projection={projection} onOpenItem={pressItem} agents={agentsByColumn ?? undefined}
+                            workingAction={agentsByColumn ? stopAll : undefined}
+                            renderAgents={(column, items) => <WorkStateRows items={items} titleTailStartByKey={titleTailStartByKey}
+                                collapsedRows={COLUMN_AGENT_ROWS} expanded={recentExpanded || openColumns.has(column)} agentsAside
+                                onShowAll={() => setOpenColumns(open => new Set([...open, column]))} testID={`session-work-agents-${column}`}
+                                roster={sectionHasRosterSegment(items, agentRowByEntryId) ? liveRoster : stableRoster} />} /> : null}
+                        {show === 'work' ? null : WORK_STATE_SECTIONS.filter(({ key }) => agentsByColumn === null || key === 'archived').map((section) => (
                             <WorkStateSection
                                 key={section.key}
                                 section={section}
@@ -1032,9 +1048,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                                 // Workflow runs are still arriving and nothing else is shown: Working keeps
                                 // its place instead of claiming nothing is going.
                                 loading={section.key === 'working' && holdWorkingPlace}
-                                action={section.key === 'working' && crewTree === null && fullStateGroups && session && sessionServerId
-                                    ? <SessionCrewStopAll sessionId={props.sessionId} serverId={sessionServerId} groups={fullStateGroups} inner={NO_CREW_ROWS} leadsCrew
-                                        title={sessionNameInCrew(session, roles, sessionServerId)} /> : undefined}
+                                action={section.key === 'working' ? stopAll : undefined}
                                 titleTailStartByKey={titleTailStartByKey}
                                 roster={sectionHasRosterSegment(stateGroups[section.key], agentRowByEntryId) ? liveRoster : stableRoster}
                             />
@@ -1136,6 +1150,9 @@ type WorkStateSectionSpec = Readonly<{
 }>;
 
 const RECENT_COLLAPSED_ROWS = 4;
+/** How many of those on no piece stand under a group's pieces before one press shows the rest. */
+const COLUMN_AGENT_ROWS = 3;
+const NO_COLUMNS: ReadonlySet<PieceGroup> = new Set();
 
 /** One list of what goes on: a helper that waits for the person leads it, and its own row says so. */
 function listWaitingFirst(groups: WorkStateGroups | null): WorkStateGroups | null {
@@ -1222,21 +1239,8 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
     action?: React.ReactNode;
     disclosure?: Readonly<{ expanded: boolean; showAll: () => void }>;
 }>) {
-    const workTheme = useWorkTheme();
     const { section, items, roster } = props;
     const [localExpanded, setExpanded] = React.useState(false);
-    const expanded = props.disclosure?.expanded ?? localExpanded;
-    const visibleItems = React.useMemo(
-        () => readVisibleWorkItems(items, section.collapsedRows, expanded),
-        [items, section.collapsedRows, expanded],
-    );
-    const hiddenCount = items.length - visibleItems.length;
-    const { rowByEntryId } = roster;
-    const segments = React.useMemo(
-        () => segmentWorkItems(visibleItems, rowByEntryId),
-        [rowByEntryId, visibleItems],
-    );
-    const itemByEntryId = React.useMemo(() => new Map(items.flatMap(item => item.open.kind === 'agent_activity' ? [[item.open.entryId, item] as const] : [])), [items]);
     const showAll = React.useCallback(() => setExpanded(true), []);
     return items.length > 0 || props.loading ? (
         <WorkSection
@@ -1247,6 +1251,40 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
             loading={props.loading}
             action={props.action}
         >
+            <WorkStateRows items={items} archived={section.key === 'archived'} loadArchivedRowContent={props.loadArchivedRowContent}
+                titleTailStartByKey={props.titleTailStartByKey} roster={roster} collapsedRows={section.collapsedRows}
+                expanded={props.disclosure?.expanded ?? localExpanded} onShowAll={props.disclosure?.showAll ?? showAll}
+                testID={`session-work-state-${section.key}`} />
+        </WorkSection>
+    ) : null;
+});
+
+/** The rows of one group of work, each through its own row, and the way to those that are folded. */
+const WorkStateRows = React.memo(function WorkStateRows(props: Readonly<{
+    items: readonly WorkItem[];
+    archived?: boolean;
+    loadArchivedRowContent?: boolean;
+    titleTailStartByKey: ReadonlyMap<string, number>;
+    roster: WorkRoster;
+    collapsedRows: number | null;
+    expanded: boolean;
+    /** They stand beside pieces, so what is folded is named. */
+    agentsAside?: boolean;
+    onShowAll: () => void;
+    testID: string;
+}>) {
+    const workTheme = useWorkTheme();
+    const { collapsedRows, expanded, items, roster } = props;
+    const visibleItems = React.useMemo(() => readVisibleWorkItems(items, collapsedRows, expanded), [items, collapsedRows, expanded]);
+    const hiddenCount = items.length - visibleItems.length;
+    const { rowByEntryId } = roster;
+    const segments = React.useMemo(
+        () => segmentWorkItems(visibleItems, rowByEntryId),
+        [rowByEntryId, visibleItems],
+    );
+    const itemByEntryId = React.useMemo(() => new Map(items.flatMap(item => item.open.kind === 'agent_activity' ? [[item.open.entryId, item] as const] : [])), [items]);
+    return (
+        <>
             {props.loadArchivedRowContent ? <ArchivedWorkRowDemand items={visibleItems} serverId={roster.serverId} /> : null}
             {segments.map((segment) => (
                 segment.kind === 'item' ? (
@@ -1254,7 +1292,7 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
                         key={segment.item.key}
                         item={segment.item}
                         titleTailStart={props.titleTailStartByKey.get(segment.item.key)}
-                        trailingAccessory={section.key === 'archived' && segment.item.open.kind === 'session' ? (
+                        trailingAccessory={props.archived && segment.item.open.kind === 'session' ? (
                             <WorkRowUnarchive sessionId={segment.item.open.sessionId} serverId={roster.serverId} title={segment.item.title} />
                         ) : undefined}
                         onOpen={roster.onOpenItem}
@@ -1281,15 +1319,15 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
             ))}
             {hiddenCount > 0 ? (
                 <HappierWorkDisclosureLine
-                    testID={`session-work-state-${section.key}-more`}
-                    label={t('sessionWork.showMore', { count: hiddenCount })}
-                    onPress={props.disclosure?.showAll ?? showAll}
+                    testID={`${props.testID}-more`}
+                    label={props.agentsAside ? t('sessionWork.board.moreAgents', { count: hiddenCount }) : t('sessionWork.showMore', { count: hiddenCount })}
+                    onPress={props.onShowAll}
                     theme={workTheme}
                     host={WORK_HOST}
                 />
             ) : null}
-        </WorkSection>
-    ) : null;
+        </>
+    );
 });
 
 function ApprovalReviewerSheet(props: CustomModalInjectedProps & Readonly<{

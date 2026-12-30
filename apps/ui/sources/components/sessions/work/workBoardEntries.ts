@@ -1,5 +1,6 @@
 import { resolvePieceGroup, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
 
+import { pieceColumn } from '@/components/work/status/workStatusBuckets';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 
 import { readWorkItemGroupInput } from './workBoardProjection';
@@ -15,6 +16,22 @@ const EMPTY_BOARD: readonly WorkBoardEntry[] = Object.freeze([]);
 export function indexWorkItems(projection: WorkProjection): ReadonlyMap<string, WorkItem> {
     return new Map([projection.sessions, projection.workflows, projection.backgroundRuns, projection.agents, projection.projectCommands]
         .flatMap(section => section.map(item => [item.key, item] as const)));
+}
+
+/** Work that belongs to no piece, by the column it stands in. */
+export function groupWorkByColumn(items: readonly WorkItem[]): ReadonlyMap<PieceGroup, readonly WorkItem[]> {
+    const columns = new Map<PieceGroup, WorkItem[]>();
+    for (const item of items) {
+        const group = resolvePieceGroup(readWorkItemGroupInput(item));
+        if (group === null) continue;
+        const column = pieceColumn(group);
+        const members = columns.get(column);
+        // Under a lead that stands in another column there is nothing to stand in from.
+        const placed = item.level === 0 || members?.some(({ key }) => key === item.parentKey) ? item : { ...item, level: 0 };
+        if (members) members.push(placed);
+        else columns.set(column, [placed]);
+    }
+    return columns;
 }
 
 /** Everybody on a piece, then whom it was given to. */

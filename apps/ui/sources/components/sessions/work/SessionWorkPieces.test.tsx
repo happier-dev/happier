@@ -109,6 +109,15 @@ describe('pieces and agents in the views of a Session’s work', () => {
         expect([group('needs_you').includes('Checkout'), group('working').includes('Basket'), group('done').includes('Pictures')]).toEqual([true, true, true]);
         await pressTestInstanceAsync(screen.findByTestId(`session-work-piece:${pictures.key}`)!);
         expect(routerPush).toHaveBeenCalledWith('/tasks/Pictures');
+
+        // Whoever is on no piece stands under the pieces of the same group, also where there is no piece.
+        const { groupWorkByColumn } = await import('./workBoardEntries');
+        const agents = groupWorkByColumn(projection.agents.filter(({ title }) => title === 'reader' || title === 'second-look'));
+        await screen.update(<WorkPieceSection projection={{ ...projection, pieces: projection.pieces.filter(piece => piece !== pictures) }} onOpenItem={() => {}}
+            agents={agents} renderAgents={(_, items) => items.map(({ key, title }) => <React.Fragment key={key}>{title}</React.Fragment>)} />);
+        expect(group('working')).toMatch(/Basket.*reader/);
+        expect(group('working')).not.toContain('second-look');
+        expect(group('done')).toContain('second-look');
         await screen.unmount();
     }, 180_000);
 

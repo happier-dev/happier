@@ -19770,6 +19770,7 @@ const de: typeof en = {
         more: ({ count }: { count: string }) => `${count} weitere`,
         agents: ({ count }: { count: number }) => count === 1 ? '1 Agent' : `${count} Agenten`,
         andAgents: ({ agents }: { agents: string }) => `und ${agents}`,
+        moreAgents: ({ count }: { count: number }) => count === 1 ? `${count} weiteren Agenten anzeigen` : `${count} weitere Agenten anzeigen`,
         last: ({ name }: { name: string }) => `Zuletzt: ${name}`,
         all: ({ count }: { count: string }) => `Alle ${count}`,
         allColumns: 'Alle Spalten',
