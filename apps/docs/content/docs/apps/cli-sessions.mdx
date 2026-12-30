@@ -174,6 +174,10 @@ instances of the [CLI automation contract](/apps/cli#cli-automation-contract),
 which also fixes the JSON envelope, stdout purity, `0`/`1`/`2` exit codes,
 cancellation, and jq pipelines that preserve failure status.
 
+In current 0.3 development, add `--wait` to `happier session create --prompt "text"`
+to wait for and print the Agent’s first reply. With `--json`, read the reply
+from `data.initialTurn.text` when `data.initialTurn.kind` is `final_text`.
+
 In current 0.3 development, if `hdev spawn --wait --json` creates a Session and
 the idle wait fails, the command exits with the wait error in `error.code` and
 the existing Session ID in `error.sessionId`. Use that ID with `hdev session

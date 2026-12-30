@@ -9,7 +9,7 @@ import {
   SessionSpawnNewMachineActionResultV1Schema,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invalidCommandArguments, hasFlag } from '@/cli/commands/shared/argvFlags';
-import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { printJsonEnvelope, writeJsonStdout, writeLineAndWaitForStdout } from '@/cli/output/jsonEnvelope';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
@@ -32,6 +32,10 @@ import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const SESSION_CREATE_USAGE = `Usage: ${SESSION_HELP_LINES.create}`;
 
+type SessionCreateWaitResult = NormalizedCliActionExecuteResult & Readonly<{
+  initialTurn?: Extract<SessionInputResultV1, { kind: 'final_text' | 'terminal_no_result' }>;
+}>;
+
 function hasSpawnNonce(details: unknown): boolean {
   return Boolean(details && typeof details === 'object'
     && (details as { accepted?: unknown }).accepted === true
@@ -46,7 +50,7 @@ async function waitForInitialTurn(params: Readonly<{
   input: Exclude<SessionSpawnNewInitialInputDispositionV1, { status: 'notRequested' }>;
   timeoutSeconds: number;
   signal?: AbortSignal;
-}>): Promise<NormalizedCliActionExecuteResult> {
+}>): Promise<SessionCreateWaitResult> {
   const { input } = params;
   if (input.status === 'rejected') return { ok: false, errorCode: input.code };
   if (params.credentials.credentialProvenance === 'api_token') {
@@ -77,7 +81,7 @@ async function waitForInitialTurn(params: Readonly<{
 function projectInitialTurn(
   input: Exclude<SessionSpawnNewInitialInputDispositionV1, { status: 'notRequested' }>,
   result: SessionInputResultV1,
-): NormalizedCliActionExecuteResult {
+): SessionCreateWaitResult {
   switch (result.kind) {
     case 'failed':
       return {
@@ -98,7 +102,7 @@ function projectInitialTurn(
         };
     case 'final_text':
     case 'terminal_no_result':
-      return { ok: true, data: result };
+      return { ok: true, initialTurn: result };
   }
 }
 
@@ -326,7 +330,7 @@ export async function cmdSessionCreate(
 
   if (waitTimeoutSeconds !== undefined) {
     const input = created.initialInput;
-    const wait = input.status === 'notRequested'
+    const wait: Promise<SessionCreateWaitResult> = input.status === 'notRequested'
       ? executeSessionWaitAction({ executor, sessionId: created.sessionId, timeoutSeconds: waitTimeoutSeconds })
       : credentials
         ? waitForInitialTurn({
@@ -337,7 +341,7 @@ export async function cmdSessionCreate(
           timeoutSeconds: waitTimeoutSeconds,
           signal: deps.signal,
         })
-        : (async (): Promise<NormalizedCliActionExecuteResult> => {
+        : (async (): Promise<SessionCreateWaitResult> => {
           if (input.status === 'rejected') return { ok: false, errorCode: input.code };
           const waited = normalizeActionExecuteResult(await executor.execute(
             'session.input.result.get',
@@ -374,11 +378,17 @@ export async function cmdSessionCreate(
     })) {
       return;
     }
+    const { initialTurn } = waitResult;
     if (json) {
-      await printJsonEnvelope({ ok: true, kind: 'session_create', data: output });
+      await printJsonEnvelope({
+        ok: true,
+        kind: 'session_create',
+        data: initialTurn ? { ...output, initialTurn } : output,
+      });
       return;
     }
     if (input.status === 'notRequested') printSessionWaitSuccess();
+    else if (initialTurn?.kind === 'final_text') await writeLineAndWaitForStdout(initialTurn.text);
     else console.log(chalk.green('✓'), 'initial turn completed');
     return;
   }
