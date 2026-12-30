@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
+import { requireAccountStorage, type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { z } from 'zod/v4';
 
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
@@ -67,6 +67,17 @@ function associatedWork({ repo, workArtifactId }: Readonly<{ repo?: unknown; wor
     if (repo && workArtifactId) return undefined;
     if (repo) return designRepoWorkRef.parse(repo);
     if (workArtifactId) return { serverId, artifactId: workArtifactId };
+}
+
+export async function readHomeDesignPreviewWorkArtifactId(
+    storage: Pick<PluginAccountStorageScope, 'collection'>,
+    preview: Readonly<{ serverId: string; artifactId: string }>,
+    signal?: AbortSignal,
+): Promise<string | undefined> {
+    const association = await storage.collection(designPreviewSources).get(preview.artifactId, { signal });
+    if (!association || association.value.cloudDestination) return undefined;
+    const work = associatedWork(association.value, preview.serverId);
+    return work && 'artifactId' in work ? work.artifactId : undefined;
 }
 
 type PreviewWork = Awaited<ReturnType<typeof openWork>>;

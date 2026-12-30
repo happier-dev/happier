@@ -348,6 +348,7 @@ export async function updateArtifactPublicReviewSettingsV1<T>(
 export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & Readonly<{
   read: (artifactId: string, signal: AbortSignal | undefined,
     projection: ArtifactPublicLinkReadProjectionV1) => Promise<ArtifactPublicLinkKeyholdingResourceV1 | null>;
+  readHomeDesignPreviewWorkArtifactId?: (previewArtifactId: string, signal?: AbortSignal) => Promise<string | undefined>;
   writeWorkflowPublicCopy?: (input: WorkflowPublicLinkCopyWriteV1) => Promise<void>;
   commitWorkflowPublicCopy?: <T>(input: WorkflowPublicLinkCopyWriteV1, publish: (mutation: WorkflowPublicShareCopyMutationV1) => Promise<Readonly<{
     result: T; revision: ArtifactRevisionV1;
@@ -503,7 +504,11 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     if (create.designSourceArtifactId !== undefined && resource.header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
       throw Object.assign(new Error('artifact_kind_not_shareable'), { code: 'artifact_kind_not_shareable' });
     }
-    const sourceArtifactId = workflowSource ? resource.artifactId : create.designSourceArtifactId;
+    let sourceArtifactId = workflowSource ? resource.artifactId : create.designSourceArtifactId;
+    if (sourceArtifactId === undefined && audience === 'anonymous' && params.readHomeDesignPreviewWorkArtifactId
+      && readDesignPreviewFrozenV1(resource.header)?.version !== undefined) {
+      sourceArtifactId = await params.readHomeDesignPreviewWorkArtifactId(resource.artifactId, args.signal);
+    }
     let publication = resource;
     let pendingCopy: WorkflowPublicLinkCopyWriteV1 | undefined;
     if (workflowSource) {

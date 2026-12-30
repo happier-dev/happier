@@ -80,6 +80,7 @@ import {
     preparePluginAccountCollectionContractV1,
     PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1,
     PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+    PluginCollectionGetRequestV1Schema,
     PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1,
     PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -182,6 +183,7 @@ const host = vi.hoisted(() => ({
     cloudRecipientCensus: null as PrivateLabelRecipientCensusResponseV1 | null,
     previewAssociationRows: [] as PluginCollectionRowV1[],
     previewAssociationReads: null as number | null,
+    previewAssociationGetUnavailable: false,
     previewAssociationWrites: [] as unknown[],
     designStorePosts: null as { path: string; body: unknown }[] | null,
     repositoryStoreRoute: null as ((request: import('@/dev/testkit/harness/actionHomesHttpHarness').ServedHomeRequest) => Response | undefined) | null,
@@ -362,7 +364,10 @@ async function serveHome(): Promise<void> {
                     return Response.json({ status: 'absent' });
                 }
                 if (request.path === PLUGIN_COLLECTION_GET_HTTP_PATH_V1) {
-                    return Response.json({ row: null, absenceEpoch: 0 });
+                    if (host.previewAssociationGetUnavailable) return Response.json({}, { status: 503 });
+                    const { rowId } = PluginCollectionGetRequestV1Schema.parse(request.body);
+                    const row = host.previewAssociationRows.find(entry => entry.rowId === rowId);
+                    return Response.json({ row: row ?? null, absenceEpoch: 0 });
                 }
                 if (request.path === PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1) {
                     host.previewAssociationWrites.push(request.body);
@@ -477,6 +482,12 @@ async function serveHome(): Promise<void> {
                         subject: { kind: 'artifact', id: signedInput.artifactId }, lookupId: signedInput.lookupId,
                         keyDerivation: 'fragment_v1',
                     } : request.body);
+                    if (host.document.header.kind === 'design_preview.v1' && input.workflowSourceArtifactId) {
+                        const work = host.workflowPublications.get(input.workflowSourceArtifactId);
+                        if (!work || work.ownerAccountId !== request.accountId) {
+                            return Response.json({ error: 'public_share_forbidden' }, { status: 403 });
+                        }
+                    }
                     // Like the Home, a Workflow copy mutation commits with its share and reports the copy's new revision.
                     const mutation = input.workflowCopyMutation;
                     const copy = mutation ? host.workflowPublications.get(input.subject.id) : undefined;
@@ -2617,6 +2628,92 @@ describe('DocumentShareSheet', () => {
             await screen?.unmount();
             await disposeDesign?.();
             host.previewAssociationReads = null;
+            host.previewAssociationRows = [];
+            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
+        }
+    });
+
+    it.each([
+        { association: 'Home Work', source: { workArtifactId: 'garden-work' }, workOwner: 'owner', expectedSource: 'garden-work' },
+        { association: 'deleted Work', source: { workArtifactId: 'garden-work' } },
+        { association: 'foreign Work', source: { workArtifactId: 'garden-work' }, workOwner: 'another-account' },
+        { association: 'Work with Design inactive', source: { workArtifactId: 'garden-work' }, workOwner: 'owner', installDesign: false },
+        { association: 'an unavailable association read', source: { workArtifactId: 'garden-work' }, workOwner: 'owner',
+            associationUnavailable: true, expectedSource: 'garden-work' },
+        { association: 'repo Work', source: { repo: { kind: 'repo', workspaceId: 'workspace', machineId: 'machine', path: '.happier/designs/garden/work.json' } } },
+        { association: 'Cloud Work', source: { workArtifactId: 'garden-work', cloudDestination: CLOUD_DESTINATION } },
+        { association: 'no Work', source: null, installDesign: true },
+        { association: 'no Work and no Design installation', source: null, installDesign: false },
+    ])('recreates a direct Home preview link for $association with the matching deletion scope', async ({
+        source, expectedSource, workOwner, installDesign = true, associationUnavailable = false,
+    }) => {
+        const previewId = 'wf-1';
+        if (workOwner) {
+            const work = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
+            host.workflowPublications.set('garden-work', {
+                ...storedArtifact('garden-work', work), ...projectArtifactStoredKind(deriveArtifactStoredKindV1(work.header)),
+                ownerAccountId: workOwner, access: workOwner === 'owner' ? 'owner' : 'view',
+            });
+        }
+        const sourceVersion = source && 'workArtifactId' in source ? 1 : undefined;
+        host.document = { header: { kind: 'design_preview.v1', title: 'Garden', unsplashPhotoDelivery: 'embedded', frozenAt: 1,
+            ...(sourceVersion === undefined ? {} : { sourceVersion }) }, body: '{}' };
+        host.previewAssociationReads = 0;
+        host.previewAssociationGetUnavailable = associationUnavailable;
+        if (source) {
+            const { manifest } = await import('@happier-dev/plugins-design');
+            const contribution = manifest.contributes?.accountCollections?.find(row => row.id === 'preview-sources');
+            if (!contribution) throw new Error('Missing Design Preview collection declaration');
+            const { normalized: contract } = preparePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
+            const row = encodePluginCollectionLogicalValueV1({ contract, value: { id: previewId, ...source },
+                isValidLogicalValue: value => value.id === previewId, encryptionMode: 'plain', writePolicy: null,
+                material: null, randomBytes: length => new Uint8Array(length) });
+            if (row.status !== 'encoded') throw new Error(row.reason);
+            host.previewAssociationRows = [{ rowId: row.rowId, content: row.content, projection: row.projection, revision: 1 }];
+        }
+        host.publicShare = { id: 'existing-preview-link', subject: { kind: 'artifact', id: previewId },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        let disposeDesign: (() => Promise<void>) | undefined;
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await activateWidgetHome();
+            vi.useRealTimers();
+            if (installDesign) {
+                disposeDesign = await installDesignForShare();
+            } else {
+                const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+                const lifetime = captureActiveServerAccountScopeLifetime();
+                if (!lifetime) throw new Error('Expected the restored Work Home Account');
+                replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+                    availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
+                } });
+            }
+            const sheet = await renderScreen(<DocumentShareSheet artifactId={previewId} kind="design_preview.v1" />);
+            screen = sheet;
+            await sheet.pressByTestIdAsync('document-share-public-link');
+            await waitForHomeGovernance(() => expect(sheet.findByTestId('session-public-link-turn-off')).not.toBeNull());
+            await sheet.pressByTestIdAsync('session-public-link-turn-off');
+            await answerNativeReview();
+            await waitForHomeGovernance(() => expect(host.publicShare).toBeNull());
+            await sheet.pressByTestIdAsync('session-public-link-options-create');
+            if (associationUnavailable) {
+                await waitForHomeGovernance(() => expect(diagnosticCodes(sheet, 'session-public-link-mutation-error'))
+                    .toEqual(['plugin_account_storage_unavailable']));
+                expect(host.publicShare).toBeNull();
+                expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
+                host.previewAssociationGetUnavailable = false;
+                await sheet.pressByTestIdAsync('session-public-link-options-create');
+            }
+            await waitForHomeGovernance(() => expect(host.publicShare?.id).toBe('share-1'));
+            const body = StoredContentPublicShareCreateRequestV1Schema.parse(host.publicRequests.find(request => request.method === 'POST')?.body);
+            expect(body.subject).toEqual({ kind: 'artifact', id: previewId });
+            expect(body.workflowSourceArtifactId).toBe(expectedSource);
+        } finally {
+            await screen?.unmount();
+            await disposeDesign?.();
+            host.previewAssociationReads = null;
+            host.previewAssociationGetUnavailable = false;
             host.previewAssociationRows = [];
             recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
         }

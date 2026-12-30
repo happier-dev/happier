@@ -59,6 +59,9 @@ import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecision
 import { openResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { createReviewLinkMaterialRegistry, resolveReviewLinkMaterialWithFallback, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
+import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { createPluginUiAccountStorageScope } from '@/sync/api/plugins/data/pluginUiDataClient';
+import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 
 /** Native view custody stays local to the caller of this exact Artifact Action. */
 export type ArtifactViewCapture = Readonly<{
@@ -347,6 +350,24 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
     };
     const publicLinks = createArtifactPublicLinkActionsV1({
         read: (artifactId, signal, projection) => account.readArtifactPublicLinkResource(artifactId, signal, { projection }),
+        readHomeDesignPreviewWorkArtifactId: async (artifactId, signal) => {
+            const { accountLifetime } = account;
+            const readAvailability = () => readPluginAccountAvailability(accountLifetime.scope);
+            let intent = readAvailability().readCurrentAccountIntent(DESIGN_PLUGIN_ID);
+            if (intent === undefined) {
+                await ensureAddressedPluginAccountAvailability(accountLifetime, DESIGN_PLUGIN_ID, { signal });
+                intent = readAvailability().readCurrentAccountIntent(DESIGN_PLUGIN_ID);
+            }
+            if (intent === null || intent?.enabled === false) return undefined;
+            const { readHomeDesignPreviewWorkArtifactId } = await import('@happier-dev/plugins-design');
+            const accountStorage = createPluginUiAccountStorageScope({
+                pluginId: DESIGN_PLUGIN_ID, accountLifetime, signal, readAvailability,
+            });
+            const workId = await readHomeDesignPreviewWorkArtifactId(accountStorage, { serverId: account.serverId, artifactId }, signal);
+            if (workId === undefined) return undefined;
+            const work = await account.readArtifactHeader(workId, { fresh: true, signal });
+            return work?.ownerAccountId === account.accountId ? work.id : undefined;
+        },
         randomBytes: getRandomBytes,
         writeWorkflowPublicCopy: async ({ expectedRevision, idScope, ...copy }) => {
             if (!expectedRevision) {
