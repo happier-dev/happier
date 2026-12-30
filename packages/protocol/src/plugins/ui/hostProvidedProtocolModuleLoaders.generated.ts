@@ -1307,6 +1307,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/daemon/voiceCredentials': () => require('@happier-dev/protocol/daemon/voiceCredentials'),
     '@happier-dev/protocol/daemon/voiceInference': () => require('@happier-dev/protocol/daemon/voiceInference'),
     '@happier-dev/protocol/daemon/voiceSpeech': () => require('@happier-dev/protocol/daemon/voiceSpeech'),
+    '@happier-dev/protocol/dataViews/brokerDataViewDeliveryPinV1': () => require('@happier-dev/protocol/dataViews/brokerDataViewDeliveryPinV1'),
     '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1': () => require('@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1'),
     '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1': () => require('@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1'),
     '@happier-dev/protocol/dataViews/hostedDataViewActionsV1': () => require('@happier-dev/protocol/dataViews/hostedDataViewActionsV1'),
