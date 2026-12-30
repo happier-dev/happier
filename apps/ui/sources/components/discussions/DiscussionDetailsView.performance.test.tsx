@@ -2460,8 +2460,11 @@ it.each(['cold', 'warm', 'failed', 'standalone'] as const)('uses one grant proje
     }
     await vi.waitFor(() => expect(rosterReads()).toBe(beforeOpen + 1));
     if (entry === 'failed') {
-        const retry = () => sheet().adapter.sections?.({ idPrefix: '', editable: false, onExpand: () => {} })?.trailing
-            ?.find(section => section.kind === 'static' && section.id === 'status')?.options.find(option => option.id === 'issue')?.onSelect;
+        const retry = () => {
+            const status = sheet().adapter.sections?.({ idPrefix: '', editable: false, onExpand: () => {} })?.trailing
+                ?.find(section => section.id === 'status');
+            if (status?.kind === 'static') return status.options.find(option => option.id === 'issue')?.onSelect;
+        };
         await vi.waitFor(() => expect(retry()).toBeTypeOf('function'));
         fail = false;
         await act(async () => { retry()?.(); });

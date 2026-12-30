@@ -118,7 +118,7 @@ describe('DiscussionRow presentation', () => {
         const rows: readonly { id: string; author: string; latestMessage: DiscussionOpenedSummaryV1['latestMessage'] }[] = [
             { id: 'channel', author: 'Jordan from Acme', latestMessage: { ...ownMessage,
                 content: { ...content, externalSource: {
-                    kind: 'channel', providerPluginId: 'happier.channel.email', senderDisplayName: 'Jordan from Acme',
+                    kind: 'channel', providerPluginId: 'happier.channel.email', conversationDisplayName: 'Acme support', senderDisplayName: 'Jordan from Acme',
                 } },
             } },
             { id: 'guest', author: 'Marta', latestMessage: { ...ownMessage, authorAccountId: null, accountActor: null,
