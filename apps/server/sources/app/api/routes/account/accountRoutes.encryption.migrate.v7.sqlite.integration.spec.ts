@@ -1548,6 +1548,8 @@ describe("account encryption migration .7 SQLite matrix", () => {
 
         const oldestId = randomUUID();
         const newestId = randomUUID();
+        const oldestCheckId = randomUUID();
+        const newestCheckId = randomUUID();
         const triggerId = randomUUID();
         const observationTemplate = (templateVersion: number) => JSON.stringify({ kind: "observationOnly", templateVersion });
         const check = retainFinished ? await db.automation.create({ data: {
@@ -1558,25 +1560,33 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const crossed = { at: 3000, period, outcome: "crossed", value: 19, limits: [5, 10] };
         const measuredPayload = { sealed: "retained-observation-state", reading: crossed };
         if (check) {
-            for (const [id, createdAt] of [[oldestId, new Date(1000)], [newestId, new Date(2000)]] as const) {
+            for (const [id, checkId, createdAt] of [
+                [oldestId, oldestCheckId, new Date(1000)], [newestId, newestCheckId, new Date(2000)],
+            ] as const) {
                 await db.automationRun.create({ data: {
-                    id, accountId, linkedAccountId: accountId, automationId: check.id, originKind: "automation",
-                    triggerId, causeKind: "trigger", causeTriggerKind: "schedule", causeTriggerRevision: 1,
-                    causeOccurredAt: createdAt, causeScheduledFor: createdAt,
-                    occurrenceKey: deriveAutomationOccurrenceKeyV1({
-                        triggerId, evidence: { v: 1, kind: "schedule", scheduledFor: createdAt.getTime() },
-                    }),
+                    id, accountId, originKind: "direct", causeKind: null,
                     state: "succeeded", workflowCustodyState: "settled", startedAt: createdAt,
                     createdAt, finishedAt: createdAt, scheduledAt: createdAt, dueAt: createdAt, revision: 3, originDeliveryAckRevision: 3,
                     workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
                         mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId: id }, acceptedSnapshot: snapshot,
                     })),
                 } });
+                await db.automationRun.create({ data: {
+                    id: checkId, accountId, linkedAccountId: accountId, automationId: check.id, originKind: "automation",
+                    cloudJobKind: "data_view_run",
+                    triggerId, causeKind: "trigger", causeTriggerKind: "schedule", causeTriggerRevision: 1,
+                    causeOccurredAt: createdAt, causeScheduledFor: createdAt,
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                        triggerId, evidence: { v: 1, kind: "schedule", scheduledFor: createdAt.getTime() },
+                    }),
+                    state: "succeeded", startedAt: createdAt,
+                    createdAt, finishedAt: createdAt, scheduledAt: createdAt, dueAt: createdAt,
+                } });
             }
             await db.automationRunEvent.createMany({ data: [
-                { runId: oldestId, ts: new Date(1000), type: hostedAlertObservationEvent, payload: measuredPayload },
-                { runId: newestId, ts: new Date(2000), type: hostedAlertReadingEvent, payload: { reading: failed } },
-                { runId: newestId, ts: new Date(3000), type: hostedAlertObservationEvent, payload: measuredPayload },
+                { runId: oldestCheckId, ts: new Date(1000), type: hostedAlertObservationEvent, payload: measuredPayload },
+                { runId: newestCheckId, ts: new Date(2000), type: hostedAlertReadingEvent, payload: { reading: failed } },
+                { runId: newestCheckId, ts: new Date(3000), type: hostedAlertObservationEvent, payload: measuredPayload },
             ] });
         }
         const readRun = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id } });
@@ -1638,7 +1648,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 return WorkflowRunReadingsResultV1Schema.parse(result.json()).readingsByTriggerId[triggerId];
             };
             if (check) {
-                expect(await readCheckHistory()).toEqual([{ runId: newestId, reading: crossed }, { runId: oldestId, reading: crossed }]);
+                expect(await readCheckHistory()).toEqual([{ runId: newestCheckId, reading: crossed }, { runId: oldestCheckId, reading: crossed }]);
             }
             for (const toMode of ["e2ee", "plain"] as const) {
                 const templates: Array<{ automationId: string; expectedTemplateVersion: number; templateCiphertext: string; triggerDefinitionEnvelopes: [] }> = [];
@@ -1832,17 +1842,22 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         expect(newest.originDeliveryAckRevision).toBe(newest.revision);
                         const retained = { at: crossed.at, period, outcome: crossed.outcome };
                         const stored = await db.automationRunEvent.findMany({
-                            where: { runId: { in: [oldestId, newestId] }, type: { in: [hostedAlertObservationEvent, hostedAlertReadingEvent] } },
+                            where: { runId: { in: [oldestCheckId, newestCheckId] }, type: { in: [hostedAlertObservationEvent, hostedAlertReadingEvent] } },
                             orderBy: { ts: "asc" }, select: { runId: true, payload: true },
                         });
                         expect(stored).toEqual([
-                            { runId: oldestId, payload: measuredPayload },
-                            { runId: newestId, payload: { reading: { at: failed.at, period, outcome: failed.outcome } } },
-                            { runId: newestId, payload: { ...measuredPayload, reading: retained } },
+                            { runId: oldestCheckId, payload: { ...measuredPayload, reading: retained } },
+                            { runId: newestCheckId, payload: { reading: { at: failed.at, period, outcome: failed.outcome } } },
+                            { runId: newestCheckId, payload: { ...measuredPayload, reading: retained } },
                         ]);
-                        expect(await readCheckHistory()).toEqual([{ runId: newestId, reading: retained }, { runId: oldestId, reading: crossed }]);
+                        expect(await readCheckHistory()).toEqual([{ runId: newestCheckId, reading: retained }, { runId: oldestCheckId, reading: retained }]);
                     } else {
                         expect(newest).toEqual(beforeNewest);
+                        const retained = { at: crossed.at, period, outcome: crossed.outcome };
+                        expect(await readCheckHistory()).toEqual([
+                            { runId: newestCheckId, reading: retained },
+                            { runId: oldestCheckId, reading: retained },
+                        ]);
                     }
                     expect((await readRun(runId)).originDeliveryAckRevision).toBe(0);
                 }

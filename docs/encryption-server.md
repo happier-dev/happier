@@ -321,7 +321,8 @@ and an ordinary Notify me notice start. Use matching 0.3 development builds:
 older clients accept the retained update notices and skip newly blocked Notify me
 notices.
 For an encrypted Account, the Home's Inbox and phone messages are neutral and
-the Home's notice has no curve. The Broker
+the Home's notice has no curve. Turning encryption on removes recorded values,
+limits and failure details from past hosted check readings. The Broker
 sends the measured value only to the chosen chat. With current
 signed approval, the Broker also returns the Telegram alert Run projection for
 a plain Account. Older approvals for Telegram alerts need to be renewed for
